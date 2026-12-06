@@ -12,10 +12,11 @@ public class ExtensionStatementIntegrationTests
     private static string GetExtensionAssemblyPath(string projectName)
     {
         var targetDirectory = new DirectoryInfo(AppContext.BaseDirectory);
+        var targetFramework = targetDirectory.Name;
         var configuration = targetDirectory.Parent?.Name ?? "Debug";
         var solutionRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
 
-        return Path.Combine(solutionRoot, projectName, "bin", configuration, "net9.0", $"{projectName}.dll");
+        return Path.Combine(solutionRoot, projectName, "bin", configuration, targetFramework, $"{projectName}.dll");
     }
 
     private sealed class StandaloneHelloFunction : ITableFunction

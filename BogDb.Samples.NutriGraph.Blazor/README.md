@@ -1,7 +1,7 @@
 # BogDb.Samples.NutriGraph.Blazor
 
 **Theme:** Dietary intelligence — pull real recipe nutrition from the Spoonacular API and combine 7 numeric thresholds with allergen and diet-label graph patterns in a single Cypher traversal.
-**Stack:** Blazor Interactive Server · BogDB in-memory graph · Spoonacular Food API · .NET 9
+**Stack:** Blazor Interactive Server · BogDB in-memory graph · Spoonacular Food API · .NET 10
 
 ---
 

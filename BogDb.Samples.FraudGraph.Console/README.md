@@ -1,7 +1,7 @@
 # BogDb.Samples.FraudGraph.Console
 
 **Theme:** Financial transaction graph — fraud ring detection via structural pattern matching  
-**Stack:** .NET 9 Console · BogDB in-memory graph · coloured terminal output
+**Stack:** .NET 10 Console · BogDB in-memory graph · coloured terminal output
 
 ---
 

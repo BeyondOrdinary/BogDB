@@ -1,7 +1,7 @@
 # BogDb.Samples.SocialGraph.Blazor
 
 **Theme:** Social network explorer — six degrees, influence, and community detection  
-**Stack:** Blazor Interactive Server · BogDB in-memory graph · Chart.js · Canvas force renderer · .NET 9
+**Stack:** Blazor Interactive Server · BogDB in-memory graph · Chart.js · Canvas force renderer · .NET 10
 
 ---
 

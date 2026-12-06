@@ -5,6 +5,23 @@ All notable changes to BogDB are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **.NET 10 support.** Every BogDB package (core, extensions, and the `bogdb-mcp`,
+  `bogdb-codegen-mcp` and `acop-mcp` tools) now ships both a `net9.0` and a `net10.0` build;
+  NuGet picks the right one for the consuming project. The test suite runs on both.
+
+### Changed
+- Samples now target .NET 10 only (EF Core samples move to EF Core 10).
+- Extension probing under `bin/<Configuration>/` looks in the folder for the running runtime
+  (e.g. `net10.0`) instead of always `net9.0`.
+
+### Security
+- `BogDB.Extensions.SQLite` now depends on `Microsoft.Data.Sqlite` 10.0.15, which brings in
+  SQLitePCLRaw 2.1.13 and its patched native SQLite (GHSA-2m69-gcr7-jv3q; 2.1.11 and earlier
+  are affected). Consumers of the package get the fix without any change on their side.
+
 ## [1.4.0] - 2026-07-24
 
 Correctness, crash, and liveness hardening from an adversarial multi-agent review of the query
@@ -99,6 +116,7 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...HEAD
 [1.4.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.3...v1.4.0
 [1.3.3]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.1...v1.3.2
