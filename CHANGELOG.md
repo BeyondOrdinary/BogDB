@@ -5,7 +5,7 @@ All notable changes to BogDB are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-06
 
 ### Added
 - **.NET 10 support.** Every BogDB package (core, extensions, and the `bogdb-mcp`,
@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BogDB.Extensions.SQLite` now depends on `Microsoft.Data.Sqlite` 10.0.15, which brings in
   SQLitePCLRaw 2.1.13 and its patched native SQLite (GHSA-2m69-gcr7-jv3q; 2.1.11 and earlier
   are affected). Consumers of the package get the fix without any change on their side.
+
+## [1.4.1] - 2026-10-23
+
+### Fixed
+- **ACOP MCP claim renewal.** `acop_update_claim` with `action=renew` now sends
+  `requestedTtlSeconds`, which CLAiR requires, so renewals no longer fail with a 400. The tool
+  accepts `requested_ttl_seconds` (falling back to the legacy `renew_seconds`, default 300) and
+  passes along the agent's `progress_summary` and an optional `expected_renewal_count`.
 
 ## [1.4.0] - 2026-07-24
 
@@ -116,7 +124,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...HEAD
+[1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0
+[1.4.1]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.3...v1.4.0
 [1.3.3]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.1...v1.3.2
