@@ -269,8 +269,12 @@ public sealed class Planner
                         ? matchClause.WherePredicate
                         : new BoundBooleanExpression(ExpressionType.AND, combinedWhere, matchClause.WherePredicate);
             }
-            else if (clause is BoundWithClause withClause && current != null)
+            else if (clause is BoundWithClause withClause)
             {
+                // A WITH with nothing before it (e.g. `WITH 1 AS x RETURN x`) projects over a
+                // single empty row, like a source-less RETURN. Skipping it left its aliases unbound.
+                current ??= CreateOneRowSource(withClause.ProjectionBody.ProjectionItems);
+
                 // First apply WHERE from previous MATCHes before WITH limits
                 if (combinedWhere != null)
                 {
@@ -308,11 +312,17 @@ public sealed class Planner
             }
             if (withClause.ProjectionBody.OrderByElements.Count > 0)
             {
+                // Sort on already-projected alias values rather than re-evaluating them (see RETURN).
+                var withProjectedItems = current is Operator.LogicalProjection ||
+                                         (current is Operator.LogicalDistinct && current.GetChild(0) is Operator.LogicalProjection)
+                    ? withClause.ProjectionBody.ProjectionItems
+                    : null;
+
                 var exprs = new List<Expression>();
                     var isAsc = new List<bool>();
                     foreach (var el in withClause.ProjectionBody.OrderByElements)
                     {
-                        exprs.Add(el.Expression);
+                        exprs.Add(ReuseProjectedValue(el.Expression, withProjectedItems));
                         isAsc.Add(el.IsAscending);
                     }
                     current = new Operator.LogicalOrderBy(exprs, isAsc, current);
@@ -390,21 +400,7 @@ public sealed class Planner
         // 4. Projection
         if (singleQuery.HasReturnClause() && current == null)
         {
-            var ret = singleQuery.ReturnClause!;
-            bool hasAggregate = ret.Items.Any(item =>
-                item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-            if (hasAggregate)
-            {
-                current = new Operator.LogicalSingleRow();
-            }
-            else
-            {
-                // One-row source for a source-less RETURN. It evaluates nothing: the projection
-                // added below evaluates each RETURN item exactly once. Passing the items here as
-                // well made every expression run twice (e.g. nextval advanced the counter by 2).
-                current = new Operator.LogicalExpressionsScan(System.Array.Empty<Expression>());
-            }
+            current = CreateOneRowSource(singleQuery.ReturnClause!.Items);
         }
 
         if (singleQuery.HasReturnClause() && current != null)
@@ -2439,6 +2435,20 @@ public sealed class Planner
 
         value = result;
         return true;
+    }
+
+    /// <summary>
+    /// The single empty row a source-less WITH or RETURN projects over. It evaluates nothing:
+    /// the projection (or aggregate) planned above it evaluates each item exactly once.
+    /// Passing the items here as well made every expression run twice (e.g. nextval advanced
+    /// the counter by 2).
+    /// </summary>
+    private static Operator.LogicalOperator CreateOneRowSource(IReadOnlyList<BoundProjectionItem> items)
+    {
+        bool hasAggregate = items.Any(item => item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
+        return hasAggregate
+            ? new Operator.LogicalSingleRow()
+            : new Operator.LogicalExpressionsScan(System.Array.Empty<Expression>());
     }
 
     /// <summary>

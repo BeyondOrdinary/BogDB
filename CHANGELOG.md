@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sorts on the value already projected, so `RETURN f() AS v ORDER BY v` runs `f()` once per row.
 - **`RETURN DISTINCT ... AS v ORDER BY v` was rejected** when `v` aliased a computed expression
   (for example `x * 10`), with "all expressions in ORDER BY must appear in the projection".
+- **A `WITH` with no `MATCH`/`UNWIND` before it was ignored.** `WITH 1 AS x RETURN x` returned
+  null, its `WHERE`/`ORDER BY`/`LIMIT` did nothing, and functions in it were never called. It now
+  projects over a single row, like a source-less `RETURN`. `WITH ... ORDER BY <alias>` also sorts
+  on the projected value instead of evaluating the expression again.
 
 ## [1.5.0] - 2026-12-06
 
