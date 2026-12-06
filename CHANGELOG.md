@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extension probing under `bin/<Configuration>/` looks in the folder for the running runtime
   (e.g. `net10.0`) instead of always `net9.0`.
 
+### Security
+- `BogDB.Extensions.SQLite` now depends on `Microsoft.Data.Sqlite` 10.0.15, which brings in
+  SQLitePCLRaw 2.1.13 and its patched native SQLite (GHSA-2m69-gcr7-jv3q; 2.1.11 and earlier
+  are affected). Consumers of the package get the fix without any change on their side.
+
 ## [1.4.0] - 2026-07-24
 
 Correctness, crash, and liveness hardening from an adversarial multi-agent review of the query
