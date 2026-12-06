@@ -400,8 +400,10 @@ public sealed class Planner
             }
             else
             {
-                current = new Operator.LogicalExpressionsScan(
-                    ret.Items.Select(item => item.Expression).ToList());
+                // One-row source for a source-less RETURN. It evaluates nothing: the projection
+                // added below evaluates each RETURN item exactly once. Passing the items here as
+                // well made every expression run twice (e.g. nextval advanced the counter by 2).
+                current = new Operator.LogicalExpressionsScan(System.Array.Empty<Expression>());
             }
         }
 
@@ -446,11 +448,19 @@ public sealed class Planner
             }
             if (ret.ProjectionBody.OrderByElements.Count > 0)
             {
+                // ORDER BY <alias> binds to the very expression object of that RETURN item.
+                // Below a plain projection, sort on the value the projection already computed
+                // (it is published under the column name) instead of evaluating the item again.
+                var projectedItems = current is Operator.LogicalProjection ||
+                                     (current is Operator.LogicalDistinct && current.GetChild(0) is Operator.LogicalProjection)
+                    ? ret.Items
+                    : null;
+
                 var exprs = new List<Expression>();
                 var isAsc = new List<bool>();
                 foreach (var el in ret.ProjectionBody.OrderByElements)
                 {
-                    exprs.Add(el.Expression);
+                    exprs.Add(ReuseProjectedValue(el.Expression, projectedItems));
                     isAsc.Add(el.IsAscending);
                 }
                 current = new Operator.LogicalOrderBy(exprs, isAsc, current);
@@ -2429,6 +2439,26 @@ public sealed class Planner
 
         value = result;
         return true;
+    }
+
+    /// <summary>
+    /// Returns a reference to the projected column when <paramref name="expression"/> is the same
+    /// expression object as one of <paramref name="projectedItems"/> (an ORDER BY alias), so the
+    /// value is read back rather than computed a second time; otherwise the expression unchanged.
+    /// Literals and variables are cheap and side-effect free, so they are left as they are.
+    /// </summary>
+    private static Expression ReuseProjectedValue(Expression expression, IReadOnlyList<BoundProjectionItem>? projectedItems)
+    {
+        if (projectedItems == null || expression is LiteralExpression or VariableExpression)
+            return expression;
+
+        foreach (var item in projectedItems)
+        {
+            if (ReferenceEquals(item.Expression, expression))
+                return new VariableExpression(item.ColumnName, expression.DataType);
+        }
+
+        return expression;
     }
 
     private static bool TryEvaluateConstantFunction(

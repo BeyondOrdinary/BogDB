@@ -759,6 +759,8 @@ SkipConstantFold:
 
     public static bool AreEquivalent(Expression a, Expression b)
     {
+        // An ORDER BY alias binds to the RETURN item's own expression object.
+        if (ReferenceEquals(a, b)) return true;
         if (a.ExpressionType != b.ExpressionType) return false;
         if (a is VariableExpression va && b is VariableExpression vb)
             return va.VariableName == vb.VariableName;

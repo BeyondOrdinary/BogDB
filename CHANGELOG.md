@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The planner no longer evaluates sequence functions while planning a query, so a predicate
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
 
+### Fixed
+- **Expressions in a `RETURN` with no `MATCH`/`UNWIND` before it ran twice.** `RETURN f() AS v`
+  evaluated `f()` once in the expressions scan and again in the projection, so side effects
+  happened twice: each `RETURN nextval('s')` advanced the counter by 2. Each item now runs once.
+- **`ORDER BY` on a `RETURN` alias re-evaluated the aliased expression** for every row. It now
+  sorts on the value already projected, so `RETURN f() AS v ORDER BY v` runs `f()` once per row.
+- **`RETURN DISTINCT ... AS v ORDER BY v` was rejected** when `v` aliased a computed expression
+  (for example `x * 10`), with "all expressions in ORDER BY must appear in the projection".
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
