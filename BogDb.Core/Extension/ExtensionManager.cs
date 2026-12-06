@@ -72,12 +72,15 @@ public sealed class ExtensionManager : IDisposable
             ? knownAssembly
             : $"BogDb.Extensions.{extensionName}";
         
+        // Build-output folders are named for the target framework (net9.0, net10.0, ...);
+        // probe the one matching the runtime we are executing on.
+        var targetFrameworkFolder = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
         var probingPaths = new[]
         {
             Path.Combine(AppContext.BaseDirectory, $"{standardName}.dll"),
             Path.Combine(Environment.CurrentDirectory, $"{standardName}.dll"),
-            Path.Combine(Environment.CurrentDirectory, "bin", "Debug", "net9.0", $"{standardName}.dll"),
-            Path.Combine(Environment.CurrentDirectory, "bin", "Release", "net9.0", $"{standardName}.dll")
+            Path.Combine(Environment.CurrentDirectory, "bin", "Debug", targetFrameworkFolder, $"{standardName}.dll"),
+            Path.Combine(Environment.CurrentDirectory, "bin", "Release", targetFrameworkFolder, $"{standardName}.dll")
         };
 
         var resolvedPath = probingPaths.FirstOrDefault(File.Exists);

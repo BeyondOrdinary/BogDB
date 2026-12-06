@@ -4,16 +4,23 @@
     <ProjectReference Include="..\BogDb.Core\BogDb.Core.csproj" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <!-- BogDb.Tests references this sample, so it builds for every BogDB target framework.
+         EF Core 10 requires net10.0, so the net9.0 build stays on EF Core 9. -->
+    <EfCoreVersion Condition="'$(TargetFramework)' == 'net9.0'">9.0.15</EfCoreVersion>
+    <EfCoreVersion Condition="'$(EfCoreVersion)' == ''">10.0.15</EfCoreVersion>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.15" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.15">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="$(EfCoreVersion)" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EfCoreVersion)">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFrameworks>$(BogDbTargetFrameworks)</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>BogDb.Samples.TacticalMessaging.Blazor</RootNamespace>

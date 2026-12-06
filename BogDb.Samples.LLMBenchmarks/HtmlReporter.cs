@@ -147,7 +147,7 @@ public static class HtmlReporter
         sb.AppendFormat("  <p>12 frontier AI models &middot; 7 benchmarks &middot; real scores from public leaderboards &middot; generated {0}</p>{1}",
             DateTime.UtcNow.ToString("yyyy-MM-dd"), Environment.NewLine);
         sb.AppendLine("  <div style=\"margin-top:14px\">");
-        sb.AppendLine("    <span class=\"badge badge-b\">C# .NET 9 property graph</span>");
+        sb.AppendLine("    <span class=\"badge badge-b\">C# .NET 10 property graph</span>");
         sb.AppendLine("    <span class=\"badge badge-g\">549 tests &middot; 0 failures</span>");
         sb.AppendLine("    <span class=\"badge badge-p\">GDS &middot; Window Functions &middot; TopK Optimizer</span>");
         sb.AppendLine("    <span class=\"badge badge-b\">10 Cypher showcase queries</span>");
@@ -288,7 +288,7 @@ public static class HtmlReporter
 
     static void AppendFooter(StringBuilder sb)
     {
-        sb.AppendLine("<footer>Built with <strong>BogDB</strong> &mdash; a native C# (.NET 9) embedded property-graph engine. " +
+        sb.AppendLine("<footer>Built with <strong>BogDB</strong> &mdash; a native C# (.NET 10) embedded property-graph engine. " +
                       "Benchmark data from LMSYS Chatbot Arena, Open LLM Leaderboard, and official model cards &middot; Q1 2026.</footer>");
         sb.AppendLine("</body></html>");
     }
