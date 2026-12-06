@@ -5,6 +5,17 @@ All notable changes to BogDB are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Sequences belong to one database.** `nextval`, `currval`, `setval` and `SHOW_SEQUENCES()`
+  now use a store owned by each `BogDatabase`, instead of one store shared by every database in
+  the process. Two databases open in the same process no longer advance or list each other's
+  sequences. Sequences are still held in memory only, so they start empty each time a database
+  is opened; before, they could carry over from an earlier database in the same process.
+- The planner no longer evaluates sequence functions while planning a query, so a predicate
+  such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
@@ -124,6 +135,7 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...HEAD
 [1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.3...v1.4.0

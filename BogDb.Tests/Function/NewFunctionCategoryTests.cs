@@ -6,7 +6,6 @@ using BogDb.Core.Function;
 
 namespace BogDb.Tests.Function;
 
-[Collection(SequenceStateCollection.Name)]
 public sealed class NewFunctionCategoryTests
 {
     private static object? Call(string name, params object?[] args)
@@ -203,25 +202,18 @@ public sealed class NewFunctionCategoryTests
     }
 
     // ── Sequence functions ────────────────────────────────────────────────────
+    // Working sequence functions are per database; see SequenceIsolationTests.
+    // The global dispatcher only knows their names.
 
     [Fact]
-    public void Sequence_Nextval_Increments()
+    public void Sequence_Functions_AreKnownButNeedADatabase()
     {
-        BogDb.Core.Function.Sequence.SequenceFunctions.ResetAll();
-        Call("setval", "test_seq_nextval", 0L);
+        Assert.True(FunctionDispatcher.IsKnown("nextval"));
+        Assert.True(FunctionDispatcher.IsKnown("currval"));
+        Assert.True(FunctionDispatcher.IsKnown("setval"));
 
-        var v1 = (long)Call("nextval", "test_seq_nextval")!;
-        var v2 = (long)Call("nextval", "test_seq_nextval")!;
-        Assert.Equal(v1 + 1, v2);
-    }
-
-    [Fact]
-    public void Sequence_Currval_AfterNextval()
-    {
-        BogDb.Core.Function.Sequence.SequenceFunctions.ResetAll();
-        Call("setval", "test_seq_curr", 10L);
-        var v1 = (long)Call("nextval", "test_seq_curr")!;
-        var curr = (long)Call("currval", "test_seq_curr")!;
-        Assert.Equal(v1, curr);
+        Assert.Null(Call("nextval", "test_seq_dispatch"));
+        Assert.Null(Call("setval", "test_seq_dispatch", 10L));
+        Assert.Null(Call("currval", "test_seq_dispatch"));
     }
 }

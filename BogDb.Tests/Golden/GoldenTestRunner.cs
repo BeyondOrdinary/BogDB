@@ -43,7 +43,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BogDb.Core.Common;
-using BogDb.Core.Function.Sequence;
 using BogDb.Core.Main;
 using BogDb.Core.Main.QueryResult;
 using BogDb.Extensions.Json;
@@ -285,8 +284,6 @@ public static class GoldenTestRunner
     {
         lock (CorpusRunLock)
         {
-            SequenceFunctions.ResetAll();
-
             // ── Fixture provisioning ──────────────────────────────────────────────
             string? tempDir = null;
             Dictionary<string, string> fixtureMap = new(StringComparer.OrdinalIgnoreCase);

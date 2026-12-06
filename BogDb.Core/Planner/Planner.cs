@@ -2436,6 +2436,12 @@ public sealed class Planner
         out object? value)
     {
         value = null;
+
+        // Sequence functions change per-database state, so they run only at execution,
+        // once per evaluation; folding them here would advance the counter during planning.
+        if (BogDb.Core.Function.Sequence.SequenceFunctions.IsSequenceFunction(function.FunctionName))
+            return false;
+
         var args = new object?[function.Arguments.Count];
         for (var i = 0; i < function.Arguments.Count; i++)
         {
