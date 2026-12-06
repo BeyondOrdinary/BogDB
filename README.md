@@ -1,6 +1,6 @@
 # BogDB
 
-BogDB is the embeddable graph database for .NET and AI-native applications: a permissive C# (.NET 9) core, MCP-first agent integration, and enterprise security available when teams need it. Schema, queries, and bulk loading are accessible from process, and the same engine is reachable over the Model Context Protocol so agents can query, introspect schema, and coordinate handoffs against a live graph.
+BogDB is the embeddable graph database for .NET and AI-native applications: a permissive C# core for .NET 9 and .NET 10, MCP-first agent integration, and enterprise security available when teams need it. Schema, queries, and bulk loading are accessible from process, and the same engine is reachable over the Model Context Protocol so agents can query, introspect schema, and coordinate handoffs against a live graph.
 
 **Current status:** comprehensive xUnit coverage across 170+ test files in `BogDb.Tests` (parser, planner, optimizer, processor, storage, persistence, end-to-end) plus dedicated suites for each bundled extension and the MCP servers.
 
@@ -420,7 +420,7 @@ End-to-end sample apps live alongside the engine and double as integration cover
 
 | Aspect | BogDB |
 |---|---|
-| Runtime | Pure .NET 9 — no native binaries, no `dlopen`; extensions load via `AssemblyLoadContext` |
+| Runtime | Pure .NET (net9.0 and net10.0 builds) — no native binaries, no `dlopen`; extensions load via `AssemblyLoadContext` |
 | Agent integration | MCP-first: three production MCP servers cover query, codegen, and ACOP orchestration |
 | Orchestration protocol | ACOP v1.0 layered on MCP/A2A for handoff coordination, acceptance verification, and ingest receipts |
 | Security posture | `ReadOnlyQueryGuard` at the MCP boundary; orchestration acceptance verification persists durable receipts |

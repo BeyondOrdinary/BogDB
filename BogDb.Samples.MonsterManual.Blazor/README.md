@@ -1,7 +1,7 @@
 # BogDb.Samples.MonsterManual.Blazor
 
 **Theme:** D&D bestiary browser — pull monsters from a live GitHub data source, filter them by ability scores, and assemble dungeon encounters with edge-based aggregation.
-**Stack:** Blazor Interactive Server · BogDB in-memory graph · `IHttpClientFactory` GitHub ingestion · Chart.js · .NET 9
+**Stack:** Blazor Interactive Server · BogDB in-memory graph · `IHttpClientFactory` GitHub ingestion · Chart.js · .NET 10
 
 ---
 

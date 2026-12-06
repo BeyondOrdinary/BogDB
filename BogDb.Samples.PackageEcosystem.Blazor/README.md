@@ -115,7 +115,7 @@ Vulnerability { cve_id, title, severity, cvss_score }
 
 ### Prerequisites
 
-- .NET 9.0 SDK
+- .NET 10.0 SDK
 - The project already references `BogDb.Core` from the local solution
 
 ### Start the server

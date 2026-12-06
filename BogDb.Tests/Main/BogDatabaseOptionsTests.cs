@@ -255,13 +255,15 @@ public sealed class BogDatabaseOptionsTests
     private static string GetProcessHostDllPath()
     {
         var repoRoot = FindRepoRoot();
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name ?? "Debug";
+        var targetDirectory = new DirectoryInfo(AppContext.BaseDirectory);
+        var targetFramework = targetDirectory.Name;
+        var configuration = targetDirectory.Parent?.Name ?? "Debug";
         var helperDllPath = Path.Combine(
             repoRoot,
             "BogDb.Tests.ProcessHost",
             "bin",
             configuration,
-            "net9.0",
+            targetFramework,
             "BogDb.Tests.ProcessHost.dll");
 
         Assert.True(File.Exists(helperDllPath), $"Process host not found at {helperDllPath}");

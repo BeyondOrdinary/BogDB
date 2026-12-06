@@ -20,6 +20,17 @@
   </PropertyGroup>
 
   <!--
+    Target frameworks, set once here. Libraries, MCP tools, the test suite (and the
+    two samples it references) build for every framework in BogDbTargetFrameworks,
+    so each NuGet package carries a net9.0 and a net10.0 build. The remaining samples
+    target only the newest framework. To drop .NET 9 later, edit BogDbTargetFrameworks.
+  -->
+  <PropertyGroup>
+    <BogDbTargetFrameworks>net9.0;net10.0</BogDbTargetFrameworks>
+    <BogDbSampleTargetFramework>net10.0</BogDbSampleTargetFramework>
+  </PropertyGroup>
+
+  <!--
     Packable projects default to shipping the root README in the NuGet so the
     package landing page on nuget.org has the suite-wide context. Projects
     that ship their own README (the MCP server tools) set

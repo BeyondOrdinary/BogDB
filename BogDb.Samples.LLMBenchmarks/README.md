@@ -1,11 +1,11 @@
 # BogDb.Samples.LLMBenchmarks
 
-A self-contained **C# .NET 9** sample demonstrating the full BogDB property-graph workflow:
+A self-contained **C# .NET 10** sample demonstrating the full BogDB property-graph workflow:
 schema setup → graph seeding → Cypher queries → HTML visualisation report.
 
 ```bash
 dotnet run --project BogDb.Samples.LLMBenchmarks
-# → writes  bin/Debug/net9.0/llm_benchmark_report.html
+# → writes  bin/Debug/net10.0/llm_benchmark_report.html
 ```
 
 ---
