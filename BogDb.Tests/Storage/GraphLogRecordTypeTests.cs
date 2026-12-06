@@ -159,6 +159,31 @@ public class GraphLogRecordTypeTests
         Assert.Throws<InvalidDataException>(() => GraphLogFormat.TryReadRecord(r, out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EdgeOrdinalAfterLegacySwapUsesPhysicalRowOrder(bool delete)
+    {
+        var change = delete ? GraphLogRecordType.RelDeleteAt : GraphLogRecordType.RelReplaceAt;
+        // The legacy delete moves the last parallel edge (weight 2) into slot zero.
+        // Its adjacency entry still follows the weight-1 entry.
+        var dir = NewLogDir(w =>
+        {
+            WriteRecord(w, RelInsert, "R", 5L, 1L, new() { ["w"] = 9L });
+            WriteRecord(w, RelInsert, "R", 1L, 5L, new() { ["w"] = 1L });
+            WriteRecord(w, RelInsert, "R", 1L, 5L, new() { ["w"] = 2L });
+            WriteRecord(w, RelDelete, "R", 5L, 1L, null);
+            GraphLogFormat.WriteRecord(w, change, "R", 1L, 5L, new() { ["w"] = 20L }, edgeOrdinal: 0);
+        });
+        try
+        {
+            var weights = new GraphStore(dir, inMemory: false).EnumerateRels("R")
+                .Select(row => Convert.ToInt64(row.Value["w"])).Order();
+            Assert.Equal(change == GraphLogRecordType.RelDeleteAt ? new long[] { 1 } : new long[] { 1, 20 }, weights);
+        }
+        finally { TryDelete(dir); }
+    }
+
     private static void TryDelete(string dir)
     {
         try { Directory.Delete(dir, recursive: true); } catch { /* best-effort temp cleanup */ }

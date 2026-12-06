@@ -189,4 +189,16 @@ public sealed class CallSubqueryWriteTests : IDisposable
         Assert.Equal(999L, row["original"]);
         Assert.False(_conn.Query(query).IsSuccess);
     }
+
+    [Theory]
+    [InlineData("MATCH (i:Item {id:99}) RETURN i.id AS z", 0)]
+    [InlineData("MATCH (i:Item) RETURN count(*) AS z", 2)]
+    public void IndependentCallReadsAfterWritingCall(string read, int count)
+    {
+        var rows = Rows("UNWIND [7,8] AS x CALL { WITH x CREATE (:Item {id:x}) RETURN x AS y } " +
+            $"CALL {{ {read} }} RETURN y,z");
+        Assert.Equal(count, rows.Count);
+        Assert.All(rows, row => Assert.Equal(2L, row["z"]));
+        Assert.Equal(new long[] { 7, 8 }, ItemIds());
+    }
 }

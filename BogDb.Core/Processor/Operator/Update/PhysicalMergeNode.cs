@@ -78,7 +78,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
             visibleProps = new Dictionary<string, object>(properties, StringComparer.OrdinalIgnoreCase);
         }
 
-        BindContext(nodeId, visibleProps, context);
+        BindContext(nodeId, new Main.NodeProperties(tableName, visibleProps), context);
         ApplyActions(created, nodeId, tableName, table, context);
     }
 
@@ -176,7 +176,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
                     : TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(comp.Right, context));
                 table.SetProperty(context.Transaction, nodeId, propertyExpr.PropertyName, value);
                 _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
-                UpdateVisibleProperty(propertyExpr.NodeVariableName, propertyExpr.PropertyName, value, context);
+                UpdateVisibleProperty(tableName, propertyExpr.NodeVariableName, propertyExpr.PropertyName, value, context);
             }
         }
     }
@@ -195,12 +195,13 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
 
         context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-        context.CurrentVariableProperties[variableName] = new Dictionary<string, object>(replacement, StringComparer.OrdinalIgnoreCase);
+        context.CurrentVariableProperties[variableName] = new Main.NodeProperties(tableName, replacement);
         if (context.CurrentNodeId == null || Equals(context.CurrentNodeId, nodeId))
             context.CurrentNodeProperties = context.CurrentVariableProperties[variableName];
     }
 
     private static void UpdateVisibleProperty(
+        string tableName,
         string variableName,
         string propertyName,
         object? value,
@@ -209,7 +210,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         if (context.CurrentVariableProperties != null &&
             context.CurrentVariableProperties.TryGetValue(variableName, out var props))
         {
-            var updated = new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
+            var updated = new Main.NodeProperties(tableName, props);
             if (value is null)
                 updated.Remove(propertyName);
             else

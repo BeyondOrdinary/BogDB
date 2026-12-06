@@ -133,7 +133,7 @@ public sealed class PhysicalInsert : PhysicalOperator
                 context.CurrentVariableIds ??= new Dictionary<string, object>();
                 context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
                 context.CurrentVariableIds[node.VariableName] = idValue;
-                context.CurrentVariableProperties[node.VariableName] = properties;
+                context.CurrentVariableProperties[node.VariableName] = new Main.NodeProperties(tableName, properties);
             }
         }
 

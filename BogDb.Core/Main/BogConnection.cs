@@ -38,7 +38,6 @@ namespace BogDb.Core.Main;
 public sealed class BogConnection : IDisposable
 {
     private readonly BogDatabase _database;
-    private Transaction.Transaction _activeTransaction;
     private int _interruptRequested;
     public ClientContext ClientContext { get; }
     
@@ -58,18 +57,16 @@ public sealed class BogConnection : IDisposable
 
     public void BeginWriteTransaction()
     {
-        if (_activeTransaction != null || ClientContext.ActiveTransaction != null)
+        if (ClientContext.ActiveTransaction != null)
             throw new InvalidOperationException("Transaction already active.");
 
         EnsureDatabaseWritable();
         StartTransaction(BogDb.Core.Transaction.TransactionType.WRITE);
-        _activeTransaction = ClientContext.ActiveTransaction;
     }
 
     public void Commit()
     {
-        var transaction = _activeTransaction ?? ClientContext.ActiveTransaction;
-        if (transaction == null)
+        if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
         ClientContext.Commit();
@@ -78,22 +75,16 @@ public sealed class BogConnection : IDisposable
         // In a full implementation, we flush WAL and update Catalog isolation version
         _database.Catalog.IncrementVersion();
         _database.MetricsRegistry.RecordCommit();
-
-        _activeTransaction = null;
     }
 
     public void Rollback()
     {
-        var transaction = _activeTransaction ?? ClientContext.ActiveTransaction;
-        if (transaction == null)
+        if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
         ClientContext.Rollback();
-        if (transaction.IsWriteTransaction())
-            _database.DiscardPendingRecoveryArtifacts(transaction);
 
         _database.MetricsRegistry.RecordRollback();
-        _activeTransaction = null;
     }
 
     /// <summary>
@@ -112,7 +103,6 @@ public sealed class BogConnection : IDisposable
             {
                 EnsureDatabaseWritable();
                 StartTransaction(BogDb.Core.Transaction.TransactionType.WRITE);
-                _activeTransaction = ClientContext.ActiveTransaction;
                 startedLocalTransaction = true;
             }
 
@@ -124,19 +114,14 @@ public sealed class BogConnection : IDisposable
                 _database.PersistState();
                 _database.Catalog.IncrementVersion();
                 _database.MetricsRegistry.RecordCommit();
-                _activeTransaction = null;
             }
         }
         catch
         {
             if (startedLocalTransaction && ClientContext.ActiveTransaction != null)
             {
-                var rollbackTx = ClientContext.ActiveTransaction;
                 ClientContext.Rollback();
-                if (rollbackTx != null && rollbackTx.IsWriteTransaction())
-                    _database.DiscardPendingRecoveryArtifacts(rollbackTx);
                 _database.MetricsRegistry.RecordRollback();
-                _activeTransaction = null;
             }
 
             throw;
@@ -150,16 +135,13 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public void CommitSchemaOnly()
     {
-        var transaction = _activeTransaction ?? ClientContext.ActiveTransaction;
-        if (transaction == null)
+        if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
         ClientContext.Commit();
         _database.PersistState();
         _database.Catalog.IncrementVersion();
         _database.MetricsRegistry.RecordCommit();
-
-        _activeTransaction = null;
     }
 
     /// <summary>
@@ -301,7 +283,7 @@ public sealed class BogConnection : IDisposable
         var trimmed = query.Trim();
 
         // ── COMMIT / ROLLBACK without BEGIN ─────────────────────────────────────
-        if (_activeTransaction == null && ClientContext.ActiveTransaction == null)
+        if (ClientContext.ActiveTransaction == null)
         {
             var upper = trimmed.ToUpperInvariant();
             if (upper == "COMMIT")
@@ -484,12 +466,9 @@ public sealed class BogConnection : IDisposable
         {
             if (startedLocalTransaction)
             {
-                var rollbackTx = ClientContext.ActiveTransaction;
                 try
                 {
                     ClientContext.Rollback();
-                    if (rollbackTx != null && rollbackTx.IsWriteTransaction())
-                        _database.DiscardPendingRecoveryArtifacts(rollbackTx);
                 }
                 catch
                 {
@@ -581,14 +560,11 @@ public sealed class BogConnection : IDisposable
                     _database.MetricsRegistry.RecordCommit();
                     break;
                 case TransactionCommand.ROLLBACK:
-                    var rollbackTx = ClientContext.ActiveTransaction;
                     ClientContext.Rollback();
-                    if (rollbackTx != null && rollbackTx.IsWriteTransaction())
-                        _database.DiscardPendingRecoveryArtifacts(rollbackTx);
                     _database.MetricsRegistry.RecordRollback();
                     break;
                 case TransactionCommand.CHECKPOINT:
-                    _database.PersistState();
+                    _database.Checkpoint();
                     break;
                 default:
                     throw new NotSupportedException($"Unsupported transaction command: {statement.Command}");
@@ -1314,8 +1290,8 @@ public sealed class BogConnection : IDisposable
         var normalized = NormalizeProperties(relationshipTableName, properties);
         ApplyCatalogDefaults(relationshipTableName, normalized);
         normalized = CoercePropertiesForTable(relationshipTableName, normalized);
-        table.Upsert(transaction, key, normalized);
-        _database.GraphLog.AppendRel(relationshipTableName, fromNodeId, toNodeId, normalized);
+        if (table.Upsert(transaction, key, normalized))
+            _database.GraphLog.AppendRelInsert(relationshipTableName, fromNodeId, toNodeId, normalized);
         _database.MetricsRegistry.AddRelationshipsWritten(1);
     }
 
@@ -1330,22 +1306,7 @@ public sealed class BogConnection : IDisposable
         string toId,
         Dictionary<string, object> properties)
     {
-        ExecuteDirectWrite(() =>
-        {
-            if (!_database.RelTables.TryGetValue(tableName, out var table))
-            {
-                table = new RelTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.RelTables[tableName] = table;
-            }
-            var key = new EdgeKey(fromId, toId);
-            var normalized = NormalizeProperties(tableName, properties);
-            ApplyCatalogDefaults(tableName, normalized);
-            normalized = CoercePropertiesForTable(tableName, normalized);
-            table.Upsert(GetRequiredWriteTransaction(), key, normalized);
-            _database.GraphLog.AppendRel(tableName, fromId, toId, normalized);
-            _database.MetricsRegistry.AddRelationshipsWritten(1);
-        });
+        ExecuteDirectWrite(() => UpsertRelationship(tableName, fromId, toId, properties));
     }
 
     private static Dictionary<string, object> NormalizeProperties(string tableName, Dictionary<string, object> properties)
@@ -1440,7 +1401,7 @@ public sealed class BogConnection : IDisposable
     
     public Dictionary<string, object>? ReadNode(string tableName, object id)
     {
-        var tx = _activeTransaction ?? ClientContext.ActiveTransaction;
+        var tx = ClientContext.ActiveTransaction;
         if (_database.NodeTables.TryGetValue(tableName, out var table))
         {
             Dictionary<string, object>? props;
@@ -1468,7 +1429,7 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public Dictionary<string, object>? GetNodeById(string id, out string? tableName)
     {
-        var tx = _activeTransaction ?? ClientContext.ActiveTransaction;
+        var tx = ClientContext.ActiveTransaction;
         foreach (var (name, table) in _database.NodeTables)
         {
             Dictionary<string, object>? props;
@@ -1494,7 +1455,7 @@ public sealed class BogConnection : IDisposable
     public IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
         GetOutgoingEdges(string fromId, string? label = null)
     {
-        var tx = _activeTransaction ?? ClientContext.ActiveTransaction;
+        var tx = ClientContext.ActiveTransaction;
         var results = new List<(string, string, string, Dictionary<string, object>)>();
         foreach (var (tableName, tableData) in _database.RelTables)
         {
@@ -1526,7 +1487,7 @@ public sealed class BogConnection : IDisposable
     public IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
         GetIncomingEdges(string toId, string? label = null)
     {
-        var tx = _activeTransaction ?? ClientContext.ActiveTransaction;
+        var tx = ClientContext.ActiveTransaction;
         var results = new List<(string, string, string, Dictionary<string, object>)>();
         foreach (var (tableName, tableData) in _database.RelTables)
         {
@@ -1608,18 +1569,17 @@ public sealed class BogConnection : IDisposable
         // transaction registered forever: the single-writer slot is never released and every later write on
         // any connection fails "Only one write transaction". SqlConnection/SQLite roll back on dispose the
         // same way. Best-effort — Dispose must not throw.
-        if ((_activeTransaction ?? ClientContext.ActiveTransaction) != null)
+        if (ClientContext.ActiveTransaction != null)
         {
             try { Rollback(); }
             catch { /* releasing the slot is best-effort; Dispose cannot propagate an exception */ }
         }
 
-        _activeTransaction = null;
         ClientContext.Dispose();
     }
 
     internal Transaction.Transaction? GetCurrentTransactionOrNull()
-        => _activeTransaction ?? ClientContext.ActiveTransaction;
+        => ClientContext.ActiveTransaction;
 
     private void ExecuteDirectWrite(Action action)
     {
@@ -1634,13 +1594,6 @@ public sealed class BogConnection : IDisposable
         }
 
         ClientContext.StartTransaction(type);
-        var transaction = ClientContext.ActiveTransaction;
-        if (transaction != null && transaction.IsWriteTransaction())
-        {
-            transaction.CaptureRecoveryOffsets(
-                _database.StorageManager.GetWAL().GetFileSize(),
-                _database.GraphLog.GetFileSize());
-        }
     }
 
     private Transaction.Transaction GetRequiredWriteTransaction()
@@ -1651,6 +1604,7 @@ public sealed class BogConnection : IDisposable
         var transaction = GetCurrentTransactionOrNull();
         if (transaction == null || !transaction.IsWriteTransaction())
             throw new InvalidOperationException("Requires write transaction.");
+        transaction.ThrowIfRollbackOnly();
         return transaction;
     }
 

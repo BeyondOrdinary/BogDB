@@ -317,7 +317,9 @@ public sealed class Planner
             else if (clause is BoundCallSubquery callSubquery)
             {
                 ApplyPendingFilter();
-                pendingWrites |= callSubquery.BoundInnerQuery.HasUpdates();
+                if (pendingWrites && current != null)
+                    current = BufferWrites(current);
+                pendingWrites = callSubquery.BoundInnerQuery.HasUpdates();
 
                 // CALL { subquery } — plan the inner query and wrap it
                 var innerPlanner = new Planner(_database);
@@ -1307,15 +1309,17 @@ public sealed class Planner
         if (current == null) throw new InvalidOperationException("SET clause requires a preceding logical plan branch.");
         
         var relVars = CollectRelVariables(current);
-        var targetsRel = setClause.SetItems.Any(item =>
-            item is BoundComparisonExpression comp && (
+        foreach (var item in setClause.SetItems)
+        {
+            bool targetsRel = item is BoundComparisonExpression comp && (
                 comp.Left is PropertyExpression prop && relVars.Contains(prop.NodeVariableName) ||
-                comp.Left is VariableExpression varExpr &&
-                    ((varExpr.QueryRel != null) || relVars.Contains(varExpr.VariableName))));
-
-        return targetsRel
-            ? new Operator.LogicalSetRelProperty(setClause.SetItems, current)
-            : new Operator.LogicalSetNodeProperty(setClause.SetItems, current);
+                comp.Left is VariableExpression variable &&
+                    (variable.QueryRel != null || relVars.Contains(variable.VariableName)));
+            current = targetsRel
+                ? new Operator.LogicalSetRelProperty([item], current)
+                : new Operator.LogicalSetNodeProperty([item], current);
+        }
+        return current;
     }
 
     private static Operator.LogicalOperator PlanDeleteClause(BoundDeleteClause delClause, Operator.LogicalOperator? current)

@@ -511,6 +511,9 @@ internal static class ExpressionExecutionHelper
         left = TypeCoercionHelper.Normalize(left);
         right = TypeCoercionHelper.Normalize(right);
 
+        if (left is Main.RelationshipValue || right is Main.RelationshipValue)
+            return StructuralValueComparer.AreEqual(left, right);
+
         if (TryGetDictionaryEntries(left, out var leftEntries) &&
             TryGetDictionaryEntries(right, out var rightEntries))
         {
@@ -641,6 +644,8 @@ internal static class ExpressionExecutionHelper
         if (context.CurrentVariableProperties != null &&
             context.CurrentVariableProperties.TryGetValue(variable.VariableName, out var properties))
         {
+            if (context.CurrentVariableIds?.GetValueOrDefault(variable.VariableName) is Main.RelRowRef row)
+                return new Main.RelationshipValue(row, properties);
             return properties;
         }
 

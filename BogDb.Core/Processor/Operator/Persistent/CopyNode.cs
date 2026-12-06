@@ -80,6 +80,7 @@ public sealed class CopyNode : PhysicalOperator
         if (!_database.NodeTables.TryGetValue(_tableName, out var table))
         {
             table = new Main.NodeTableData();
+            _database.BindTablePersistenceSurface(_tableName, table);
             _database.NodeTables[_tableName] = table;
         }
 
@@ -134,6 +135,7 @@ public sealed class CopyNode : PhysicalOperator
                     table.Upsert(context.Transaction, id, props);
                 else
                     table.Upsert(id, props);
+                _database.GraphLog.AppendNode(_tableName, id, props);
             }
         }
         finally

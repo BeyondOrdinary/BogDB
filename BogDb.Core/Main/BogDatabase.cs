@@ -885,7 +885,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         return AppendCommittedRow(key, properties);
     }
 
-    public void Upsert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
+    public bool Upsert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
     {
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(key, out var latestRowIndexForKey))
@@ -896,7 +896,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
                 var appendedRowIndex = AppendNewRowVersion(key, properties, tx.ID);
                 RegisterInsertUndo(tx, appendedRowIndex, key);
                 LogRelInsertionToWal(key, properties);
-                return;
+                return true;
             }
         }
 
@@ -916,7 +916,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             _propertyStore.ClearRowProperties(tx, rowIndex);
             _propertyStore.ApplyRowProperties(tx, rowIndex, properties);
             LogRelInsertionToWal(key, properties);
-            return;
+            return false;
         }
 
         if (_rowKeyIndex.TryGetIndex(key, out rowIndex))
@@ -929,7 +929,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
                 rowIndex = AppendNewRowVersion(key, properties, tx.ID);
                 RegisterInsertUndo(tx, rowIndex, key);
                 LogRelInsertionToWal(key, properties);
-                return;
+                return true;
             }
 
             if (TryGetLatestCommittedSnapshotCommitTs(rowIndex, out var latestCommitTs) &&
@@ -943,6 +943,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         rowIndex = UpsertInternal(key, properties, tx.ID);
         RegisterInsertUndo(tx, rowIndex, key);
         LogRelInsertionToWal(key, properties);
+        return true;
     }
 
     public int Insert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
@@ -1132,35 +1133,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
         props = GetVisibleProperties(tx, rowIndex, key);
         return props is not null;
-    }
-
-    public bool TryFindVisibleRow(
-        Transaction.Transaction tx,
-        EdgeKey key,
-        Func<Dictionary<string, object>, bool> predicate,
-        out int rowIndex,
-        out Dictionary<string, object>? props)
-    {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = _rowKeyIndex.Count - 1; i >= 0; i--)
-        {
-            if (!EqualityComparer<EdgeKey>.Default.Equals(_rowKeyIndex[i], key))
-                continue;
-            if (!_rowVersions.IsVisible(tx, i))
-                continue;
-
-            var visible = GetVisibleProperties(tx, i, key);
-            if (visible is null || !predicate(visible))
-                continue;
-
-            rowIndex = i;
-            props = visible;
-            return true;
-        }
-
-        rowIndex = -1;
-        props = null;
-        return false;
     }
 
     public bool SetProperty(Transaction.Transaction tx, EdgeKey key, string propertyName, object? value)
@@ -1707,7 +1679,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     internal void ReplayEdgeChange(EdgeKey key, int ordinal, Dictionary<string, object>? properties)
     {
-        foreach (var entry in GetOutgoingEdgeRows(key.From))
+        foreach (var entry in GetOutgoingEdgeRows(key.From).OrderBy(entry => entry.RowIndex))
         {
             int row = entry.RowIndex;
             if (_rowKeyIndex[row] != key || !_rowVersions.IsCommittedVisible(row))
@@ -2100,7 +2072,7 @@ public class BogDatabase : IDisposable
         Dictionary<string, object> properties)
     {
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
-        return BogDb.Core.Catalog.PropertyValueCoercion.CoerceProperties(entry, properties);
+        return BogDb.Core.Catalog.PropertyValueCoercion.CoerceProperties(entry, properties, new NodeProperties(tableName, properties.Count));
     }
 
     internal Dictionary<string, object> NormalizeRelPropertiesForRead(
@@ -2660,7 +2632,7 @@ public class BogDatabase : IDisposable
             Options.BufferPoolSizeBytes,
             Options.MaxMappedDatabaseSizeBytes,
             StorageManager.GetWAL());
-        TransactionManager = new TransactionManager(StorageManager);
+        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
@@ -2877,7 +2849,10 @@ public class BogDatabase : IDisposable
     }
 
     public void Checkpoint()
-        => PersistState();
+    {
+        if (!PersistState())
+            throw new InvalidOperationException("Cannot checkpoint while a write transaction is active.");
+    }
 
     private sealed class ExtensionRegistrationScope : IDisposable
     {
@@ -2901,10 +2876,11 @@ public class BogDatabase : IDisposable
         }
     }
 
-    internal void PersistState()
-    {
-        if (_isInMemory || IsReadOnly) return;
+    internal bool PersistState()
+        => _isInMemory || IsReadOnly || TransactionManager.TryPersistSnapshot(WriteSnapshot);
 
+    private void WriteSnapshot()
+    {
         Directory.CreateDirectory(DatabasePath);
 
         var catalogPath = Path.Combine(DatabasePath, CatalogFileName);

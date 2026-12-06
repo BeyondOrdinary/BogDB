@@ -662,11 +662,11 @@ public class Binder
         else
         {
             // Validate every explicitly specified label exists in the catalog
-            foreach (var tableName in tableNames)
+            for (int i = 0; i < tableNames.Count; i++)
             {
-                if (_catalog.GetTableEntry(tableName) == null)
-                    throw new InvalidOperationException(
-                        $"Node table '{tableName}' does not exist in the catalog.");
+                var name = tableNames[i];
+                tableNames[i] = _catalog.GetTableEntry(name)?.Name
+                    ?? throw new InvalidOperationException($"Node table '{name}' does not exist in the catalog.");
             }
         }
 

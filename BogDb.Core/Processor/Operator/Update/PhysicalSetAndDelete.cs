@@ -53,18 +53,22 @@ public sealed class PhysicalSetNodeProperty : PhysicalOperator
             var propName = propExpr.PropertyName;
             var rawValue = ExpressionExecutionHelper.Evaluate(comp.Right, context);
             object? assignedValue = null;
+            var owner = Main.NodeProperties.Owner(context, varName) ?? propExpr.TableName;
 
             if (context.CurrentVariableIds != null &&
                 context.CurrentVariableIds.TryGetValue(varName, out var nodeId))
             {
                 foreach (var (tableName, table) in _database.NodeTables)
                 {
+                    if (owner != null && !string.Equals(owner, tableName, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
                     var newValue = tableEntry != null && tableEntry.ContainsProperty(propName)
                         ? PropertyValueCoercion.CoercePropertyValue(tableEntry.GetProperty(propName), rawValue)
                         : TypeCoercionHelper.Normalize(rawValue);
                     if (table.SetProperty(context.Transaction, nodeId!, propName, newValue))
                     {
+                        owner = tableName;
                         assignedValue = newValue;
                         _database.RefreshNodeIndexesForVisibleRow(
                             tableName,
@@ -80,10 +84,10 @@ public sealed class PhysicalSetNodeProperty : PhysicalOperator
             if (context.CurrentVariableProperties != null &&
                 context.CurrentVariableProperties.TryGetValue(varName, out var props))
             {
-                var updatedProps = new Dictionary<string, object>(props)
-                {
-                    [propName] = normalizedValue
-                };
+                var updatedProps = owner != null
+                    ? new Main.NodeProperties(owner, props)
+                    : new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
+                updatedProps[propName] = normalizedValue;
                 context.CurrentVariableProperties[varName] = updatedProps;
                 if (ReferenceEquals(context.CurrentNodeProperties, props))
                     context.CurrentNodeProperties = updatedProps;
@@ -106,9 +110,12 @@ public sealed class PhysicalSetNodeProperty : PhysicalOperator
             !context.CurrentVariableIds.TryGetValue(varName, out var nodeId))
             return;
 
+        var owner = Main.NodeProperties.Owner(context, varName);
         foreach (var (tableName, table) in _database.NodeTables)
         {
-            if (variable.QueryNode?.TableNames is { Count: > 0 } names && !names.Contains(tableName))
+            if (owner != null && !string.Equals(owner, tableName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (variable.QueryNode?.TableNames is { Count: > 0 } names && !names.Contains(tableName, StringComparer.OrdinalIgnoreCase))
                 continue;
             if (!table.TryGetProperties(context.Transaction, nodeId, out _))
                 continue;
@@ -117,9 +124,10 @@ public sealed class PhysicalSetNodeProperty : PhysicalOperator
             var replacement = PrimaryKeyHelper.ReplaceProperties(entry, nodeId, propertyBagExpression, context);
             table.Upsert(context.Transaction, nodeId, replacement);
             _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
-            (context.CurrentVariableProperties ??= new())[varName] = replacement;
+            var visible = new Main.NodeProperties(tableName, replacement);
+            (context.CurrentVariableProperties ??= new())[varName] = visible;
             if (context.CurrentNodeId == null || Equals(context.CurrentNodeId, nodeId))
-                context.CurrentNodeProperties = replacement;
+                context.CurrentNodeProperties = visible;
             return;
         }
     }

@@ -268,6 +268,7 @@ public sealed class WAL : IDisposable
         {
             if (_walStream == null) return;
             _walStream.SetLength(checked((long)length));
+            _headerWritten = length != 0;
             _walStream.Seek(0, SeekOrigin.End);
             _walStream.Flush(flushToDisk: true);
         }

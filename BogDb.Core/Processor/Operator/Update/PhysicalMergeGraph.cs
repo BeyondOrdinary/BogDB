@@ -7,12 +7,14 @@ using BogDb.Core.Common;
 
 namespace BogDb.Core.Processor.Operator.Update;
 
-public sealed class PhysicalMergeGraph : PhysicalOperator
+public class PhysicalMergeGraph : PhysicalOperator
 {
     private readonly Main.BogDatabase _database;
     private readonly QueryGraph _mergeGraph;
+    private readonly IReadOnlyList<QueryNode> _standaloneNodes;
     private readonly IReadOnlyList<BoundMergeAction> _actions;
-    private bool _executedWithoutChild;
+    private readonly Queue<ExecutionState> _results = new();
+    private ExecutionState? _input;
 
     public PhysicalMergeGraph(
         Main.BogDatabase database,
@@ -20,10 +22,16 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         IReadOnlyList<BoundMergeAction> actions,
         PhysicalOperator? child,
         uint id)
-        : base(PhysicalOperatorType.MERGE_GRAPH, id)
+        : this(database, mergeGraph, actions, child, id, PhysicalOperatorType.MERGE_GRAPH) { }
+
+    private protected PhysicalMergeGraph(Main.BogDatabase database, QueryGraph mergeGraph,
+        IReadOnlyList<BoundMergeAction> actions, PhysicalOperator? child, uint id, PhysicalOperatorType type)
+        : base(type, id)
     {
         _database = database;
         _mergeGraph = mergeGraph;
+        var endpoints = mergeGraph.GetQueryRels().SelectMany(rel => new[] { rel.SrcNode, rel.DstNode });
+        _standaloneNodes = mergeGraph.GetQueryNodes().Except(endpoints).ToList();
         _actions = actions;
         if (child != null)
             Children.Add(child);
@@ -31,87 +39,141 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
     public override bool GetNextTuple(ExecutionContext context)
     {
-        if (Children.Count == 0)
+        if (_results.Count == 0)
         {
-            if (_executedWithoutChild)
+            if (_input != null)
+            {
+                if (Children.Count == 0)
+                    return false;
+                context.RestoreState(_input);
+            }
+            if (Children.Count > 0 && !Children[0].GetNextTuple(context))
                 return false;
-
+            _input = context.CaptureState();
             ExecuteMerge(context);
-            _executedWithoutChild = true;
-            return true;
         }
-
-        if (!Children[0].GetNextTuple(context))
-            return false;
-
-        ExecuteMerge(context);
+        context.RestoreState(_results.Dequeue());
         return true;
     }
 
+    private sealed record NodeInsert(string TableName, object Id, Dictionary<string, object> Properties);
+    private sealed record EdgeBinding(string Variable, Main.RelTableData Table, Main.RelRowRef Row,
+        Dictionary<string, object> Properties);
+    private sealed record PatternMatch(ExecutionState State, List<NodeInsert> NewNodes, EdgeBinding[] Edges);
+
     private void ExecuteMerge(ExecutionContext context)
     {
-        var processedNodes = new HashSet<QueryNode>();
-        var mergedRels = new Dictionary<string, (Main.RelRowRef RelRef, Main.RelTableData Table)>(StringComparer.OrdinalIgnoreCase);
-        var createdAny = false;
+        var matches = new List<PatternMatch>();
+        PatternMatch? fallback = null;
+        var selected = new EdgeBinding[_mergeGraph.GetNumQueryRels()];
+        var used = new HashSet<Main.RelRowRef>();
 
-        foreach (var rel in _mergeGraph.GetQueryRels())
+        // Bind each prefix before evaluating the next relationship's expressions. Stage any
+        // missing rows until all alternatives have been checked: a complete match wins.
+        void Visit(int index, List<NodeInsert> newNodes, bool missingEdge)
         {
-            var (fromId, _, actualSrcTable, srcCreated) = EnsureNodeExists(rel.SrcNode, context);
-            var (toId, _, actualDstTable, dstCreated) = EnsureNodeExists(rel.DstNode, context);
-            processedNodes.Add(rel.SrcNode);
-            processedNodes.Add(rel.DstNode);
-
-            var relEntry = ResolveRelCatalogEntry(rel);
-            var properties = PropertyValueCoercion.CoerceProperties(relEntry, EvaluateRelInlineProperties(rel, context));
-            var (tableName, table) = ResolveRelTable(rel, actualSrcTable, actualDstTable);
-            var edgeKey = new Main.EdgeKey(fromId, toId);
-            var relCreated = false;
-            Main.RelRowRef relRef;
-            Dictionary<string, object> existingProps;
-
-            if (table.TryFindVisibleRow(context.Transaction, edgeKey, props => MatchesRelProperties(props, properties), out var rowIndex, out var matchedProps) &&
-                matchedProps != null)
+            if (index == selected.Length)
             {
-                existingProps = new Dictionary<string, object>(matchedProps, StringComparer.OrdinalIgnoreCase);
-                relRef = new Main.RelRowRef(tableName, rowIndex, edgeKey);
-            }
-            else
-            {
-                relCreated = true;
-                var insertedRowIndex = table.Insert(context.Transaction, edgeKey, properties);
-                _database.GraphLog.AppendRelInsert(tableName, fromId, toId, properties);
-                existingProps = new Dictionary<string, object>(properties, StringComparer.OrdinalIgnoreCase);
-                relRef = new Main.RelRowRef(tableName, insertedRowIndex, edgeKey);
+                foreach (var node in _standaloneNodes)
+                    ResolveNode(node, newNodes, context);
+                var match = new PatternMatch(context.CaptureState(), newNodes, selected.ToArray());
+                if (missingEdge || newNodes.Count != 0)
+                    fallback ??= match;
+                else
+                    matches.Add(match);
+                return;
             }
 
-            BindRelContext(rel.VariableName, relRef, existingProps, context);
-            if (!string.IsNullOrEmpty(rel.VariableName))
-                mergedRels[rel.VariableName] = (relRef, table);
-
-            createdAny |= srcCreated || dstCreated || relCreated;
+            var rel = _mergeGraph.GetQueryRel(index);
+            var (from, source) = ResolveNode(rel.SrcNode, newNodes, context);
+            var (to, target) = ResolveNode(rel.DstNode, newNodes, context);
+            var (name, table) = ResolveRelTable(rel, source, target);
+            var key = new Main.EdgeKey(from, to);
+            var props = PropertyValueCoercion.CoerceProperties(ResolveRelCatalogEntry(rel), EvaluateRelInlineProperties(rel, context));
+            var prefix = context.CaptureState();
+            bool found = false;
+            foreach (var (row, visible) in table.EnumerateOutgoingRowsWithRefs(name, from, context.Transaction))
+            {
+                if (row.EdgeKey != key || !MatchesRelProperties(visible, props) || !used.Add(row))
+                    continue;
+                found = true;
+                selected[index] = new EdgeBinding(rel.VariableName, table, row, visible);
+                BindRelContext(rel.VariableName, row, visible, context);
+                Visit(index + 1, new List<NodeInsert>(newNodes), missingEdge);
+                used.Remove(row);
+                context.RestoreState(prefix);
+                if (missingEdge || newNodes.Count != 0)
+                    break;
+            }
+            if (!found && fallback == null && matches.Count == 0)
+            {
+                var proposed = new Main.RelRowRef(name, -1 - index, key);
+                selected[index] = new EdgeBinding(rel.VariableName, table, proposed, props);
+                BindRelContext(rel.VariableName, proposed, props, context);
+                Visit(index + 1, newNodes, true);
+            }
         }
 
-        foreach (var node in _mergeGraph.GetQueryNodes())
-        {
-            if (processedNodes.Contains(node))
-                continue;
-
-            var (_, _, _, created) = EnsureNodeExists(node, context);
-            createdAny |= created;
-        }
-
-        ApplyActions(createdAny, mergedRels, context);
+        Visit(0, new List<NodeInsert>(), false);
+        if (matches.Count == 0)
+            ApplyMatch(fallback!, true, context);
+        else
+            foreach (var match in matches)
+                ApplyMatch(match, false, context);
     }
 
-    private (object NodeId, Dictionary<string, object> Properties, string TableName, bool Created) EnsureNodeExists(
-        QueryNode node,
+    private void ApplyMatch(PatternMatch match, bool created, ExecutionContext context)
+    {
+        context.RestoreState(match.State);
+        foreach (var node in match.NewNodes)
+        {
+            var table = _database.NodeTables[node.TableName];
+            table.Upsert(context.Transaction, node.Id, node.Properties);
+            _database.GraphLog.AppendNode(node.TableName, node.Id, node.Properties);
+            _database.UpdateNodeIndexes(node.TableName, context.Transaction, node.Id, node.Properties, table);
+        }
+
+        // Earlier ON MATCH actions may have updated nodes or edges shared by multiple matches.
+        if (match.State.CurrentVariableProperties is { } boundProperties && context.CurrentVariableIds != null)
+        {
+            foreach (var (variable, properties) in boundProperties)
+            {
+                if (properties is Main.NodeProperties node && context.CurrentVariableIds.TryGetValue(variable, out var id) &&
+                    _database.NodeTables[node.TableName].TryGetProperties(context.Transaction, id, out var visible) && visible != null)
+                    BindNodeContext(variable, id, new Main.NodeProperties(node.TableName, visible), context);
+            }
+        }
+        var bindings = new Dictionary<string, (Main.RelRowRef, Main.RelTableData)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var edge in match.Edges)
+        {
+            var row = edge.Row;
+            var props = edge.Properties;
+            if (row.RowIndex < 0)
+            {
+                row = row with { RowIndex = edge.Table.Insert(context.Transaction, row.EdgeKey, props) };
+                _database.GraphLog.AppendRelInsert(row.TableName, row.EdgeKey.From, row.EdgeKey.To, props);
+            }
+            else if (edge.Table.TryGetRowByIndex(context.Transaction, row.RowIndex, out _, out var visible) && visible != null)
+                props = visible;
+
+            BindRelContext(edge.Variable, row, props, context);
+            bindings[edge.Variable] = (row, edge.Table);
+        }
+        ApplyActions(created, bindings, context);
+        _results.Enqueue(context.CaptureState());
+    }
+
+    private (object NodeId, string TableName) ResolveNode(
+        QueryNode node, List<NodeInsert> newNodes,
         ExecutionContext context)
     {
         if (context.CurrentVariableIds != null &&
             !string.IsNullOrEmpty(node.VariableName) &&
             context.CurrentVariableIds.TryGetValue(node.VariableName, out var existingId))
         {
-            var existingTableName = ResolveNodeTableName(existingId, node.TableNames, context);
+            var existingTableName = Main.NodeProperties.Owner(context, node.VariableName) ?? ResolveNodeTableName(existingId, node.TableNames, context);
+            if (newNodes.Any(node => node.TableName == existingTableName && Equals(node.Id, existingId)))
+                return (existingId, existingTableName);
             if (!_database.NodeTables.TryGetValue(existingTableName, out var existingTable) ||
                 !existingTable.TryGetProperties(context.Transaction, existingId, out var existingProps) ||
                 existingProps == null)
@@ -121,8 +183,8 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
             var visibleProps = new Dictionary<string, object>(existingProps, StringComparer.OrdinalIgnoreCase);
             visibleProps[PrimaryKeyHelper.GetName(ResolveNodeCatalogEntry(existingTableName)) ?? "id"] = existingId;
-            BindNodeContext(node.VariableName, existingId, visibleProps, context);
-            return (existingId, visibleProps, existingTableName, false);
+            BindNodeContext(node.VariableName, existingId, new Main.NodeProperties(existingTableName, visibleProps), context);
+            return (existingId, existingTableName);
         }
 
         var tableName = node.TableNames.Count > 0 ? node.TableNames[0] : string.Empty;
@@ -135,7 +197,6 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
         object nodeId;
         Dictionary<string, object> visibleNodeProps;
-        var created = false;
         if (foundId != null)
         {
             nodeId = foundId;
@@ -143,17 +204,21 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         }
         else
         {
-            created = true;
-            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties);
-
-            table.Upsert(context.Transaction, nodeId, properties);
-            _database.GraphLog.AppendNode(tableName, nodeId, properties);
-            _database.UpdateNodeIndexes(tableName, context.Transaction, nodeId, properties, table);
-            visibleNodeProps = new Dictionary<string, object>(properties, StringComparer.OrdinalIgnoreCase);
+            var proposed = newNodes.FirstOrDefault(node => node.TableName == tableName && MatchesRelProperties(node.Properties, properties));
+            if (proposed == null)
+            {
+                nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties);
+                if (newNodes.Any(node => node.TableName == tableName && Equals(node.Id, nodeId)))
+                    throw new InvalidOperationException(PrimaryKeyHelper.DuplicateKeyMessage(nodeId));
+                proposed = new NodeInsert(tableName, nodeId, properties);
+                newNodes.Add(proposed);
+            }
+            nodeId = proposed.Id;
+            visibleNodeProps = proposed.Properties;
         }
 
-        BindNodeContext(node.VariableName, nodeId, visibleNodeProps, context);
-        return (nodeId, visibleNodeProps, tableName, created);
+        BindNodeContext(node.VariableName, nodeId, new Main.NodeProperties(tableName, visibleNodeProps), context);
+        return (nodeId, tableName);
     }
 
     private static Dictionary<string, object> EvaluateNodeInlineProperties(QueryNode node, ExecutionContext context)
@@ -317,18 +382,19 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
                     continue;
 
                 var value = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(comp.Right, context));
-                ApplyPropertyAssignment(propertyExpr.NodeVariableName, propertyExpr.PropertyName, value, mergedRels, context);
+                ApplyPropertyAssignment(propertyExpr, value, mergedRels, context);
             }
         }
     }
 
     private void ApplyPropertyAssignment(
-        string variableName,
-        string propertyName,
+        PropertyExpression property,
         object? value,
         IReadOnlyDictionary<string, (Main.RelRowRef RelRef, Main.RelTableData Table)> mergedRels,
         ExecutionContext context)
     {
+        string variableName = property.NodeVariableName;
+        string propertyName = property.PropertyName;
         if (mergedRels.TryGetValue(variableName, out var relState))
         {
             var relEntry = ResolveRelCatalogEntry(variableName);
@@ -343,8 +409,11 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         if (context.CurrentVariableIds != null &&
             context.CurrentVariableIds.TryGetValue(variableName, out var nodeId))
         {
+            var owner = Main.NodeProperties.Owner(context, variableName) ?? property.TableName;
             foreach (var (tableName, nodeTable) in _database.NodeTables)
             {
+                if (owner != null && !string.Equals(owner, tableName, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 var nodeEntry = ResolveNodeCatalogEntry(tableName);
                 var assignedValue = nodeEntry != null && nodeEntry.ContainsProperty(propertyName)
                     ? PropertyValueCoercion.CoercePropertyValue(nodeEntry.GetProperty(propertyName), value)
@@ -353,7 +422,7 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
                     continue;
 
                 _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, nodeTable);
-                UpdateVisibleNodeProperty(variableName, propertyName, assignedValue, context);
+                UpdateVisibleNodeProperty(tableName, variableName, propertyName, assignedValue, context);
                 return;
             }
         }
@@ -397,7 +466,10 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
         foreach (var (tableName, table) in _database.NodeTables)
         {
-            if (variable.QueryNode?.TableNames is { Count: > 0 } names && !names.Contains(tableName))
+            var owner = Main.NodeProperties.Owner(context, variableName);
+            if (owner != null && !string.Equals(owner, tableName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (variable.QueryNode?.TableNames is { Count: > 0 } names && !names.Contains(tableName, StringComparer.OrdinalIgnoreCase))
                 continue;
             if (!table.TryGetProperties(context.Transaction, nodeId, out _))
                 continue;
@@ -406,7 +478,7 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
             table.Upsert(context.Transaction, nodeId, coercedReplacement);
             _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
             context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-            context.CurrentVariableProperties[variableName] = new Dictionary<string, object>(coercedReplacement, StringComparer.OrdinalIgnoreCase);
+            context.CurrentVariableProperties[variableName] = new Main.NodeProperties(tableName, coercedReplacement);
             return;
         }
     }
@@ -454,6 +526,7 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
     }
 
     private static void UpdateVisibleNodeProperty(
+        string tableName,
         string variableName,
         string propertyName,
         object? value,
@@ -462,7 +535,7 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         if (context.CurrentVariableProperties != null &&
             context.CurrentVariableProperties.TryGetValue(variableName, out var props))
         {
-            var updated = new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
+            var updated = new Main.NodeProperties(tableName, props);
             if (value is null)
                 updated.Remove(propertyName);
             else

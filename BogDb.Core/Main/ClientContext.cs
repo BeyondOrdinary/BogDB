@@ -32,6 +32,8 @@ public sealed class ClientContext : IDisposable
 
     public void StartTransaction(TransactionType type = TransactionType.READ_ONLY)
     {
+        if (ActiveTransaction != null)
+            throw new InvalidOperationException("Transaction already active.");
         ActiveTransaction = _connection.Database.TransactionManager.BeginTransaction(this, type);
     }
 

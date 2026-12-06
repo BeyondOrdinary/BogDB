@@ -300,4 +300,42 @@ public sealed class PrimaryKeyEnforcementTests : IDisposable
         Assert.Equal(0L, Count("MATCH (:Item)"));
         Ok("CREATE (:Item {id:1})");
     }
+
+    [Theory]
+    [InlineData("MATCH (p:P) SET p.id=88")]
+    [InlineData("MATCH (p:P) MERGE (p)-[:R]->(p) ON CREATE SET p.id=88")]
+    public void NodeAssignmentUsesMatchedTableEvenWhenStorageKeysOverlap(string query)
+    {
+        Ok("CREATE NODE TABLE P (name INT64, id INT64, PRIMARY KEY(name))");
+        Ok("CREATE REL TABLE R (FROM P TO P)");
+        Ok("CREATE (:Item {id:1}), (:P {name:1,id:42})");
+        Ok(query);
+        Assert.Equal(88L, Assert.Single(Ok("MATCH (p:P) RETURN p.id AS id"))["id"]);
+        Assert.Equal(1L, Assert.Single(Ok("MATCH (i:Item) RETURN i.id AS id"))["id"]);
+    }
+
+    [Fact]
+    public void MixedSetItemsRunInOrderOnTheirBoundEntities()
+    {
+        Ok("CREATE REL TABLE R (FROM Person TO Person, w INT64)");
+        Ok("CREATE (:Person {name:'a',age:2}), (:Person {name:'b',age:3})");
+        Ok("MATCH (a:Person {name:'a'}), (b:Person {name:'b'}) CREATE (a)-[r:R]->(b) " +
+            "SET a.age=4, r.w=a.age+1, b.age=r.w+1");
+        var row = Assert.Single(Ok("MATCH (a:Person)-[r:R]->(b:Person) RETURN a.age AS a,r.w AS w,b.age AS b"));
+        Assert.Equal(4L, row["a"]);
+        Assert.Equal(5L, row["w"]);
+        Assert.Equal(6L, row["b"]);
+    }
+
+    [Theory]
+    [InlineData("MATCH (p:person) SET p=$m")]
+    [InlineData("MATCH (p:person) MERGE (p)-[:R]->(p) ON CREATE SET p=$m")]
+    public void NodeMapAssignmentAcceptsDifferentLabelCase(string query)
+    {
+        Ok("CREATE (:Person {name:'a',age:9})");
+        Ok("CREATE REL TABLE R (FROM Person TO Person)");
+        var result = _conn.Query(query, new Dictionary<string, object?> { ["m"] = new Dictionary<string, object> { ["age"] = 42L } });
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.Equal(42L, Assert.Single(Ok("MATCH (p:Person) RETURN p.age AS age"))["age"]);
+    }
 }
