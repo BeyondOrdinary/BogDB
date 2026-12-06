@@ -6,6 +6,7 @@ using BogDb.Core.Function;
 
 namespace BogDb.Tests.Function;
 
+[Collection(SequenceStateCollection.Name)]
 public sealed class NewFunctionCategoryTests
 {
     private static object? Call(string name, params object?[] args)

@@ -9,6 +9,7 @@ namespace BogDb.Tests.Function;
 /// <summary>
 /// Tests for the 10 catalog introspection table functions (C++ parity).
 /// </summary>
+[Collection(SequenceStateCollection.Name)]
 public sealed class CatalogTableFunctionTests : IDisposable
 {
     private readonly BogDatabase _db;
