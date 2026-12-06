@@ -374,8 +374,19 @@ public class Binder
             }
         }
 
-        // Bind the inner query with the current scope preserved (for correlated access)
-        var boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+        // Bind the inner query starting from the outer scope (for correlated access), then put
+        // the outer scope back: the subquery's own WITH/RETURN clauses reshape the scope while
+        // it is bound, and only its RETURN columns may become visible to the enclosing query.
+        var outerScope = Scope.TakeSnapshot();
+        BoundRegularQuery boundInner;
+        try
+        {
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+        }
+        finally
+        {
+            Scope.Restore(outerScope);
+        }
 
         // Collect output column names from the inner query's RETURN clause
         var outputColumnNames = new List<string>();

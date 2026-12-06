@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   null, its `WHERE`/`ORDER BY`/`LIMIT` did nothing, and functions in it were never called. It now
   projects over a single row, like a source-less `RETURN`. `WITH ... ORDER BY <alias>` also sorts
   on the projected value instead of evaluating the expression again.
+- **Writes inside `CALL { ... }` subqueries were silently lost.** Three causes, all fixed:
+  - A statement whose only writes were inside a `CALL` ran in a read-only transaction, so the
+    writes were discarded. Write detection now looks inside `CALL` bodies, including nested ones.
+  - A correlated subquery that imported a plain value (an `UNWIND` alias, a scalar) was rewritten
+    into a query that failed to bind, and the failure was swallowed, so it returned no rows.
+    Outer values are now imported as query parameters in front of the unchanged subquery text
+    (node variables are still re-matched by primary key), so the subquery's own `WITH`, `WHERE`,
+    `ORDER BY` and `LIMIT` apply as written, and text values are no longer quoted into the query.
+  - A subquery that writes now runs once per outer row, as Cypher specifies, even without
+    correlated variables. Read-only subqueries without correlation are still evaluated once.
+- **A failing `CALL` subquery now fails the query** with "CALL subquery failed: ..." instead of
+  quietly contributing no rows.
+- **Aliases defined inside a `CALL` subquery no longer leak into, or reshape, the enclosing
+  query's scope.** `... CALL { WITH x WITH x AS y ... RETURN y } RETURN y` no longer fails with
+  "Variable y already exists in scope", and outer variables stay visible after the `CALL`.
 
 ## [1.5.0] - 2026-12-06
 

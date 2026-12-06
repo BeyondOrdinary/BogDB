@@ -637,13 +637,27 @@ public sealed class BogConnection : IDisposable
                 return true;
         }
 
-        if (statement is not RegularQuery regularQuery)
-            return false;
+        return statement is RegularQuery regularQuery && QueryWrites(regularQuery);
+    }
 
-        for (var i = 0; i < regularQuery.GetNumSingleQueries(); i++)
+    /// <summary>
+    /// True when the query, or a CALL { ... } subquery nested anywhere inside it, has an
+    /// updating clause. Writes inside a subquery need a write transaction too; under a
+    /// read-only one they were silently dropped.
+    /// </summary>
+    private static bool QueryWrites(RegularQuery query)
+    {
+        for (var i = 0; i < query.GetNumSingleQueries(); i++)
         {
-            if (regularQuery.GetSingleQuery(i).GetNumUpdatingClauses() > 0)
+            var singleQuery = query.GetSingleQuery(i);
+            if (singleQuery.GetNumUpdatingClauses() > 0)
                 return true;
+
+            for (var j = 0; j < singleQuery.GetNumReadingClauses(); j++)
+            {
+                if (singleQuery.GetReadingClause(j) is ParsedCallSubquery call && QueryWrites(call.InnerQuery))
+                    return true;
+            }
         }
 
         return false;
