@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using BogDb.Core.Binder;
 using BogDb.Core.Catalog;
 using BogDb.Core.Common;
 
@@ -51,6 +51,24 @@ internal static class PrimaryKeyHelper
 
         throw new InvalidOperationException(
             $"Cannot create node in table '{tableName}': primary key '{name}' must be given a value.");
+    }
+
+    internal static Dictionary<string, object> ReplaceProperties(
+        TableCatalogEntry? entry, object nodeId, Expression propertyBag, ExecutionContext context)
+    {
+        if (ExpressionExecutionHelper.Evaluate(propertyBag, context) is not Dictionary<string, object> values)
+            throw new InvalidOperationException("SET property bag expressions must evaluate to a dictionary.");
+
+        string keyName = GetName(entry) ?? "id";
+        foreach (var (name, value) in values)
+        {
+            if (name.Equals(keyName, StringComparison.OrdinalIgnoreCase) &&
+                !StructuralValueComparer.AreEqual(TypeCoercionHelper.Normalize(value), nodeId))
+                throw new InvalidOperationException($"Cannot change primary key '{keyName}' in a property map.");
+        }
+        var replacement = PropertyValueCoercion.CoerceProperties(entry, values);
+        replacement[keyName] = nodeId;
+        return replacement;
     }
 
     /// <summary>The error for a key that already exists (Kùzu's wording, shared with MERGE).</summary>

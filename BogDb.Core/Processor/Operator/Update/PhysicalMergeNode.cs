@@ -135,29 +135,10 @@ public sealed class PhysicalMergeNode : PhysicalOperator
             tableEntry,
             properties,
             context,
-            MatchesProperties,
             out var nodeId,
             out existingProps)
             ? nodeId
             : null;
-    }
-
-    private static bool MatchesProperties(
-        Dictionary<string, object> visibleProps,
-        Dictionary<string, object> expectedProperties,
-        object nodeId)
-    {
-        foreach (var (key, expectedValue) in expectedProperties)
-        {
-            object? actual = key.Equals("id", StringComparison.OrdinalIgnoreCase)
-                ? nodeId
-                : visibleProps.TryGetValue(key, out var value) ? value : null;
-
-            if (!StructuralValueComparer.AreEqual(actual, expectedValue))
-                return false;
-        }
-
-        return true;
     }
 
     private void ApplyActions(
@@ -208,23 +189,8 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         Main.NodeTableData table,
         ExecutionContext context)
     {
-        var raw = ExpressionExecutionHelper.Evaluate(propertyBagExpression, context);
-        if (raw is not Dictionary<string, object> dict)
-            throw new InvalidOperationException("MERGE SET property bag expressions must evaluate to a dictionary.");
-
-        var replacement = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in dict)
-        {
-            if (key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var normalized = TypeCoercionHelper.Normalize(value);
-            if (normalized is not null)
-                replacement[key] = normalized;
-        }
-
-        var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
-        replacement = PropertyValueCoercion.CoerceProperties(tableEntry, replacement);
-
+        var entry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
+        var replacement = PrimaryKeyHelper.ReplaceProperties(entry, nodeId, propertyBagExpression, context);
         table.Upsert(context.Transaction, nodeId, replacement);
         _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
 

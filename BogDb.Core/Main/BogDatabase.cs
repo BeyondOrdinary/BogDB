@@ -989,7 +989,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         AppendColumnRow(properties);
         _adjacencyIndex.Add(key, rowIndex);
         CommitColumnSnapshot(rowIndex, properties, VersionInfo.AlwaysInsertedVersion);
-        RefreshCommittedCompatibilityView();
+        Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
         return rowIndex;
     }
 
@@ -1555,6 +1555,12 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         {
             _adjacencyIndex.Remove(key, i);
             _rowKeyIndex.Remove(key);
+            if (_outAdj.TryGetValue(key.From, out var siblings))
+            {
+                foreach (var sibling in siblings)
+                    if (_rowKeyIndex[sibling.RowIndex] == key)
+                        _rowIndexByKey[key] = sibling.RowIndex;
+            }
         });
         _rowVersions.RemoveRange(newCount, _rowVersions.Count - newCount);
     }
@@ -1673,21 +1679,61 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         => TrimRolledBackTail();
 
     void IRowUndoReplayHost.PersistCommittedUpdate(int rowIndex, Dictionary<string, object> properties)
-    {
-        if (_graphLog is null || string.IsNullOrEmpty(_tableName) || rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
-            return;
-
-        var key = _rowKeyIndex[rowIndex];
-        _graphLog.AppendRel(_tableName, key.From, key.To, properties);
-    }
+        => PersistEdgeChange(rowIndex, properties);
 
     void IRowUndoReplayHost.PersistCommittedDelete(int rowIndex)
+        => PersistEdgeChange(rowIndex, null);
+
+    private void PersistEdgeChange(int rowIndex, Dictionary<string, object>? properties)
     {
-        if (_graphLog is null || string.IsNullOrEmpty(_tableName) || rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
+        if (_graphLog?.IsEnabled != true || _tableName == null)
             return;
 
         var key = _rowKeyIndex[rowIndex];
-        _graphLog.AppendRelDelete(_tableName, key.From, key.To);
+        int ordinal = 0;
+        // Checkpoints compact tombstones. Count siblings still present in the log at this
+        // commit callback, including siblings whose pending delete has yet to be logged.
+        foreach (var entry in _outAdj[key.From])
+        {
+            if (entry.RowIndex >= rowIndex || _rowKeyIndex[entry.RowIndex] != key)
+                continue;
+            var version = _rowVersions.Get(entry.RowIndex);
+            if (version.InsertVersion != VersionInfo.InvalidVersion &&
+                version.DeleteVersion >= Transaction.Transaction.START_TRANSACTION_ID)
+                ordinal++;
+        }
+        _graphLog.AppendEdgeChange(_tableName, key, ordinal, properties);
+    }
+
+    internal void ReplayEdgeChange(EdgeKey key, int ordinal, Dictionary<string, object>? properties)
+    {
+        foreach (var entry in GetOutgoingEdgeRows(key.From))
+        {
+            int row = entry.RowIndex;
+            if (_rowKeyIndex[row] != key || !_rowVersions.IsCommittedVisible(row))
+                continue;
+            if (ordinal > 0)
+            {
+                ordinal--;
+                continue;
+            }
+            if (ordinal < 0)
+                break;
+
+            if (properties == null)
+                _rowVersions.Set(row, _rowVersions.Get(row) with { DeleteVersion = VersionInfo.AlwaysInsertedVersion });
+            else
+            {
+                _compatibilityRows.ReplaceRow(row, properties);
+                CommitColumnSnapshot(row, properties, VersionInfo.AlwaysInsertedVersion);
+            }
+            if (_rowKeyIndex.TryFindVisibleIndex(key, _rowVersions.IsCommittedVisible, out int latest))
+                Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, latest);
+            else
+                Data.Remove(key);
+            return;
+        }
+        throw new System.IO.InvalidDataException($"Graph log refers to a missing relationship between {key.From} and {key.To}.");
     }
 
 }

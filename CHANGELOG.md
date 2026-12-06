@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Behavior-affecting — review before upgrading:
 
+- **Cypher `CREATE` adds a relationship on every execution.** Repeating it for the same
+  type and endpoints now produces parallel edges, each with its own properties. A traversal
+  returns one match per edge, and `SET` or `DELETE` on a matched edge affects that edge alone.
+  Use `MERGE` to reuse a relationship that matches the pattern.
+- A write statement that fails during execution in an explicit transaction makes the
+  transaction rollback-only. Use `ROLLBACK` to discard its writes before starting a new transaction.
 - **Primary keys are enforced.** A node table's primary key is now unique and required:
   - `CREATE` with a key that already exists fails with "Found duplicated primary key value …"
     (the same error `MERGE` already raised). It used to overwrite the existing node's properties.

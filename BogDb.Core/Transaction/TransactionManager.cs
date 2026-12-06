@@ -76,6 +76,8 @@ namespace BogDb.Core.Transaction
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
+                transaction.ThrowIfRollbackOnly();
+
                 // In BogDb, clientContext.cleanUp() is called here
                 switch (transaction.Type)
                 {

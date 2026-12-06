@@ -29,9 +29,9 @@ public sealed class CallSubqueryWriteTests : IDisposable
         _db.Dispose();
     }
 
-    private List<Dictionary<string, object?>> Rows(string query)
+    private List<Dictionary<string, object?>> Rows(string query, IReadOnlyDictionary<string, object?>? parameters = null)
     {
-        var result = _conn.Query(query);
+        var result = _conn.Query(query, parameters);
         Assert.True(result.IsSuccess, result.ErrorMessage);
         var rows = new List<Dictionary<string, object?>>();
         while (result.HasNext())
@@ -146,5 +146,47 @@ public sealed class CallSubqueryWriteTests : IDisposable
         Assert.False(result.IsSuccess);
         Assert.Contains("CALL subquery failed", result.ErrorMessage);
         Assert.Contains("missing", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("RETURN y LIMIT 0", 0)]
+    [InlineData("RETURN y LIMIT 1", 1)]
+    [InlineData("WITH y LIMIT 1 RETURN y", 1)]
+    public void OuterLimitDrainsWritingCall(string projection, int rowCount)
+    {
+        var rows = Rows($"UNWIND [1,2,3] AS x CALL {{ WITH x CREATE (:Item {{id:x}}) RETURN x AS y }} {projection}");
+        Assert.Equal(rowCount, rows.Count);
+        Assert.Equal(new long[] { 1, 2, 3 }, ItemIds());
+    }
+
+    [Theory]
+    [InlineData("WITH x WITH 77 AS x RETURN x AS y")]
+    [InlineData("WITH 77 AS x RETURN x AS y")]
+    public void OnlyReturnedBindingsEscapeCall(string inner)
+    {
+        var rows = Rows($"UNWIND [10,20] AS x CALL {{ {inner} }} RETURN x,y ORDER BY x");
+        Assert.Equal(new object?[] { 10L, 20L }, rows.Select(r => r["x"]));
+        Assert.All(rows, row => Assert.Equal(77L, row["y"]));
+    }
+
+    [Fact]
+    public void OptionalNodeCanBeImportedWhenNull()
+    {
+        Rows("CREATE (:Item {id:1})");
+        var row = Assert.Single(Rows("OPTIONAL MATCH (i:Item {id:999}) " +
+            "CALL { WITH i RETURN i IS NULL AS z, i.id IS NULL AS k } RETURN z,k"));
+        Assert.Equal(true, row["z"]);
+        Assert.Equal(true, row["k"]);
+    }
+
+    [Fact]
+    public void ImportsPreserveUserParametersInsideAndOutsideCall()
+    {
+        const string query = "UNWIND [10] AS x CALL { WITH x RETURN x + $__bogdb_call_import_0 AS y } " +
+            "RETURN y, $__bogdb_call_import_0 AS original";
+        var row = Assert.Single(Rows(query, new Dictionary<string, object?> { ["__bogdb_call_import_0"] = 999L }));
+        Assert.Equal(1009L, row["y"]);
+        Assert.Equal(999L, row["original"]);
+        Assert.False(_conn.Query(query).IsSuccess);
     }
 }

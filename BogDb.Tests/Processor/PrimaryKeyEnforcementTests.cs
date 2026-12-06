@@ -231,4 +231,73 @@ public sealed class PrimaryKeyEnforcementTests : IDisposable
             Assert.Equal("kept", rows[0]["name"]);
         }
     }
+
+    [Fact]
+    public void CopyCannotWriteInsideExplicitReadOnlyTransaction()
+    {
+        Ok("CREATE (:Item {id:1})");
+        var csv = Csv("id,name", "2,new", "1,duplicate");
+        Ok("BEGIN TRANSACTION READ ONLY");
+        Assert.Contains("read-only", Fails($"COPY Item FROM '{csv}' (header=true)"));
+        Ok("ROLLBACK");
+        Assert.Equal(1L, Count("MATCH (:Item)"));
+    }
+
+    [Fact]
+    public void SetCannotRenamePrimaryKeyThroughWithAlias()
+    {
+        Ok("CREATE (:Person {name:'ann'})");
+        Assert.Contains("used as primary key", Fails("MATCH (p:Person) WITH p AS other SET other.name = 'eve'"));
+        Assert.Equal("ann", Assert.Single(Ok("MATCH (p:Person) RETURN p.name AS name"))["name"]);
+    }
+
+    [Theory]
+    [InlineData("MATCH (p:P) SET p = $props")]
+    [InlineData("MERGE (p:P {name:'ann'}) ON MATCH SET p = $props")]
+    [InlineData("MERGE (p:P {name:'ann'})-[:R]->(p) ON MATCH SET p = $props")]
+    [InlineData("MERGE (p:P {name:'ann'})-[:R]->(p)-[:S]->(p) ON MATCH SET p = $props")]
+    public void ReplacingNodeMapPreservesDeclaredKeyAndCanChangeOrdinaryId(string statement)
+    {
+        Ok("CREATE NODE TABLE P (name STRING, id INT64, PRIMARY KEY(name))");
+        Ok("CREATE (:P {name:'ann', id:42})");
+        Ok("CREATE REL TABLE R (FROM P TO P)");
+        Ok("CREATE REL TABLE S (FROM P TO P)");
+        Ok("MATCH (p:P) CREATE (p)-[:R]->(p), (p)-[:S]->(p)");
+        var props = new Dictionary<string, object?> { ["id"] = 123L, ["name"] = "eve" };
+        var parameters = new Dictionary<string, object?> { ["props"] = props };
+        Assert.Contains("primary key", _conn.Query(statement, parameters).ErrorMessage);
+        props["name"] = null;
+        Assert.Contains("primary key", _conn.Query(statement, parameters).ErrorMessage);
+        props.Remove("name");
+        var result = _conn.Query(statement, parameters);
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        var row = Assert.Single(Ok("MATCH (p:P) RETURN p.name AS name,p.id AS id"));
+        Assert.Equal("ann", row["name"]);
+        Assert.Equal(123L, row["id"]);
+    }
+
+    [Theory]
+    [InlineData("MERGE (p:P {name:'ann', id:42}) RETURN p.id AS id")]
+    [InlineData("MERGE (p:P {name:'ann'}) RETURN p.id AS id")]
+    public void MergeResolvesOrdinaryIdIndependentlyOfStorageKey(string query)
+    {
+        Ok("CREATE NODE TABLE P (name STRING, id INT64, PRIMARY KEY(name))");
+        Ok("CREATE (:P {name:'ann', id:42})");
+        Assert.Equal(42L, Assert.Single(Ok(query))["id"]);
+        Assert.Equal(1L, Count("MATCH (:P)"));
+    }
+
+    [Fact]
+    public void FailedWriteMakesExplicitTransactionRollbackOnly()
+    {
+        Ok("BEGIN TRANSACTION");
+        Ok("CREATE (:Item {id:99})");
+        Assert.Contains(Duplicate, Fails("UNWIND [1,1] AS x CREATE (:Item {id:x})"));
+        Assert.Contains("Roll back", Fails("CHECKPOINT"));
+        Assert.Contains("Roll back", Fails("COMMIT"));
+        Assert.Throws<InvalidOperationException>(() => _conn.Commit());
+        Ok("ROLLBACK");
+        Assert.Equal(0L, Count("MATCH (:Item)"));
+        Ok("CREATE (:Item {id:1})");
+    }
 }

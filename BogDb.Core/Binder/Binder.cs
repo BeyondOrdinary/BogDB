@@ -584,7 +584,9 @@ public class Binder
                 if (comp.Left is PropertyExpression property)
                 {
                     ExpressionBinder.ValidateExpectedDataType(comp.Right, property.DataType);
-                    RejectPrimaryKeyAssignment(property);
+                    if (parsed.GetChild(0) is ParsedPropertyExpression lhs &&
+                        lhs.GetChildExpression() is ParsedVariableExpression owner)
+                        RejectPrimaryKeyAssignment(owner.VariableName, property);
                 }
                 else if (comp.Left is VariableExpression variable &&
                     (variable.QueryNode != null || variable.QueryRel != null ||
@@ -606,10 +608,9 @@ public class Binder
     /// A node's primary key is its identity: SET on it changed the property but not the key the
     /// node is stored under, and could give two nodes the same key. Kùzu rejects it the same way.
     /// </summary>
-    private void RejectPrimaryKeyAssignment(PropertyExpression property)
+    private void RejectPrimaryKeyAssignment(string variableName, PropertyExpression property)
     {
-        if (!Scope.Contains(property.NodeVariableName) ||
-            Scope.GetExpression(property.NodeVariableName) is not VariableExpression { QueryNode: { } node })
+        if (Scope.GetExpression(variableName) is not VariableExpression { QueryNode: { } node })
             return;
 
         foreach (var tableName in node.TableNames)

@@ -316,6 +316,9 @@ public sealed class Planner
             }
             else if (clause is BoundCallSubquery callSubquery)
             {
+                ApplyPendingFilter();
+                pendingWrites |= callSubquery.BoundInnerQuery.HasUpdates();
+
                 // CALL { subquery } — plan the inner query and wrap it
                 var innerPlanner = new Planner(_database);
                 var innerPlan = innerPlanner.GetBestPlan(callSubquery.BoundInnerQuery);
@@ -1347,6 +1350,10 @@ public sealed class Planner
                 case Operator.LogicalRecursiveExtend recursiveExtend:
                     if (!string.IsNullOrEmpty(recursiveExtend.QueryRel.VariableName))
                         relVars.Add(recursiveExtend.QueryRel.VariableName);
+                    break;
+                case Operator.LogicalInsert insert:
+                    foreach (var rel in insert.CreateRels)
+                        relVars.Add(rel.VariableName);
                     break;
                 case Operator.LogicalMergeRel mergeRel:
                     if (!string.IsNullOrEmpty(mergeRel.MergeRel.VariableName))

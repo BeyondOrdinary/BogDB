@@ -188,16 +188,16 @@ public sealed class PhysicalInsert : PhysicalOperator
                 _database.BindTablePersistenceSurface(tableName, table);
                 _database.RelTables[tableName] = table;
             }
-            table.Upsert(context.Transaction, relId, properties);
+            var rowIndex = table.Insert(context.Transaction, relId, properties);
 
-            _database.GraphLog.AppendRel(tableName, fromId, toId, properties);
+            _database.GraphLog.AppendRelInsert(tableName, fromId, toId, properties);
 
             // Bind relationship variable to context so downstream operators see it
             if (!string.IsNullOrEmpty(rel.VariableName))
             {
                 context.CurrentVariableIds ??= new Dictionary<string, object>();
                 context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-                context.CurrentVariableIds[rel.VariableName] = relId;
+                context.CurrentVariableIds[rel.VariableName] = new Main.RelRowRef(tableName, rowIndex, relId);
                 context.CurrentVariableProperties[rel.VariableName] = properties;
             }
         }

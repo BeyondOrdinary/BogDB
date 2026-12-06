@@ -329,6 +329,7 @@ public sealed class BogConnection : IDisposable
             return FinalizeQueryResult(gdsResult, queryMetrics, success: gdsResult.IsSuccess);
 
         var startedLocalTransaction = false;
+        bool executingWrite = false;
         try
         {
             ThrowIfInterruptedOrTimedOut(startedAt);
@@ -365,16 +366,23 @@ public sealed class BogConnection : IDisposable
             // For Phase 7 testing, we assume single-statement queries.
             var statement = statements[0];
 
+            if (statement is not TransactionStatement { Command: TransactionCommand.ROLLBACK })
+                ClientContext.ActiveTransaction?.ThrowIfRollbackOnly();
+
             // Transaction control statements are handled directly at connection level.
             if (statement.GetStatementType() == StatementType.TRANSACTION)
             {
                 return ExecuteTransactionStatement((TransactionStatement)statement);
             }
 
+            bool requiresWrite = RequiresWriteTransaction(statement);
+            if (requiresWrite && ClientContext.ActiveTransaction?.IsReadOnly() == true)
+                throw new InvalidOperationException("Cannot execute a write in a read-only transaction.");
+
             if (ClientContext.ActiveTransaction == null)
             {
                 StartTransaction(
-                    RequiresWriteTransaction(statement)
+                    requiresWrite
                         ? BogDb.Core.Transaction.TransactionType.WRITE
                         : BogDb.Core.Transaction.TransactionType.READ_ONLY);
                 startedLocalTransaction = true;
@@ -459,6 +467,7 @@ public sealed class BogConnection : IDisposable
             }
 
             var resultCollector = new BogDb.Core.Processor.Operator.Result.ResultCollector(physicalPlan.LastOperator, 999, columnNames);
+            executingWrite = requiresWrite;
             resultCollector.GetNextTuple(execContext);
             ThrowIfInterruptedOrTimedOut(startedAt);
 
@@ -487,6 +496,8 @@ public sealed class BogConnection : IDisposable
                     // Preserve the original query error in returned QueryResult.
                 }
             }
+            else if (executingWrite && ClientContext.ActiveTransaction != null)
+                ClientContext.ActiveTransaction.RollbackOnly = true;
             return FinalizeQueryResult(QueryResult.QueryResult.FromError(ex.Message), queryMetrics, success: false);
         }
         finally

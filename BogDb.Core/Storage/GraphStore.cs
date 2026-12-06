@@ -89,63 +89,27 @@ internal sealed class GraphStore
         if (_inMemory)
             yield break;
 
-        var orderedEdges = new List<EdgeKey>();
-        var propertiesByEdge = new Dictionary<EdgeKey, Dictionary<string, object>>();
-        var seenEdges = new HashSet<EdgeKey>();
-
+        var nodes = new Dictionary<string, NodeTableData>(StringComparer.OrdinalIgnoreCase);
+        var rels = new Dictionary<string, RelTableData>(StringComparer.OrdinalIgnoreCase);
         if (File.Exists(_graphDataPath))
-        {
-            var snapshotNodes = new Dictionary<string, NodeTableData>(StringComparer.OrdinalIgnoreCase);
-            var snapshotRels = new Dictionary<string, RelTableData>(StringComparer.OrdinalIgnoreCase);
-            if (ColumnarTableSerializer.TryReadSnapshot(_graphDataPath, snapshotNodes, snapshotRels) &&
-                snapshotRels.TryGetValue(tableName, out var relTable))
-            {
-                foreach (var (edge, props) in relTable.EnumerateRows())
-                {
-                    orderedEdges.Add(edge);
-                    seenEdges.Add(edge);
-                    propertiesByEdge[edge] = props;
-                }
-            }
-        }
+            ColumnarTableSerializer.TryReadSnapshot(_graphDataPath, nodes, rels);
 
         if (File.Exists(_graphLogPath))
         {
             using var stream = new FileStream(_graphLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (stream.Length > 0)
+            using var reader = new BinaryReader(stream);
+            while (GraphLogFormat.TryReadRecord(reader, out var record))
             {
-                using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-                while (stream.Position < stream.Length)
-                {
-                    if (!GraphLogFormat.TryReadRecord(reader, out var record))
-                    {
-                        yield break;
-                    }
-
-                    if (!string.Equals(record.TableName, tableName, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    // RelInsert (from MERGE) surfaces the same edge as RelUpsert here — this enumeration
-                    // is keyed by EdgeKey, so both register the edge with its latest properties.
-                    if (record.Type is GraphLogRecordType.RelUpsert or GraphLogRecordType.RelInsert)
-                    {
-                        var edge = record.EdgeKey;
-                        if (seenEdges.Add(edge))
-                            orderedEdges.Add(edge);
-                        propertiesByEdge[edge] = record.Properties;
-                    }
-                    else if (record.Type == GraphLogRecordType.RelDelete)
-                    {
-                        propertiesByEdge.Remove(record.EdgeKey);
-                    }
-                }
+                if (GraphLogFormat.HasSecondId(record.Type) &&
+                    string.Equals(record.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+                    GraphLogFormat.Apply(record, nodes, rels);
             }
         }
 
-        foreach (var edge in orderedEdges)
+        if (rels.TryGetValue(tableName, out var table))
         {
-            if (propertiesByEdge.TryGetValue(edge, out var props))
-                yield return new KeyValuePair<EdgeKey, Dictionary<string, object>>(edge, props);
+            foreach (var row in table.EnumerateRows())
+                yield return row;
         }
     }
 

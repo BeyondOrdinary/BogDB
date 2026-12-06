@@ -123,8 +123,7 @@ public sealed class PhysicalMergeRel : PhysicalOperator
             }
 
             var visibleProps = new Dictionary<string, object>(existingProps, StringComparer.OrdinalIgnoreCase);
-            if (!visibleProps.ContainsKey("id"))
-                visibleProps["id"] = existingId;
+            visibleProps[PrimaryKeyHelper.GetName(ResolveNodeCatalogEntry(existingTableName)) ?? "id"] = existingId;
             context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
             context.CurrentVariableProperties[node.VariableName] = visibleProps;
             return (existingId, visibleProps, existingTableName, false);
@@ -222,29 +221,10 @@ public sealed class PhysicalMergeRel : PhysicalOperator
             tableEntry,
             properties,
             context,
-            MatchesNodeProperties,
             out var nodeId,
             out existingProps)
             ? nodeId
             : null;
-    }
-
-    private static bool MatchesNodeProperties(
-        Dictionary<string, object> visibleProps,
-        Dictionary<string, object> expectedProperties,
-        object nodeId)
-    {
-        foreach (var (key, expectedValue) in expectedProperties)
-        {
-            object? actual = key.Equals("id", StringComparison.OrdinalIgnoreCase)
-                ? nodeId
-                : visibleProps.TryGetValue(key, out var value) ? value : null;
-
-            if (!StructuralValueComparer.AreEqual(actual, expectedValue))
-                return false;
-        }
-
-        return true;
     }
 
     private (string TableName, Main.RelTableData Table) ResolveRelTable(string actualSrcTable, string actualDstTable)
@@ -306,7 +286,7 @@ public sealed class PhysicalMergeRel : PhysicalOperator
 
                     if (variableExpr.QueryNode != null || variableExpr.DataType == LogicalTypeID.NODE)
                     {
-                        ApplyNodePropertyBagReplacement(variableExpr.VariableName, comp.Right, context);
+                        ApplyNodePropertyBagReplacement(variableExpr, comp.Right, context);
                         continue;
                     }
                 }
@@ -385,34 +365,23 @@ public sealed class PhysicalMergeRel : PhysicalOperator
     }
 
     private void ApplyNodePropertyBagReplacement(
-        string variableName,
+        VariableExpression variable,
         Expression propertyBagExpression,
         ExecutionContext context)
     {
+        var variableName = variable.VariableName;
         if (context.CurrentVariableIds == null ||
             !context.CurrentVariableIds.TryGetValue(variableName, out var nodeId))
             return;
 
-        var raw = ExpressionExecutionHelper.Evaluate(propertyBagExpression, context);
-        if (raw is not Dictionary<string, object> dict)
-            throw new InvalidOperationException("MERGE SET node property bag expressions must evaluate to a dictionary.");
-
-        var replacement = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in dict)
-        {
-            if (key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var normalized = TypeCoercionHelper.Normalize(value);
-            if (normalized is not null)
-                replacement[key] = normalized;
-        }
-
         foreach (var (tableName, table) in _database.NodeTables)
         {
+            if (variable.QueryNode?.TableNames is { Count: > 0 } names && !names.Contains(tableName))
+                continue;
             if (!table.TryGetProperties(context.Transaction, nodeId, out _))
                 continue;
 
-            var coercedReplacement = PropertyValueCoercion.CoerceProperties(ResolveNodeCatalogEntry(tableName), replacement);
+            var coercedReplacement = PrimaryKeyHelper.ReplaceProperties(ResolveNodeCatalogEntry(tableName), nodeId, propertyBagExpression, context);
             table.Upsert(context.Transaction, nodeId, coercedReplacement);
             _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
             context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();

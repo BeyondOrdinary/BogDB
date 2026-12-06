@@ -97,14 +97,15 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
             if (_currentOuterState != null && _currentInnerIdx < _materializedInnerResults.Count)
             {
                 var innerState = _materializedInnerResults[_currentInnerIdx++];
-                var merged = ExecutionState.Merge(_currentOuterState, innerState);
-                context.RestoreState(merged);
+                PublishResult(context, _currentOuterState, innerState);
                 return true;
             }
 
             if (_outerExhausted)
                 return false;
 
+            if (_currentOuterState != null)
+                context.RestoreState(_currentOuterState);
             if (!_outerChild.GetNextTuple(context))
             {
                 _outerExhausted = true;
@@ -127,17 +128,35 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
             if (_correlatedInnerResults != null && _currentInnerIdx < _correlatedInnerResults.Count)
             {
                 var innerState = _correlatedInnerResults[_currentInnerIdx++];
-                var merged = ExecutionState.Merge(_currentOuterState!, innerState);
-                context.RestoreState(merged);
+                PublishResult(context, _currentOuterState!, innerState);
                 return true;
             }
 
+            if (_currentOuterState != null)
+                context.RestoreState(_currentOuterState);
             if (!_outerChild.GetNextTuple(context))
                 return false;
 
             _currentOuterState = context.CaptureState();
             _correlatedInnerResults = ExecuteInnerForOuterRow(context, _currentOuterState);
             _currentInnerIdx = 0;
+        }
+    }
+
+    private void PublishResult(ExecutionContext context, ExecutionState outer, ExecutionState inner)
+    {
+        context.RestoreState(outer);
+        if (inner.CurrentProjectionRow is not { } row)
+            return;
+        context.CurrentProjectionRow = row;
+        for (int i = 0; i < Math.Min(_outputColumnNames.Count, row.Length); i++)
+        {
+            var name = _outputColumnNames[i];
+            (context.CurrentScalarBindings ??= new())[name] = row[i];
+            if (inner.CurrentVariableIds?.TryGetValue(name, out var id) == true)
+                (context.CurrentVariableIds ??= new())[name] = id;
+            if (inner.CurrentVariableProperties?.TryGetValue(name, out var props) == true)
+                (context.CurrentVariableProperties ??= new())[name] = props;
         }
     }
 
@@ -168,18 +187,25 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
 
         var matches = new StringBuilder();
         var imports = new List<string>();
+        int nextParameter = 0;
         for (int i = 0; i < _correlatedVariables.Count; i++)
         {
             var name = _correlatedVariables[i];
             var info = _correlatedVarInfos != null && i < _correlatedVarInfos.Count ? _correlatedVarInfos[i] : null;
-            var parameter = ImportParameterPrefix + i;
+            string parameter;
+            do
+            {
+                parameter = ImportParameterPrefix + nextParameter++;
+            } while (_innerQueryText!.Contains(parameter, StringComparison.OrdinalIgnoreCase) ||
+                     outerState.ParameterBindings?.ContainsKey(parameter) == true);
 
             if (info != null && !string.IsNullOrEmpty(info.NodeLabel))
             {
-                var key = GetOuterPropertyValue(outerState, name, info.PrimaryKeyPropertyName)
-                    ?? throw new InvalidOperationException(
-                        $"CALL subquery cannot import node '{name}': its primary key '{info.PrimaryKeyPropertyName}' is not available.");
+                var key = GetOuterPropertyValue(outerState, name, info.PrimaryKeyPropertyName);
+                key ??= outerState.CurrentVariableIds?.GetValueOrDefault(name);
                 parameters[parameter] = key;
+                if (key == null)
+                    matches.Append("OPTIONAL ");
                 matches.Append($"MATCH ({Identifier(name)}:{Identifier(info.NodeLabel)} " +
                                $"{{{Identifier(info.PrimaryKeyPropertyName)}: ${parameter}}}) ");
                 imports.Add(Identifier(name));
