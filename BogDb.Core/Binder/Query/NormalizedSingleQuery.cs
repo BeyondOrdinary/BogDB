@@ -8,34 +8,36 @@ namespace BogDb.Core.Binder;
 /// </summary>
 public class NormalizedSingleQuery
 {
-    private readonly List<BoundReadingClause> _readingClauses = new();
-    private readonly List<BoundUpdatingClause> _updatingClauses = new();
+    private readonly List<BoundQueryClause> _clauses = new();
+    internal IReadOnlyList<BoundQueryClause> Clauses => _clauses;
     public BoundReturnClause? ReturnClause { get; private set; }
 
-    public void AddReadingClause(BoundReadingClause clause) => _readingClauses.Add(clause);
-    public void AddUpdatingClause(BoundUpdatingClause clause) => _updatingClauses.Add(clause);
+    public void AddReadingClause(BoundReadingClause clause) => _clauses.Add(clause);
+    public void AddUpdatingClause(BoundUpdatingClause clause) => _clauses.Add(clause);
     public void SetReturnClause(BoundReturnClause clause) => ReturnClause = clause;
 
-    public int GetNumReadingClauses() => _readingClauses.Count;
-    public BoundReadingClause GetReadingClause(int idx) => _readingClauses[idx];
-    
-    public int GetNumUpdatingClauses() => _updatingClauses.Count;
-    public BoundUpdatingClause GetUpdatingClause(int idx) => _updatingClauses[idx];
-    
+    public int GetNumReadingClauses() => _clauses.OfType<BoundReadingClause>().Count();
+    public BoundReadingClause GetReadingClause(int idx) => _clauses.OfType<BoundReadingClause>().ElementAt(idx);
+    public int GetNumUpdatingClauses() => _clauses.OfType<BoundUpdatingClause>().Count();
+    public BoundUpdatingClause GetUpdatingClause(int idx) => _clauses.OfType<BoundUpdatingClause>().ElementAt(idx);
     public bool HasReturnClause() => ReturnClause != null;
 }
 
-public abstract class BoundUpdatingClause
+public abstract class BoundQueryClause
 {
     public Parser.ClauseType ClauseType { get; }
-    protected BoundUpdatingClause(Parser.ClauseType type) { ClauseType = type; }
+    protected BoundQueryClause(Parser.ClauseType type) { ClauseType = type; }
+}
+
+public abstract class BoundUpdatingClause : BoundQueryClause
+{
+    protected BoundUpdatingClause(Parser.ClauseType type) : base(type) { }
 }
 
 /// <summary>Base class for bound reading clauses.</summary>
-public abstract class BoundReadingClause
+public abstract class BoundReadingClause : BoundQueryClause
 {
-    public Parser.ClauseType ClauseType { get; }
-    protected BoundReadingClause(Parser.ClauseType type) { ClauseType = type; }
+    protected BoundReadingClause(Parser.ClauseType type) : base(type) { }
 }
 
 public class BoundWithClause : BoundReadingClause

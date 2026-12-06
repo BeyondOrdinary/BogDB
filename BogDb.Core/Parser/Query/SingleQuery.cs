@@ -8,27 +8,32 @@ namespace BogDb.Core.Parser;
 /// </summary>
 public class SingleQuery
 {
-    private readonly List<ReadingClause> _readingClauses = new();
-    private readonly List<UpdatingClause> _updatingClauses = new();
+    private readonly List<QueryClause> _clauses = new();
+    internal IReadOnlyList<QueryClause> Clauses => _clauses;
     private ReturnClause? _returnClause;
 
-    public void AddReadingClause(ReadingClause clause) => _readingClauses.Add(clause);
-    public void AddUpdatingClause(UpdatingClause clause) => _updatingClauses.Add(clause);
+    public void AddReadingClause(ReadingClause clause) => _clauses.Add(clause);
+    public void AddUpdatingClause(UpdatingClause clause) => _clauses.Add(clause);
     public void SetReturnClause(ReturnClause clause) => _returnClause = clause;
 
-    public int GetNumReadingClauses() => _readingClauses.Count;
-    public ReadingClause GetReadingClause(int idx) => _readingClauses[idx];
-    public int GetNumUpdatingClauses() => _updatingClauses.Count;
-    public UpdatingClause GetUpdatingClause(int idx) => _updatingClauses[idx];
+    public int GetNumReadingClauses() => _clauses.OfType<ReadingClause>().Count();
+    public ReadingClause GetReadingClause(int idx) => _clauses.OfType<ReadingClause>().ElementAt(idx);
+    public int GetNumUpdatingClauses() => _clauses.OfType<UpdatingClause>().Count();
+    public UpdatingClause GetUpdatingClause(int idx) => _clauses.OfType<UpdatingClause>().ElementAt(idx);
     public bool HasReturnClause() => _returnClause != null;
     public ReturnClause GetReturnClause() => _returnClause!;
 }
 
 /// <summary>
-/// Base for updating clauses (Create, Set, Delete, Merge — implemented in later phases).
+/// A reading or updating clause in source order.
 /// </summary>
-public abstract class UpdatingClause
+public abstract class QueryClause
 {
     public ClauseType ClauseType { get; }
-    protected UpdatingClause(ClauseType type) { ClauseType = type; }
+    protected QueryClause(ClauseType type) { ClauseType = type; }
+}
+
+public abstract class UpdatingClause : QueryClause
+{
+    protected UpdatingClause(ClauseType type) : base(type) { }
 }

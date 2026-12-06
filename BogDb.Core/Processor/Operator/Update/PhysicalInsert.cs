@@ -24,6 +24,7 @@ public sealed class PhysicalInsert : PhysicalOperator
     private readonly List<QueryNode> _nodes;
     private readonly List<QueryRel> _rels;
     private bool _hasExecuted = false;
+    private ExecutionState? _inputRow;
 
     public PhysicalInsert(
         Main.BogDatabase database,
@@ -52,8 +53,14 @@ public sealed class PhysicalInsert : PhysicalOperator
         // exactly once across the operator's lifetime.
         if (Children.Count > 0)
         {
+            // A streaming child such as UNWIND can reuse its bindings across pulls.
+            // Give it back its input scope so a node created on the previous row
+            // cannot be mistaken for an already-bound node on the next one.
+            if (_inputRow != null)
+                context.RestoreState(_inputRow);
             if (!Children[0].GetNextTuple(context))
-                return false;   // upstream exhausted — no more rows to create
+                return false;
+            _inputRow = context.CaptureState();
         }
         else if (_hasExecuted)
         {

@@ -16,6 +16,7 @@ internal static class ExpressionExecutionHelper
         {
             LiteralExpression literal => literal.Value,
             PropertyExpression property => GetPropertyValue(property, context),
+            ProjectedColumnExpression column => context.CurrentProjectionRow![column.Index],
             VariableExpression variable => GetVariableValue(variable, context),
             BoundParameterExpression parameter => GetParameterValue(parameter, context),
             BoundComparisonExpression comparison => EvaluateComparison(comparison, context),
@@ -284,6 +285,23 @@ internal static class ExpressionExecutionHelper
 
         if (context.Database?.ScalarFunctionRegistry.TryGet(name, out var extensionScalar) == true)
             return extensionScalar(args);
+
+        if (Function.List.ListFunctions.IsNamedTransform(name))
+        {
+            return Function.List.ListFunctions.Transform(args, (target, item) =>
+            {
+                var registry = context.Database?.ScalarFunctionRegistry;
+                if (registry != null && registry.TryGetContextAware(target, out var contextual))
+                {
+                    var argument = new LiteralExpression(item, LogicalTypeID.ANY);
+                    var call = new BoundFunctionExpression(target, [argument], LogicalTypeID.ANY);
+                    return contextual(call, [item], context);
+                }
+                if (registry != null && registry.TryGet(target, out var scalar))
+                    return scalar([item]);
+                return Function.FunctionDispatcher.Invoke(target, [item]);
+            });
+        }
 
         return BogDb.Core.Function.FunctionDispatcher.Invoke(name, args);
     }
