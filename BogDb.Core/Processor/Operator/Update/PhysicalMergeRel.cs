@@ -136,7 +136,7 @@ public sealed class PhysicalMergeRel : PhysicalOperator
 
         var nodeEntry = ResolveNodeCatalogEntry(tableName);
         var properties = PropertyValueCoercion.CoerceProperties(nodeEntry, EvaluateNodeInlineProperties(node, context));
-        var foundId = TryFindExistingNodeId(table, properties, context, out var existingNodeProps);
+        var foundId = TryFindExistingNodeId(table, nodeEntry, properties, context, out var existingNodeProps);
 
         object nodeId;
         Dictionary<string, object> visibleNodeProps;
@@ -149,9 +149,7 @@ public sealed class PhysicalMergeRel : PhysicalOperator
         else
         {
             created = true;
-            nodeId = properties.TryGetValue("id", out var idValue)
-                ? idValue
-                : Guid.NewGuid().ToString();
+            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties);
 
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);
@@ -214,12 +212,14 @@ public sealed class PhysicalMergeRel : PhysicalOperator
 
     private static object? TryFindExistingNodeId(
         Main.NodeTableData table,
+        Catalog.TableCatalogEntry? tableEntry,
         Dictionary<string, object> properties,
         ExecutionContext context,
         out Dictionary<string, object>? existingProps)
     {
         return MergeConflictHelper.TryFindExistingNodeIdOrThrow(
             table,
+            tableEntry,
             properties,
             context,
             MatchesNodeProperties,

@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+
+Behavior-affecting — review before upgrading:
+
+- **Primary keys are enforced.** A node table's primary key is now unique and required:
+  - `CREATE` with a key that already exists fails with "Found duplicated primary key value …"
+    (the same error `MERGE` already raised). It used to overwrite the existing node's properties.
+    A duplicate within one statement (`UNWIND [5, 5] AS k CREATE (:T {id: k})`) fails the whole
+    statement, which writes nothing.
+  - Tables keyed on a column other than `id` (e.g. `PRIMARY KEY(name)`) are now keyed on that
+    column for `CREATE` and `MERGE`. They used to key each node on a random GUID, so duplicate
+    names were accepted. `MERGE` now detects a conflicting key on any key column.
+  - `CREATE`/`MERGE` without a value for the primary key fails ("primary key '…' must be given a
+    value"). It used to store a GUID string in the key column, which later broke comparisons
+    such as `WHERE i.id = 5`.
+  - `SET` on a primary-key property is rejected ("… because it is used as primary key"), as in
+    Kùzu. It changed the property but not the node's identity, and could create duplicates.
+  - `COPY ... FROM` fails on a duplicate key, within the file or against existing rows, and
+    loads nothing. It used to keep the last duplicate. `COPY` now runs in a write transaction so
+    a failure rolls back the rows loaded before it. (Rows with an empty key are still skipped.)
+  - Nodes created before this release in tables whose key is not named `id` keep their GUID
+    keys, so duplicates of those older rows are not detected.
+  - `BogConnection.UpsertNode` is unchanged: it still inserts or replaces, by design.
 - **Sequences belong to one database.** `nextval`, `currval`, `setval` and `SHOW_SEQUENCES()`
   now use a store owned by each `BogDatabase`, instead of one store shared by every database in
   the process. Two databases open in the same process no longer advance or list each other's
