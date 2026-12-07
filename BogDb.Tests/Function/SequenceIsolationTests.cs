@@ -123,4 +123,116 @@ public sealed class SequenceIsolationTests : IDisposable
         Assert.Equal(new object?[] { 41L, 42L }, Rows(_connB, query).Select(r => r["v"]));
         Assert.Equal(2L, Scalar(_connA, "RETURN currval('s') AS v"));
     }
+    [Fact]
+    public void DeclaredSequence_UsesOptionsAndSurvivesReopen()
+    {
+        var path = System.IO.Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                Rows(conn, "CREATE NODE TABLE ticket(id INT64, PRIMARY KEY(id))");
+                Rows(conn, "CREATE SEQUENCE ticket INCREMENT -2 MINVALUE -5 MAXVALUE -1 CYCLE");
+                Assert.False(conn.Query("RETURN currval('ticket')").IsSuccess);
+                Assert.False(conn.Query("CREATE SEQUENCE ticket").IsSuccess);
+                Rows(conn, "CREATE SEQUENCE IF NOT EXISTS ticket START 20");
+                Assert.Equal("ticket", Assert.Single(db.Catalog.GetSequenceEntries()).Name);
+                Assert.Equal(-1L, Scalar(conn, "RETURN nextval('ticket') AS v"));
+                Assert.Equal(-3L, Scalar(conn, "RETURN nextval('ticket') AS v"));
+                var row = Assert.Single(Rows(conn, "CALL show_sequences() YIELD * WHERE name='ticket' RETURN *"));
+                Assert.Equal(-2L, row["increment"]);
+                Assert.Equal(-1L, row["start value"]);
+                Assert.Equal(-5L, row["min value"]);
+                Assert.Equal("True", row["cycle"]);
+            }
+            using (var db = BogDatabase.Open(path, new BogDatabaseOptions().WithReadOnly()))
+            using (var conn = new BogConnection(db))
+            {
+                Assert.Equal(-3L, Scalar(conn, "RETURN currval('ticket') AS v"));
+                Assert.False(conn.Query("RETURN nextval('ticket')").IsSuccess);
+                Assert.False(conn.Query("CREATE SEQUENCE another").IsSuccess);
+            }
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                Assert.Equal("ticket", Assert.Single(db.Catalog.GetSequenceEntries()).Name);
+                Assert.Equal(-3L, Scalar(conn, "RETURN currval('ticket') AS v"));
+                Assert.Equal(-5L, Scalar(conn, "RETURN nextval('ticket') AS v"));
+                Assert.Equal(-1L, Scalar(conn, "RETURN nextval('ticket') AS v"));
+                Assert.False(conn.Query("RETURN setval('ticket', 50)").IsSuccess);
+                Rows(conn, "DROP SEQUENCE ticket");
+                Rows(conn, "DROP SEQUENCE IF EXISTS ticket");
+                Assert.Empty(db.Catalog.GetSequenceEntries());
+                Assert.Empty(Rows(conn, "CALL show_sequences() RETURN *"));
+                Rows(conn, "CREATE (:ticket {id:1})");
+            }
+        }
+        finally { System.IO.Directory.Delete(path, true); }
+    }
+
+    [Theory]
+    [InlineData("INCREMENT 0")]
+    [InlineData("MINVALUE 3 MAXVALUE 2")]
+    [InlineData("START 0")]
+    [InlineData("START 9223372036854775808")]
+    [InlineData("START 1 START 2")]
+    public void InvalidDefinitions_LeaveNoSequence(string options)
+    {
+        Assert.False(_connA.Query("CREATE SEQUENCE bad " + options).IsSuccess);
+        Assert.Empty(Rows(_connA, "CALL show_sequences() RETURN *"));
+    }
+
+    [Theory]
+    [InlineData("START -9223372036854775808 INCREMENT -1", long.MinValue)]
+    [InlineData("START 9223372036854775807", long.MaxValue)]
+    public void ExhaustedSequence_LeavesItsLastValueIntact(string options, long last)
+    {
+        Rows(_connA, "CREATE SEQUENCE boundary " + options);
+        Assert.Equal(last, Scalar(_connA, "RETURN nextval('boundary') AS v"));
+        Assert.False(_connA.Query("RETURN nextval('boundary')").IsSuccess);
+        Assert.Equal(last, Scalar(_connA, "RETURN currval('boundary') AS v"));
+    }
+
+
+    [Fact]
+    public void IfNotExistsPromotesImplicitCounterWithItsIssuedValue()
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                Scalar(conn, "RETURN setval('carry', 8) AS v");
+                Assert.False(conn.Query("CREATE SEQUENCE IF NOT EXISTS carry MAXVALUE 4").IsSuccess);
+                Assert.Equal(8L, Scalar(conn, "RETURN currval('carry') AS v"));
+                Rows(conn, "CREATE SEQUENCE IF NOT EXISTS carry INCREMENT 3");
+                Rows(conn, "CREATE SEQUENCE IF NOT EXISTS carry INCREMENT 10");
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal("carry", Assert.Single(reopened.Catalog.GetSequenceEntries()).Name);
+            Assert.Equal(11L, Scalar(reader, "RETURN nextval('carry') AS v"));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Theory]
+    [InlineData("nextval('s')")]
+    [InlineData("setval('s', 30)")]
+    [InlineData("list_transform(['s'], 'nextval')")]
+    public void ExplicitReadOnlyTransactionRejectsSequenceMutation(string expression)
+    {
+        Rows(_connA, "CREATE SEQUENCE s");
+        Scalar(_connA, "RETURN nextval('s') AS v");
+        Rows(_connA, "BEGIN TRANSACTION READ ONLY");
+        var denied = _connA.Query("RETURN " + expression);
+        Assert.False(denied.IsSuccess);
+        Assert.Contains("read-only", denied.ErrorMessage);
+        Assert.False(_connA.Query("RETURN nextval('implicit')").IsSuccess);
+        Rows(_connA, "ROLLBACK");
+        Assert.Equal(1L, Scalar(_connA, "RETURN currval('s') AS v"));
+        Assert.Equal(1L, Scalar(_connA, "RETURN nextval('implicit') AS v"));
+    }
 }

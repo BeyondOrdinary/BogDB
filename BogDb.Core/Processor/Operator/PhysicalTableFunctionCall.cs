@@ -30,9 +30,13 @@ public class PhysicalTableFunctionCall : PhysicalOperator
     private readonly FunctionRegistry? _registry;
     private readonly StandaloneTableFunctionRegistry? _standaloneRegistry;
 
-    private bool _initialised = false;
+    private ExecutionState? _outerRow;
     private List<Dictionary<string, object?>>? _rows;
     private int _rowIndex = 0;
+    private readonly Queue<ExecutionState> _buffered = new();
+    private bool _exhausted;
+    private HashSet<string>? _explicitColumns;
+    private bool _explicitColumnsChecked;
 
     public PhysicalTableFunctionCall(
         Expression functionExpression,
@@ -41,8 +45,9 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         uint id,
         FunctionRegistry? registry = null,
         StandaloneTableFunctionRegistry? standaloneRegistry = null)
-        : base(PhysicalOperatorType.TABLE_FUNCTION_CALL, child!, id)
+        : base(PhysicalOperatorType.TABLE_FUNCTION_CALL, id)
     {
+        if (child != null) Children.Add(child);
         _functionExpression = functionExpression;
         _outVariables = outVariables;
         _registry = registry;
@@ -51,28 +56,87 @@ public class PhysicalTableFunctionCall : PhysicalOperator
 
     public override bool GetNextTuple(ExecutionContext context)
     {
+        if (_buffered.TryDequeue(out var next))
+        {
+            context.RestoreState(next);
+            return true;
+        }
+        if (!ReadNext(context)) return false;
+        if (_explicitColumns != null && !_explicitColumnsChecked)
+        {
+            var requested = _outVariables.OfType<VariableExpression>().Select(v => v.VariableName).ToArray();
+            while (!requested.All(_explicitColumns.Contains) && BufferNext(context))
+            {
+                // Buffer until all explicit columns have appeared or the source ends.
+            }
+            var absent = requested.FirstOrDefault(name => !_explicitColumns.Contains(name));
+            if (absent != null)
+                throw new InvalidOperationException($"Table function {((BoundFunctionExpression)_functionExpression).FunctionName} has no output column '{absent}'.");
+            _explicitColumnsChecked = true;
+        }
+        return true;
+    }
+
+    private bool BufferNext(ExecutionContext context)
+    {
+        var current = context.CaptureState();
+        try
+        {
+            if (!ReadNext(context)) return false;
+            _buffered.Enqueue(context.CaptureState());
+            return true;
+        }
+        finally { context.RestoreState(current); }
+    }
+
+    private bool ReadNext(ExecutionContext context)
+    {
+        if (_exhausted) return false;
         if (_functionExpression is not BoundFunctionExpression boundFunc)
             return false;
 
-        // ── Lazy initialise: invoke the function once, buffer all rows ────────
-        if (!_initialised)
+        // A leading CALL has one implicit input. A CALL in a pipeline runs for each outer row.
+        while (_rows == null || _rowIndex >= _rows.Count)
         {
-            _initialised = true;
+            if (_outerRow != null)
+                context.RestoreState(_outerRow);
+            var schemaSlot = _outVariables.FirstOrDefault() as DynamicYieldExpression;
+            if (Children.Count == 0 ? _rows != null : !Children[0].GetNextTuple(context))
+            {
+                _exhausted = true;
+                if (schemaSlot != null) context.AdvanceYieldSources.Remove(schemaSlot.VariableName);
+                context.CurrentProjectionRow = null;
+                return false;
+            }
+            if (Children.Count != 0)
+                _outerRow = context.CaptureState();
+            if (_rows == null && schemaSlot != null && Children.Count != 0)
+                context.AdvanceYieldSources[schemaSlot.VariableName] = () => BufferNext(context);
             _rows = InvokeFunction(boundFunc, context);
+            if (_rows.Count > 0 && schemaSlot != null)
+                context.RegisterYieldColumns(schemaSlot, _rows.SelectMany(row => row.Keys));
             _rowIndex = 0;
         }
 
-        if (_rows == null || _rowIndex >= _rows.Count)
-        {
-            context.CurrentProjectionRow = null;
-            return false;
-        }
-
-        // ── Expose the current row through CurrentProjectionRow ───────────────
+        if (_outerRow != null)
+            context.RestoreState(_outerRow);
         var dict = _rows[_rowIndex++];
         context.CurrentScalarBindings ??= new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var (key, value) in dict)
-            context.CurrentScalarBindings[key] = value;
+        if (_outVariables.FirstOrDefault() is DynamicYieldExpression slot)
+            context.CurrentScalarBindings[slot.VariableName] = new Dictionary<string, object?>(dict, StringComparer.OrdinalIgnoreCase);
+        else if (_outVariables.Count == 0)
+        {
+            foreach (var (key, value) in dict)
+                context.CurrentScalarBindings[key] = value;
+        }
+        else
+        {
+            foreach (var variable in _outVariables.OfType<VariableExpression>())
+            {
+                dict.TryGetValue(variable.VariableName, out var value);
+                context.CurrentScalarBindings[variable.HasAlias() ? variable.GetAlias() : variable.VariableName] = value;
+            }
+        }
 
         // Flatten the dictionary into an object[] keyed by out-variable position,
         // or as a single-element array with the dict for GetAsDictionary() support.
@@ -96,12 +160,12 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             // 1. Extension registry — highest priority
             if (_standaloneRegistry != null && _standaloneRegistry.TryGet(functionName, out var standaloneFn))
             {
-                return standaloneFn.Invoke(args).ToList();
+                return InvokeRegistered(standaloneFn, args);
             }
 
             if (_registry != null && _registry.TryGet(functionName, out var fn))
             {
-                return fn.Invoke(args).ToList();
+                return InvokeRegistered(fn, args);
             }
 
             // 2. Built-in graph algorithms (pagerank, wcc, k_hop, variable_length_path, ...).
@@ -128,6 +192,18 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         {
             Extension.TableFunctionRuntimeContext.Clear();
         }
+    }
+
+    private List<Dictionary<string, object?>> InvokeRegistered(ITableFunction function, IReadOnlyList<object?> args)
+    {
+        var rows = function.Invoke(args).ToList();
+        if (rows.Count == 0 || function.Schema != null || _outVariables.Count == 0 ||
+            _outVariables[0] is DynamicYieldExpression)
+            return rows;
+
+        _explicitColumns ??= new(StringComparer.OrdinalIgnoreCase);
+        _explicitColumns.UnionWith(rows.SelectMany(row => row.Keys));
+        return rows.Select(row => new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase)).ToList();
     }
 
     private List<Dictionary<string, object?>> InvokeLoadFrom(

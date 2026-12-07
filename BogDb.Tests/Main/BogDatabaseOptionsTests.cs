@@ -233,6 +233,144 @@ public sealed class BogDatabaseOptionsTests
         }
     }
 
+    [Theory]
+    [InlineData("nextval('issued')", 40)]
+    [InlineData("setval('issued', 71)", 71)]
+    public async Task AcknowledgedSequenceValueSurvivesProcessExitWithActiveWriter(string expression, long issued)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var connection = new BogConnection(db))
+            {
+                Assert.True(connection.Query("CREATE NODE TABLE Pending(id INT64, PRIMARY KEY(id))").IsSuccess);
+                Assert.True(connection.Query("CREATE SEQUENCE issued START 40").IsSuccess);
+            }
+
+            using var child = StartProcessHost("advance-sequence-and-exit", path, "RETURN " + expression);
+            await WaitForExitAsync(child, 15000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            Assert.Equal(issued.ToString(), (await child.StandardOutput.ReadToEndAsync()).Trim());
+
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal(0L, reader.Query("MATCH (p:Pending) RETURN count(*)").GetNext().GetValue(0));
+            Assert.Equal(issued + 1, reader.Query("RETURN nextval('issued')").GetNext().GetValue(0));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SequenceCheckpointStaysWithOpenedDirectoryAfterPathChangesAndCrash(bool retargetLink)
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        var first = Path.Combine(root, "first", "db");
+        var second = Path.Combine(root, "second", "db");
+        try
+        {
+            using (var db = BogDatabase.Open(first))
+            using (var conn = new BogConnection(db))
+            {
+                Assert.True(conn.Query("CREATE NODE TABLE Pending(id INT64, PRIMARY KEY(id))").IsSuccess);
+                Assert.True(conn.Query("CREATE SEQUENCE issued START 33").IsSuccess);
+            }
+            using (var db = BogDatabase.Open(second))
+            using (var conn = new BogConnection(db))
+                Assert.True(conn.Query("CREATE SEQUENCE elsewhere START 55").IsSuccess);
+
+            var link = Path.Combine(root, "current");
+            if (retargetLink)
+                Directory.CreateSymbolicLink(link, Path.GetDirectoryName(first)!);
+            using var child = retargetLink
+                ? StartProcessHost("advance-sequence-and-exit", Path.Combine(link, "db"),
+                    "RETURN nextval('issued')", link, Path.GetDirectoryName(second)!)
+                : StartProcessHost("advance-sequence-and-exit", first,
+                    "RETURN nextval('issued')", Path.GetDirectoryName(second)!);
+            await WaitForExitAsync(child, 15000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            Assert.Equal("33", (await child.StandardOutput.ReadToEndAsync()).Trim());
+
+            using var firstDb = BogDatabase.Open(first);
+            using var secondDb = BogDatabase.Open(second);
+            using var issuer = new BogConnection(firstDb);
+            using var other = new BogConnection(secondDb);
+            Assert.Equal(34L, issuer.Query("RETURN nextval('issued')").GetNext().GetValue(0));
+            Assert.Equal("elsewhere", Assert.Single(secondDb.Catalog.GetSequenceEntries()).Name);
+            Assert.Equal(55L, other.Query("RETURN nextval('elsewhere')").GetNext().GetValue(0));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void UnixSequenceDirectoryResolvesSymlinksBeforeParentComponents()
+    {
+        if (OperatingSystem.IsWindows()) return; // Win32 normalizes ".." before traversing links.
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "sub", "deep"));
+            Directory.CreateSymbolicLink(Path.Combine(root, "jump"), "sub/deep");
+            Directory.CreateSymbolicLink(Path.Combine(root, "current"), "jump/../db");
+            using (var wrong = BogDatabase.Open(Path.Combine(root, "db")))
+            using (var writer = new BogConnection(wrong))
+                Assert.True(writer.Query("CREATE SEQUENCE other START 70").IsSuccess);
+
+            using (var right = BogDatabase.Open(Path.Combine(root, "current")))
+            using (var writer = new BogConnection(right))
+            {
+                Assert.True(writer.Query("CREATE SEQUENCE ticket START 41").IsSuccess);
+                Assert.Equal(41L, writer.Query("RETURN nextval('ticket')").GetNext().GetValue(0));
+            }
+            using var reopened = BogDatabase.Open(Path.Combine(root, "sub", "db"));
+            using var reader = new BogConnection(reopened);
+            Assert.Equal(42L, reader.Query("RETURN nextval('ticket')").GetNext().GetValue(0));
+            using var other = BogDatabase.Open(Path.Combine(root, "db"));
+            Assert.Equal("other", Assert.Single(other.Catalog.GetSequenceEntries()).Name);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task ReplacingTheLockedDirectoryCannotPublishAnAdvanceInAnotherDatabase()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        var path = Path.Combine(root, "db");
+        var archive = Path.Combine(root, "archive");
+        var other = Path.Combine(root, "other");
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                Assert.True(conn.Query("CREATE NODE TABLE Pending(id INT64, PRIMARY KEY(id))").IsSuccess);
+                Assert.True(conn.Query("CREATE SEQUENCE ticket START 41").IsSuccess);
+            }
+            using (var db = BogDatabase.Open(other))
+            using (var conn = new BogConnection(db))
+                Assert.True(conn.Query("CREATE SEQUENCE other START 70").IsSuccess);
+
+            using var child = StartProcessHost("replace-sequence-directory-and-exit", path,
+                "RETURN nextval('ticket')", archive, other);
+            await WaitForExitAsync(child, 15000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            bool moved = Directory.Exists(archive);
+            Assert.True(moved || OperatingSystem.IsWindows());
+            Assert.Equal(moved ? "advance rejected" : "rename denied", (await child.StandardOutput.ReadToEndAsync()).Trim());
+
+            using var original = BogDatabase.Open(moved ? archive : path);
+            using var issuer = new BogConnection(original);
+            Assert.Equal(41L, issuer.Query("RETURN nextval('ticket')").GetNext().GetValue(0));
+            using var second = BogDatabase.Open(other);
+            Assert.Equal("other", Assert.Single(second.Catalog.GetSequenceEntries()).Name);
+            using var reader = new BogConnection(second);
+            Assert.Equal(70L, reader.Query("RETURN nextval('other')").GetNext().GetValue(0));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static Process StartProcessHost(params string[] args)
     {
         var helperDllPath = GetProcessHostDllPath();

@@ -419,6 +419,8 @@ public sealed class OrderBy : PhysicalOperator
             UInt128 = 23,
             Relationship = 24,
             RelRowRef = 25,
+            NodeProperties = 26,
+            CaseInsensitiveDictionary = 27,
         }
 
         public static void WriteRecord(BinaryWriter writer, SortRecord record)
@@ -738,6 +740,10 @@ public sealed class OrderBy : PhysicalOperator
                     writer.Write((ulong)(uint128 >> 64));
                     writer.Write((ulong)uint128);
                     break;
+                case Main.NodeProperties node:
+                    writer.Write((byte)ValueTag.NodeProperties);
+                    WriteStringObjectDictionary(writer, node);
+                    break;
                 case Main.RelationshipValue rel:
                     writer.Write((byte)ValueTag.Relationship);
                     WriteRelRowRef(writer, rel.Row);
@@ -748,7 +754,9 @@ public sealed class OrderBy : PhysicalOperator
                     WriteRelRowRef(writer, row);
                     break;
                 case IDictionary<string, object?> dict:
-                    writer.Write((byte)ValueTag.Dictionary);
+                    var ignoreCase = dict is Dictionary<string, object?> concrete &&
+                        concrete.Comparer.Equals(StringComparer.OrdinalIgnoreCase);
+                    writer.Write((byte)(ignoreCase ? ValueTag.CaseInsensitiveDictionary : ValueTag.Dictionary));
                     writer.Write(dict.Count);
                     foreach (var (key, itemValue) in dict)
                     {
@@ -813,7 +821,9 @@ public sealed class OrderBy : PhysicalOperator
                 ValueTag.DateTimeOffset => new DateTimeOffset(reader.ReadInt64(), new TimeSpan(reader.ReadInt64())),
                 ValueTag.Interval => new BogDbInterval(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt64()),
                 ValueTag.List => ReadList(reader),
-                ValueTag.Dictionary => ReadDictionary(reader),
+                ValueTag.Dictionary => ReadDictionary(reader, StringComparer.Ordinal),
+                ValueTag.CaseInsensitiveDictionary => ReadDictionary(reader, StringComparer.OrdinalIgnoreCase),
+                ValueTag.NodeProperties => ReadStringObjectDictionary(reader),
                 ValueTag.RelRowRef => ReadRelRowRef(reader),
                 ValueTag.Relationship => new Main.RelationshipValue(ReadRelRowRef(reader), ReadStringObjectDictionary(reader)!),
                 ValueTag.Int128 => ((Int128)reader.ReadInt64() << 64) | reader.ReadUInt64(),
@@ -844,10 +854,10 @@ public sealed class OrderBy : PhysicalOperator
             return result;
         }
 
-        private static Dictionary<string, object?> ReadDictionary(BinaryReader reader)
+        private static Dictionary<string, object?> ReadDictionary(BinaryReader reader, StringComparer comparer)
         {
             var count = reader.ReadInt32();
-            var result = new Dictionary<string, object?>(count, StringComparer.Ordinal);
+            var result = new Dictionary<string, object?>(count, comparer);
             for (var i = 0; i < count; i++)
             {
                 var key = reader.ReadString();

@@ -344,7 +344,6 @@ public class ParserTests
     }
 
     [Theory]
-    [InlineData("CREATE SEQUENCE my_seq", "CREATE SEQUENCE")]
     [InlineData("CREATE TYPE t AS INT64", "CREATE TYPE")]
     [InlineData("COMMENT ON TABLE Person IS 'desc'", "COMMENT ON")]
     [InlineData("EXPORT DATABASE '/tmp/out'", "EXPORT DATABASE")]

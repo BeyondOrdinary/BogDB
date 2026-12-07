@@ -17,6 +17,7 @@ public sealed class CorrelatedVarInfo
 
     /// <summary>Primary key property name (e.g. "id").</summary>
     public string PrimaryKeyPropertyName { get; }
+    internal DynamicYieldField? InferredField { get; init; }
 
     public CorrelatedVarInfo(string variableName, string nodeLabel, string primaryKeyPropertyName)
     {

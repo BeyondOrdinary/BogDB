@@ -94,11 +94,16 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     }
 
     [Fact]
-    public void MapsFromWith_ExposeTheirKeys_AndMissingKeysAreNull()
+    public void MapsFromWith_RejectMissingFieldsAndPreservePresentNulls()
     {
-        // Kùzu rejects m.missing when binding, against the struct's type. BogDB does not type
-        // maps when binding (an UNWIND row can have any keys), so a missing key reads as null.
-        Assert.Equal("1 | 'x' | null", Single("WITH {a: 1, b: 'x'} AS m RETURN m.a, m.b, m.missing"));
+        Assert.Equal("1 | null", Single("WITH {a: 1, b: null} AS m RETURN m.A, m.b"));
+        const string invalid = "WITH {a: {b:1}} AS m WITH m AS n RETURN n.a.missing";
+        using var prepared = _conn.Prepare(invalid);
+        Assert.False(prepared.IsSuccess);
+        Assert.Equal("Invalid struct field name: missing.", prepared.ErrorMessage);
+        Assert.Equal(prepared.ErrorMessage, Error(invalid));
+        Assert.Equal(prepared.ErrorMessage, Error("RETURN $m.missing", Params("m", new Dictionary<string, object?>())));
+        Assert.Equal("null", Single("RETURN $m.missing", Params("m", null)));
     }
 
     [Fact]
@@ -124,7 +129,7 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     [Fact]
     public void ParameterAndLiteralMaps()
     {
-        Assert.Equal("'Ann' | null", Single("RETURN $p.name, $p.other", Params("p", Map(("name", "Ann")))));
+        Assert.Equal("'Ann' | null", Single("RETURN $p.name, $p.other", Params("p", Map(("name", "Ann"), ("other", null)))));
         Assert.Equal("5", Single("RETURN {a: 5}.a"));
     }
 
@@ -453,7 +458,8 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     public void EscapedNames_KeepDoubledBackticks_AsInKuzu()
     {
         // Kùzu strips only the outer backticks (Transformer::transformSymbolicName).
-        Assert.Equal("['some``key'] | null", Single("WITH {`some``key`: 3} AS m RETURN keys(m), struct_extract(m, 'some`key')"));
+        Assert.Equal("['some``key']", Single("WITH {`some``key`: 3} AS m RETURN keys(m)"));
+        Assert.Contains("Invalid struct field name:", Error("WITH {`some``key`: 3} AS m RETURN struct_extract(m, 'some`key')"));
     }
 
     [Fact]

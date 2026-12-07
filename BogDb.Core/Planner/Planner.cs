@@ -150,7 +150,13 @@ public sealed class Planner
         for (var i = 1; i < query.GetNumSingleQueries(); i++)
         {
             var next = PlanSingleQuery(query.GetSingleQuery(i), preBoundVariables);
-            current = new Operator.LogicalUnionAll(current, next);
+            var leftColumns = query.GetSingleQuery(0).ReturnClause?.Items;
+            var rightColumns = query.GetSingleQuery(i).ReturnClause?.Items;
+            current = new Operator.LogicalUnionAll(current, next)
+            {
+                LeftColumns = leftColumns,
+                RightColumns = rightColumns
+            };
             if (!query.GetIsUnionAll(i - 1))
             {
                 current = new Operator.LogicalDistinct(current);
@@ -318,6 +324,9 @@ public sealed class Planner
             }
             else if (clause is BoundInQueryCall inQueryCall)
             {
+                ApplyPendingFilter();
+                foreach (var variable in inQueryCall.OutVariables.OfType<VariableExpression>())
+                    currentVars.Add(variable.HasAlias() ? variable.GetAlias() : variable.VariableName);
                 var tfc = new Operator.LogicalTableFunctionCall(inQueryCall.BoundFunctionExpression, inQueryCall.OutVariables, current);
                 current = tfc;
 

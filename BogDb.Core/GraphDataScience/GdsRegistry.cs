@@ -88,6 +88,11 @@ public static class GdsRegistry
         return _sequentialFactories.TryGetValue(name, out var sf) ? sf(graph) : null;
     }
 
+    // Output schemas are independent of graph contents. Binding a wildcard must not scan user tables.
+    private static readonly GraphAdapter EmptyGraph = new(new(), new());
+    internal static IReadOnlyList<string>? GetOutputColumns(string name)
+        => Create(name.Equals("page_rank", StringComparison.OrdinalIgnoreCase) ? "pagerank" : name, EmptyGraph)?.OutputColumns;
+
     /// <summary>All registered GDS algorithm names.</summary>
     public static IEnumerable<string> RegisteredNames => _parallelFactories.Keys;
 

@@ -11,6 +11,50 @@ try
 {
     switch (args[0])
     {
+        case "replace-sequence-directory-and-exit":
+        case "advance-sequence-and-exit":
+        {
+            var path = args[1];
+            if (args.Length == 4)
+            {
+                Environment.CurrentDirectory = Path.GetDirectoryName(path)!;
+                path = Path.GetFileName(path);
+            }
+            var db = BogDatabase.Open(path);
+            var writer = new BogConnection(db);
+            writer.BeginWriteTransaction();
+            var pending = writer.Query("CREATE (:Pending {id:1})");
+            if (!pending.IsSuccess) throw new InvalidOperationException(pending.ErrorMessage);
+            if (args.Length == 4) Environment.CurrentDirectory = args[3];
+            if (args[0] == "replace-sequence-directory-and-exit")
+            {
+                try { Directory.Move(path, args[3]); }
+                catch (IOException) when (OperatingSystem.IsWindows())
+                {
+                    // Windows can pin the directory via the open lock file.
+                    Console.WriteLine("rename denied");
+                    return 0;
+                }
+                Directory.CreateSymbolicLink(path, args[4]);
+                var failed = new BogConnection(db).Query(args[2]);
+                if (failed.IsSuccess || !failed.ErrorMessage.Contains("moved or replaced"))
+                    throw new InvalidOperationException($"Unexpected sequence result: {failed.ErrorMessage}");
+                Console.WriteLine("advance rejected");
+                Environment.Exit(0);
+            }
+            if (args.Length == 5)
+            {
+                Directory.Delete(args[3]);
+                Directory.CreateSymbolicLink(args[3], args[4]);
+            }
+            var issuer = new BogConnection(db);
+            var result = issuer.Query(args[2]);
+            if (!result.IsSuccess) throw new InvalidOperationException(result.ErrorMessage);
+            Console.WriteLine(result.GetNext().GetValue(0));
+            // Exit with the unrelated write transaction still open, bypassing Dispose/checkpoint.
+            Environment.Exit(0);
+            return 0;
+        }
         case "writer-hold":
             return await RunWriterHoldAsync(args);
         case "readonly-query":

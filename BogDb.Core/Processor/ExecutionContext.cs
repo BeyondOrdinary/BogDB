@@ -24,6 +24,50 @@ public class ExecutionContext
     public BufferManager BufferManager { get; }
     public MemoryManager MemoryManager { get; }
     internal QueryMetricsContext? QueryMetrics { get; set; }
+    internal Dictionary<string, HashSet<string>> YieldColumns { get; } = new();
+    internal Dictionary<string, Func<bool>> AdvanceYieldSources { get; } = new();
+    internal Dictionary<IReadOnlyList<Binder.BoundProjectionItem>, int> UnionMinimumWidths { get; } = new();
+
+    internal bool DiscoverYieldColumn(string[] slots, string field)
+    {
+        bool Found() => slots.Any(slot => YieldColumns.TryGetValue(slot, out var columns) && columns.Contains(field));
+        // Pull the downstream source first. Each such pull can reveal columns on
+        // any upstream source too, without evaluating the same outer row twice.
+        foreach (var slot in slots.Reverse())
+        {
+            if (Found()) return true;
+            if (AdvanceYieldSources.TryGetValue(slot, out var advance))
+                while (advance())
+                    if (Found()) return true;
+        }
+        return Found();
+    }
+
+    internal ExecutionContext CreateSubqueryContext(ExecutionState input)
+    {
+        var child = new ExecutionContext(Transaction, BufferManager, Database) { QueryMetrics = QueryMetrics };
+        foreach (var slot in input.CurrentScalarBindings?.Keys.Where(Binder.DynamicYieldExpression.IsSlot) ?? [])
+        {
+            if (YieldColumns.TryGetValue(slot, out var fields)) child.YieldColumns[slot] = fields;
+            if (AdvanceYieldSources.TryGetValue(slot, out var advance)) child.AdvanceYieldSources[slot] = advance;
+        }
+        child.RestoreState(input);
+        return child;
+    }
+
+    internal void RegisterYieldColumns(Binder.DynamicYieldExpression slot, IEnumerable<string> names)
+    {
+        if (!YieldColumns.TryGetValue(slot.VariableName, out var columns))
+            YieldColumns[slot.VariableName] = columns = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var name in names)
+        {
+            if (slot.ConflictingNames.Contains(name) || slot.ConflictingNames.Any(peer =>
+                    YieldColumns.TryGetValue(peer, out var other) && other.Contains(name)))
+                throw new InvalidOperationException($"Variable {name} already exists in scope.");
+            columns.Add(name);
+        }
+    }
     public object? CurrentNodeId { get; set; }
     public IReadOnlyDictionary<string, object?>? ParameterBindings { get; set; }
     public Dictionary<string, object?>? CurrentScalarBindings { get; set; }

@@ -40,6 +40,8 @@ namespace BogDb.Core.Storage
             _diskStorageManager = _inMemory ? null : new DiskStorageManager(databasePath, _readOnly);
         }
 
+        internal void EnsureDirectoryOwnership() => _lockManager?.EnsureDirectoryOwnership();
+
         public ShadowFile GetShadowFile() => _shadowFile;
         
         public FreeSpaceManager GetFreeSpaceManager() => _freeSpaceManager;

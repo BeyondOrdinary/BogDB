@@ -50,7 +50,7 @@ public sealed class QueryResult : IEnumerable<BogRow>
         _rows = new List<BogRow>();
         foreach (var row in _resultCollector.Rows)
         {
-            if (colNames.Length > 0 && TryUnwrapDictionaryRow(row, colNames, out var dict))
+            if (!resultCollector.HasPositionalRows && colNames.Length > 0 && TryUnwrapDictionaryRow(row, colNames, out var dict))
             {
                 var values = new object[colNames.Length];
                 for (var i = 0; i < colNames.Length; i++)

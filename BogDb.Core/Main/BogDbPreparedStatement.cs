@@ -39,6 +39,7 @@ public sealed class BogDbPreparedStatement : IDisposable
     public bool IsSuccess { get; }
     public string ErrorMessage { get; }
     public IReadOnlyList<string> ParameterNames { get; }
+    /// <summary>Columns with known ordinals. An inferred YIELD wildcard ends the statically known prefix.</summary>
     public IReadOnlyList<QueryResult.BogDbColumnDescriptor> ResultColumns { get; }
     public IReadOnlyDictionary<string, object?> Bindings => _bindings;
     public int ParameterCount => ParameterNames.Count;
