@@ -35,6 +35,7 @@ namespace BogDb.Core.Processor;
 public sealed class PlanMapper
 {
     private uint _physicalOperatorIdCounter;
+    private List<PhysicalAccumulate>? _writeStages;
     private readonly Main.BogDatabase _database;
 
     public PlanMapper(Main.BogDatabase database = null)
@@ -44,9 +45,25 @@ public sealed class PlanMapper
     }
 
     public PhysicalPlan MapLogicalPlanToPhysical(LogicalPlan logicalPlan)
+        => new(MapPipeline(logicalPlan.LastOperator));
+
+    private PhysicalOperator MapPipeline(LogicalOperator root)
     {
-        var physicalRoot = MapOperator(logicalPlan.LastOperator);
-        return new PhysicalPlan(physicalRoot);
+        // UNION branches and nested queries execute independently. Discover their
+        // write stages in child-first order while mapping each pipeline.
+        var outerStages = _writeStages;
+        _writeStages = null;
+        try
+        {
+            var result = MapOperator(root);
+            return _writeStages == null
+                ? result
+                : new PhysicalWritePipeline(result, _writeStages, GetNextOperatorID());
+        }
+        finally
+        {
+            _writeStages = outerStages;
+        }
     }
 
     private PhysicalOperator MapOperator(LogicalOperator logicalOperator)
@@ -488,8 +505,8 @@ public sealed class PlanMapper
 
     private PhysicalOperator MapLogicalUnionAllToPhysical(LogicalOperator logicalOperator)
     {
-        var left  = MapOperator(logicalOperator.GetChild(0));
-        var right = MapOperator(logicalOperator.GetChild(1));
+        var left  = MapPipeline(logicalOperator.GetChild(0));
+        var right = MapPipeline(logicalOperator.GetChild(1));
         return new PhysicalUnionAll(left, right, GetNextOperatorID());
     }
 
@@ -503,7 +520,10 @@ public sealed class PlanMapper
     private PhysicalOperator MapLogicalAccumulateToPhysical(Planner.Operator.LogicalAccumulate logicalOperator)
     {
         var child = MapOperator(logicalOperator.GetChild(0));
-        return new PhysicalAccumulate(logicalOperator.AccumulateType, child, GetNextOperatorID());
+        var accumulate = new PhysicalAccumulate(logicalOperator.AccumulateType, child, GetNextOperatorID());
+        if (logicalOperator.AccumulateType == Common.AccumulateType.WRITE)
+            (_writeStages ??= new()).Add(accumulate);
+        return accumulate;
     }
 
     private PhysicalOperator MapLogicalProfileToPhysical(LogicalOperator logicalOperator)
@@ -567,9 +587,32 @@ public sealed class PlanMapper
             logicalOperator.CorrelatedVariables,
             logicalOperator.IsCorrelated ? logicalOperator.CorrelatedVarInfos : null,
             logicalOperator.OutputColumnNames,
-            logicalOperator.IsCorrelated ? logicalOperator.InnerQueryText : null,
+            logicalOperator.IsCorrelated || InnerQueryWrites(logicalOperator) ? logicalOperator.InnerQueryText : null,
             _database,
-            GetNextOperatorID());
+            GetNextOperatorID(),
+            InnerQueryWrites(logicalOperator));
+    }
+
+    /// <summary>
+    /// True when the subquery (or a CALL nested inside it) writes. Such a subquery must run once
+    /// per outer row; materializing it once would perform its writes only once for the query.
+    /// </summary>
+    private static bool InnerQueryWrites(Planner.Operator.LogicalCallSubquery call)
+        => QueryWrites(call.InnerQuery);
+
+    private static bool QueryWrites(Binder.BoundRegularQuery query)
+    {
+        for (int i = 0; i < query.GetNumSingleQueries(); i++)
+        {
+            foreach (var clause in query.GetSingleQuery(i).Clauses)
+            {
+                if (clause is Binder.BoundUpdatingClause)
+                    return true;
+                if (clause is Binder.BoundCallSubquery nested && QueryWrites(nested.BoundInnerQuery))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private uint GetNextOperatorID() => _physicalOperatorIdCounter++;

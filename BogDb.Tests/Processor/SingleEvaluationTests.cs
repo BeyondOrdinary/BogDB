@@ -73,8 +73,6 @@ public sealed class SingleEvaluationTests : IDisposable
     [Fact]
     public void With_ThenReturn_EvaluatesOncePerRow()
     {
-        // A source-less WITH (no MATCH/UNWIND before it) is not planned at all today, which
-        // is a separate bug; give it a source so this checks evaluation counts only.
         Assert.Equal(2, CallsFor("UNWIND [1, 2] AS i WITH count_call() AS x RETURN x"));
     }
 
@@ -126,5 +124,36 @@ public sealed class SingleEvaluationTests : IDisposable
         Assert.Equal(1L, Assert.Single(Rows("RETURN nextval('s') AS v"))["v"]);
         Assert.Equal(2L, Assert.Single(Rows("RETURN nextval('s') AS v"))["v"]);
         Assert.Equal(2L, Assert.Single(Rows("RETURN currval('s') AS v"))["v"]);
+    }
+
+    [Theory]
+    [InlineData("RETURN i * 10 AS k, count(*) AS n ORDER BY k")]
+    [InlineData("WITH i * 10 AS k, count(*) AS n ORDER BY k RETURN k")]
+    public void OrderByGroupedAlias_SortsByTheComputedKey(string projection)
+    {
+        var rows = Rows("UNWIND [3,1,2] AS i " + projection);
+        Assert.Equal(new object?[] { 10L, 20L, 30L }, rows.ConvertAll(r => r["k"]));
+    }
+
+    [Theory]
+    [InlineData("RETURN nextval('s') AS v ORDER BY v + 1 DESC")]
+    [InlineData("WITH nextval('s') AS v ORDER BY v + 1 DESC RETURN v")]
+    [InlineData("RETURN nextval('s') AS v, count(*) AS n ORDER BY v DESC")]
+    public void OrderByAlias_AdvancesSequenceOncePerInputRow(string projection)
+    {
+        var rows = Rows("UNWIND [1,2,3] AS i " + projection);
+        Assert.Equal(new object?[] { 3L, 2L, 1L }, rows.ConvertAll(r => r["v"]));
+        Assert.Equal(3L, Assert.Single(Rows("RETURN currval('s') AS v"))["v"]);
+    }
+
+    [Theory]
+    [InlineData("RETURN -i.id AS id, i.id AS src, count(*) AS n ORDER BY id")]
+    [InlineData("WITH -i.id AS id, i.id AS src, count(*) AS n ORDER BY id RETURN id")]
+    public void GroupedAlias_KeepsItsSortValueWhenAPropertyHasTheSameName(string projection)
+    {
+        Rows("CREATE NODE TABLE Item (id INT64, PRIMARY KEY(id))");
+        Rows("CREATE (:Item {id:1}), (:Item {id:2})");
+        var rows = Rows("MATCH (i:Item) " + projection);
+        Assert.Equal(new object?[] { -2L, -1L }, rows.ConvertAll(r => r["id"]));
     }
 }

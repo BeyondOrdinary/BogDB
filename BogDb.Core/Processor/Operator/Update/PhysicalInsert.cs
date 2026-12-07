@@ -24,6 +24,7 @@ public sealed class PhysicalInsert : PhysicalOperator
     private readonly List<QueryNode> _nodes;
     private readonly List<QueryRel> _rels;
     private bool _hasExecuted = false;
+    private ExecutionState? _inputRow;
 
     public PhysicalInsert(
         Main.BogDatabase database,
@@ -52,8 +53,14 @@ public sealed class PhysicalInsert : PhysicalOperator
         // exactly once across the operator's lifetime.
         if (Children.Count > 0)
         {
+            // A streaming child such as UNWIND can reuse its bindings across pulls.
+            // Give it back its input scope so a node created on the previous row
+            // cannot be mistaken for an already-bound node on the next one.
+            if (_inputRow != null)
+                context.RestoreState(_inputRow);
             if (!Children[0].GetNextTuple(context))
-                return false;   // upstream exhausted — no more rows to create
+                return false;
+            _inputRow = context.CaptureState();
         }
         else if (_hasExecuted)
         {
@@ -72,7 +79,6 @@ public sealed class PhysicalInsert : PhysicalOperator
 
             var tableName = node.TableNames.Count > 0 ? node.TableNames[0] : "";
             var properties = new Dictionary<string, object>();
-            object? idValue = null;
 
             if (node.InlinePropertyBag != null)
             {
@@ -80,8 +86,6 @@ public sealed class PhysicalInsert : PhysicalOperator
                 {
                     if (value is not null)
                         properties[key] = value;
-                    if (key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                        idValue = value;
                 }
             }
 
@@ -92,19 +96,11 @@ public sealed class PhysicalInsert : PhysicalOperator
                     ExpressionExecutionHelper.Evaluate(inlineProp.Value, context));
                 if (value is not null)
                     properties[inlineProp.Key] = value;
-                if (inlineProp.Key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                {
-                    idValue = value;
-                }
-            }
-
-            if (idValue == null)
-            {
-                idValue = Guid.NewGuid().ToString();
             }
 
             var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
+            var idValue = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties);
 
             // The in-memory NodeTables dict is the live read model in BOTH modes: for a file-backed DB
             // it is the working copy the snapshot is written from and the graph log replays into on
@@ -117,6 +113,13 @@ public sealed class PhysicalInsert : PhysicalOperator
                 _database.BindTablePersistenceSurface(tableName, table);
                 _database.NodeTables[tableName] = table;
             }
+
+            // CREATE always makes a new node; it must never replace one. (Upsert would silently
+            // overwrite the existing node's properties.) The lookup sees this transaction's own
+            // earlier writes, so `UNWIND [5, 5] AS k CREATE (:T {id: k})` is rejected too.
+            if (table.TryGetProperties(context.Transaction, idValue, out _))
+                throw new InvalidOperationException(PrimaryKeyHelper.DuplicateKeyMessage(idValue));
+
             table.Upsert(context.Transaction, idValue, properties);
 
             _database.GraphLog.AppendNode(tableName, idValue, properties);

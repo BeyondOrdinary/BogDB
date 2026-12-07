@@ -8,6 +8,7 @@ internal static class MergeConflictHelper
 {
     internal static bool TryFindExistingNodeIdOrThrow(
         Main.NodeTableData table,
+        Catalog.TableCatalogEntry? tableEntry,
         Dictionary<string, object> properties,
         ExecutionContext context,
         Func<Dictionary<string, object>, Dictionary<string, object>, object, bool> matchesProperties,
@@ -17,13 +18,12 @@ internal static class MergeConflictHelper
         existingProps = null;
         nodeId = null;
 
-        if (properties.TryGetValue("id", out var explicitId) &&
-            table.TryGetProperties(context.Transaction, explicitId, out var propsById) &&
+        if (PrimaryKeyHelper.TryGetValue(tableEntry, properties, out var explicitId) &&
+            table.TryGetProperties(context.Transaction, explicitId!, out var propsById) &&
             propsById != null)
         {
-            if (!matchesProperties(propsById, properties, explicitId))
-                throw new InvalidOperationException(
-                    $"Found duplicated primary key value {TypeCoercionHelper.Normalize(explicitId)}, which violates the uniqueness constraint of the primary key column.");
+            if (!matchesProperties(propsById, properties, explicitId!))
+                throw new InvalidOperationException(PrimaryKeyHelper.DuplicateKeyMessage(explicitId!));
 
             existingProps = new Dictionary<string, object>(propsById, StringComparer.OrdinalIgnoreCase)
             {

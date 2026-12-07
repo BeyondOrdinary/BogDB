@@ -111,4 +111,16 @@ public sealed class SequenceIsolationTests : IDisposable
         Assert.Equal(true, Scalar(conn, "RETURN currval('s') IS NULL AS v"));
         Assert.Empty(Rows(conn, "CALL SHOW_SEQUENCES() RETURN *"));
     }
+
+    [Theory]
+    [InlineData("list_transform")]
+    [InlineData("list_apply")]
+    public void NamedListTransform_UsesTheActiveDatabase(string function)
+    {
+        Scalar(_connB, "RETURN setval('s', 40) AS v");
+        var query = $"UNWIND ['s'] AS name UNWIND {function}([name,name], 'nextval') AS v RETURN v";
+        Assert.Equal(new object?[] { 1L, 2L }, Rows(_connA, query).Select(r => r["v"]));
+        Assert.Equal(new object?[] { 41L, 42L }, Rows(_connB, query).Select(r => r["v"]));
+        Assert.Equal(2L, Scalar(_connA, "RETURN currval('s') AS v"));
+    }
 }
