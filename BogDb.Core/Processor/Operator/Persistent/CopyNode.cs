@@ -136,6 +136,7 @@ public sealed class CopyNode : PhysicalOperator
                 else
                     table.Upsert(id, props);
                 _database.GraphLog.AppendNode(_tableName, id, props);
+                _database.UpdateNodeIndexes(_tableName, context.Transaction, id, props, table);
             }
         }
         finally

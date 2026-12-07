@@ -27,6 +27,7 @@ internal sealed class GraphStore
         if (_inMemory)
             yield break;
 
+        ColumnarTableSerializer.ReplayPosition position = default;
         var orderedIds = new List<object>();
         var propertiesById = new Dictionary<object, Dictionary<string, object>>();
         var seenIds = new HashSet<object>();
@@ -35,7 +36,7 @@ internal sealed class GraphStore
         {
             var snapshotNodes = new Dictionary<string, NodeTableData>(StringComparer.OrdinalIgnoreCase);
             var snapshotRels = new Dictionary<string, RelTableData>(StringComparer.OrdinalIgnoreCase);
-            if (ColumnarTableSerializer.TryReadSnapshot(_graphDataPath, snapshotNodes, snapshotRels) &&
+            if (ColumnarTableSerializer.TryReadSnapshot(_graphDataPath, snapshotNodes, snapshotRels, out position) &&
                 snapshotNodes.TryGetValue(tableName, out var nodeTable))
             {
                 foreach (var (id, props) in nodeTable.EnumerateRows())
@@ -50,6 +51,7 @@ internal sealed class GraphStore
         if (File.Exists(_graphLogPath))
         {
             using var stream = new FileStream(_graphLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            stream.Position = position.StartIn(_dbPath);
             if (stream.Length > 0)
             {
                 using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
@@ -91,12 +93,12 @@ internal sealed class GraphStore
 
         var nodes = new Dictionary<string, NodeTableData>(StringComparer.OrdinalIgnoreCase);
         var rels = new Dictionary<string, RelTableData>(StringComparer.OrdinalIgnoreCase);
-        if (File.Exists(_graphDataPath))
-            ColumnarTableSerializer.TryReadSnapshot(_graphDataPath, nodes, rels);
+        ColumnarTableSerializer.TryReadSnapshot(_graphDataPath, nodes, rels, out var position);
 
         if (File.Exists(_graphLogPath))
         {
             using var stream = new FileStream(_graphLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            stream.Position = position.StartIn(_dbPath);
             using var reader = new BinaryReader(stream);
             while (GraphLogFormat.TryReadRecord(reader, out var record))
             {
@@ -138,40 +140,14 @@ internal sealed class GraphStore
     public static void BuildSnapshotFile(string dbPath, string outputPath)
     {
         var graphDataPath = Path.Combine(dbPath, "graph-data.bin");
-        var graphLogPath = Path.Combine(dbPath, "graph-log.bin");
 
         var nodeTables = new Dictionary<string, NodeTableData>(StringComparer.OrdinalIgnoreCase);
         var relTables = new Dictionary<string, RelTableData>(StringComparer.OrdinalIgnoreCase);
 
-        if (File.Exists(graphDataPath))
-        {
-            _ = ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables);
-        }
-
-        if (File.Exists(graphLogPath))
-        {
-            using var stream = new FileStream(graphLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (stream.Length > 0)
-            {
-                using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-                ApplyLog(reader, nodeTables, relTables);
-            }
-        }
+        ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables, out var position);
+        GraphLogReader.ApplyLog(dbPath, nodeTables, relTables, long.MaxValue, position.StartIn(dbPath));
 
         Directory.CreateDirectory(dbPath);
         ColumnarTableSerializer.WriteSnapshot(outputPath, nodeTables, relTables);
-    }
-
-    private static void ApplyLog(BinaryReader reader,
-        Dictionary<string, NodeTableData> nodeTables,
-        Dictionary<string, RelTableData> relTables)
-    {
-        while (reader.BaseStream.Position < reader.BaseStream.Length)
-        {
-            if (!GraphLogFormat.TryReadRecord(reader, out var record))
-                return;
-
-            GraphLogFormat.Apply(record, nodeTables, relTables);
-        }
     }
 }

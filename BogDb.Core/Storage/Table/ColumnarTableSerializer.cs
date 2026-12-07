@@ -21,10 +21,19 @@ internal static class ColumnarTableSerializer
     private const int Magic = 0x53435A4B; // 'KZCS'
     private const int Version = 2;
 
+    // Optional trailer on v2 snapshots. Old snapshots start replay at byte zero.
+    private const int ReplayPositionMagic = 0x504C4742;
+    internal readonly record struct ReplayPosition(Guid Generation, long Offset)
+    {
+        public long StartIn(string dbPath)
+            => Offset > 0 && Transaction.WAL.ReadGeneration(dbPath) == Generation ? Offset : 0;
+    }
+
     public static void WriteSnapshot(
         string outputPath,
         Dictionary<string, NodeTableData> nodeTables,
-        Dictionary<string, RelTableData> relTables)
+        Dictionary<string, RelTableData> relTables,
+        ReplayPosition replayPosition = default)
     {
         using var stream = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.Read);
         using var writer = new BinaryWriter(stream);
@@ -34,20 +43,36 @@ internal static class ColumnarTableSerializer
 
         WriteNodeSection(writer, nodeTables);
         WriteRelSection(writer, relTables);
+        if (replayPosition.Offset > 0)
+        {
+            writer.Write(ReplayPositionMagic);
+            writer.Write(replayPosition.Generation.ToByteArray());
+            writer.Write(replayPosition.Offset);
+        }
+        writer.Flush();
+        stream.Flush(flushToDisk: true);
     }
 
     public static bool TryReadSnapshot(
         string inputPath,
         Dictionary<string, NodeTableData> nodeTables,
         Dictionary<string, RelTableData> relTables)
+        => TryReadSnapshot(inputPath, nodeTables, relTables, out _);
+
+    public static bool TryReadSnapshot(
+        string inputPath,
+        Dictionary<string, NodeTableData> nodeTables,
+        Dictionary<string, RelTableData> relTables,
+        out ReplayPosition replayPosition)
     {
+        replayPosition = default;
         if (!File.Exists(inputPath))
             return false;
 
         nodeTables.Clear();
         relTables.Clear();
 
-        if (TryReadColumnarSnapshot(inputPath, nodeTables, relTables))
+        if (TryReadColumnarSnapshot(inputPath, nodeTables, relTables, out replayPosition))
             return true;
 
         return TryReadLegacySnapshot(inputPath, nodeTables, relTables);
@@ -135,11 +160,13 @@ internal static class ColumnarTableSerializer
     private static bool TryReadColumnarSnapshot(
         string inputPath,
         Dictionary<string, NodeTableData> nodeTables,
-        Dictionary<string, RelTableData> relTables)
+        Dictionary<string, RelTableData> relTables,
+        out ReplayPosition replayPosition)
     {
+        replayPosition = default;
         try
         {
-            using var stream = new FileStream(inputPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = new FileStream(inputPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var reader = new BinaryReader(stream);
 
             if (stream.Length < sizeof(int) * 2)
@@ -236,6 +263,8 @@ internal static class ColumnarTableSerializer
                 relTables[tableName] = table;
             }
 
+            if (stream.Position < stream.Length && reader.ReadInt32() == ReplayPositionMagic)
+                replayPosition = new ReplayPosition(new Guid(reader.ReadBytes(16)), reader.ReadInt64());
             return true;
         }
         catch
@@ -253,7 +282,7 @@ internal static class ColumnarTableSerializer
     {
         try
         {
-            using var stream = new FileStream(inputPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = new FileStream(inputPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var reader = new BinaryReader(stream);
 
             var nodeTableCount = reader.ReadInt32();

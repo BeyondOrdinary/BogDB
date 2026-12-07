@@ -157,7 +157,7 @@ internal static class GraphLogReader
         string dbPath,
         Dictionary<string, NodeTableData> nodeTables,
         Dictionary<string, RelTableData> relTables,
-        long maxOffset)
+        long maxOffset, long startOffset = 0)
     {
         var logPath = Path.Combine(dbPath, "graph-log.bin");
         if (!File.Exists(logPath)) return;
@@ -165,6 +165,7 @@ internal static class GraphLogReader
         using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         if (stream.Length == 0 || maxOffset <= 0) return;
 
+        stream.Position = startOffset;
         var readLimit = Math.Min(stream.Length, maxOffset);
         if (readLimit <= 0) return;
 

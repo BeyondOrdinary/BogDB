@@ -29,9 +29,9 @@ public sealed class ParallelRelationshipTests
 
     private static void CreateGraph(BogConnection conn)
     {
-        Run(conn, "CREATE NODE TABLE Item (id INT64, PRIMARY KEY(id))");
+        Run(conn, "CREATE NODE TABLE Item (id INT64, x INT64, PRIMARY KEY(id))");
         Run(conn, "CREATE REL TABLE R (FROM Item TO Item, w INT64)");
-        Run(conn, "CREATE (:Item {id:1}), (:Item {id:5})");
+        Run(conn, "CREATE (:Item {id:1,x:0}), (:Item {id:5,x:0})");
     }
 
     private static void Add(BogConnection conn, int weight)
@@ -245,7 +245,7 @@ public sealed class ParallelRelationshipTests
         {
             var nodes = Path.Combine(path, "nodes.csv");
             var edges = Path.Combine(path, "edges.csv");
-            File.WriteAllText(nodes, "id\n7\n");
+            File.WriteAllText(nodes, "id,x\n7,0\n");
             File.WriteAllText(edges, "from_id,to_id,w\n1,7,3\n1,7,4\n");
             Run(conn, "BEGIN TRANSACTION");
             Run(conn, $"COPY Item FROM '{nodes}' (header=true)");
@@ -299,5 +299,217 @@ public sealed class ParallelRelationshipTests
         // Exceed the ORDER BY run size so the aliased relationships round-trip through a spill file.
         Assert.Equal(new long[] { 2 }, Run(conn, "MATCH ()-[r:R]->() UNWIND range(1,2100) AS x " +
             "WITH r AS edge, x ORDER BY x RETURN count(DISTINCT edge) AS w"));
+    }
+
+    private static void WithParallelEdges(Action<BogConnection> test)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var conn = new BogConnection(db);
+        CreateGraph(conn);
+        Add(conn, 1);
+        Add(conn, 2);
+        test(conn);
+    }
+
+    [Fact]
+    public void MergeUpdatesTheRelationshipBoundByTheOuterMatch()
+    {
+        WithParallelEdges(conn =>
+        {
+            Assert.Equal(new long[] { 11, 21 }, Run(conn,
+                "MATCH (a:Item)-[old:R]->(b:Item) WHERE old.w=1 " +
+                "MERGE (a)-[r:R]->(b) ON MATCH SET old.w=old.w+10 RETURN old.w AS w ORDER BY w"));
+            Assert.Equal(new long[] { 2, 21 }, Run(conn, ReadWeights));
+        });
+    }
+
+    [Fact]
+    public void MergeTriesOtherEdgesWhenAnEndpointPropertyDoesNotMatch()
+    {
+        WithParallelEdges(conn =>
+        {
+            Run(conn, "CREATE (:Item {id:9,x:2})");
+            Run(conn, "MATCH (b:Item {id:5}),(c:Item {id:9}) CREATE (b)-[:R {w:9}]->(c)");
+            Assert.Equal(new long[] { 2 }, Run(conn, Endpoints +
+                "MERGE (a)-[r:R]->(b)-[:R]->(c:Item {id:9,x:r.w}) RETURN r.w AS w"));
+            Assert.Equal(new long[] { 1, 2, 9 }, Run(conn, ReadWeights));
+        });
+    }
+
+    [Fact]
+    public void MergeRowsObserveDownstreamWritesToTheirSharedEndpoint()
+    {
+        WithParallelEdges(conn =>
+        {
+            Assert.Equal(new long[] { 1, 2 }, Run(conn, Endpoints +
+                "MERGE (a)-[r:R]->(b) SET a.x=a.x+1 RETURN a.x AS w ORDER BY w"));
+            Assert.Equal(new long[] { 2 }, Run(conn, "MATCH (a:Item {id:1}) RETURN a.x AS w"));
+        });
+    }
+
+    [Fact]
+    public void UnboundMergeDestinationComesFromTheMatchingEdges()
+    {
+        WithParallelEdges(conn =>
+        {
+            Assert.Equal(new long[] { 5, 5 }, Run(conn,
+                "MATCH (a:Item {id:1}) MERGE (a)-[r:R]->(b:Item) RETURN b.id AS w"));
+            Assert.Equal(new long[] { 1, 2 }, Run(conn, ReadWeights));
+        });
+    }
+
+    [Fact]
+    public void MergeCreatesBothUnboundRelationshipsWhenOnlyAPrefixExists()
+    {
+        WithParallelEdges(conn =>
+        {
+            Run(conn, "CREATE (:Item {id:9})");
+            Run(conn, "MATCH (a:Item {id:1}),(b:Item {id:5}),(c:Item {id:9}) " +
+                "MERGE (a)-[r:R]->(b)-[s:R]->(c) ON CREATE SET r.w=10,s.w=30");
+            Assert.Equal(new long[] { 1, 2, 10 }, Run(conn,
+                "MATCH (:Item {id:1})-[r:R]->(:Item {id:5}) RETURN r.w AS w ORDER BY w"));
+            Assert.Equal(new long[] { 30 }, Run(conn,
+                "MATCH (:Item {id:5})-[s:R]->(:Item {id:9}) RETURN s.w AS w"));
+        });
+    }
+
+    [Fact]
+    public void MergeReusesTheBoundRelationshipRow()
+    {
+        WithParallelEdges(conn => Assert.Equal(new long[] { 1 }, Run(conn,
+            "MATCH (a:Item)-[r:R]->(b:Item) WHERE r.w=1 MERGE (a)-[r:R]->(b) RETURN r.w AS w")));
+    }
+
+    [Fact]
+    public void SetAfterMultiHopMergeUpdatesEachMatchedRelationship()
+    {
+        WithParallelEdges(conn =>
+        {
+            Run(conn, "CREATE (:Item {id:9})");
+            Run(conn, "MATCH (b:Item {id:5}),(c:Item {id:9}) CREATE (b)-[:R {w:3}]->(c)");
+            Assert.Equal(new long[] { 55, 55 }, Run(conn,
+                "MATCH (a:Item {id:1}),(b:Item {id:5}),(c:Item {id:9}) " +
+                "MERGE (a)-[r:R]->(b)-[s:R]->(c) SET r.w=55 RETURN r.w AS w"));
+            Assert.Equal(new long[] { 3, 55, 55 }, Run(conn, ReadWeights));
+        });
+    }
+
+    [Fact]
+    public void WriterCanMatchItsFirstPropertylessEdge()
+    {
+        WithParallelEdges(conn =>
+        {
+            Run(conn, "CREATE REL TABLE EmptyEdge(FROM Item TO Item)");
+            Run(conn, "BEGIN TRANSACTION");
+            Run(conn, Endpoints + "CREATE (a)-[:EmptyEdge]->(b)");
+            const string count = "MATCH ()-[r:EmptyEdge]->() RETURN count(r) AS w";
+            Assert.Equal(new long[] { 1 }, Run(conn, count));
+            Run(conn, Endpoints + "MERGE (a)-[:EmptyEdge]->(b)");
+            Run(conn, "COMMIT");
+            Assert.Equal(new long[] { 1 }, Run(conn, count));
+        });
+    }
+
+    [Fact]
+    public void RolledBackPropertiesCanBeWrittenByTheNextTransaction()
+    {
+        WithFileGraph((path, db, conn) =>
+        {
+            Run(conn, "BEGIN TRANSACTION");
+            Run(conn, "MATCH (a:Item)-[r:R]->() WHERE r.w=2 SET a.x=10,r.w=3");
+            Run(conn, "ROLLBACK");
+            using var next = new BogConnection(db);
+            Assert.Equal(new long[] { 0 }, Run(next, "MATCH (a:Item {id:1}) RETURN a.x AS w"));
+            Run(next, "MATCH (a:Item)-[r:R]->() WHERE r.w=2 SET a.x=20,r.w=4");
+            Assert.Equal(new long[] { 20 }, Run(next, "MATCH (a:Item {id:1}) RETURN a.x AS w"));
+            Assert.Equal(new long[] { 1, 4 }, Run(next, ReadWeights));
+        });
+    }
+
+    [Fact]
+    public void DirectEdgeReadersObserveOnlyTheirOwnPendingChanges()
+    {
+        WithFileGraph((path, db, conn) =>
+        {
+            using var reader = new BogConnection(db);
+            Run(conn, "BEGIN TRANSACTION");
+            Run(conn, "MATCH ()-[r:R]->() WHERE r.w=2 DELETE r");
+            Add(conn, 3);
+            Assert.Equal(new long[] { 1, 3 }, conn.GetOutgoingEdges("1").Select(e => (long)e.Properties["w"]));
+            Assert.Equal(new long[] { 1, 2 }, reader.GetOutgoingEdges("1").Select(e => (long)e.Properties["w"]));
+            Assert.Equal(new long[] { 1, 2 }, reader.GetIncomingEdges("5").Select(e => (long)e.Properties["w"]));
+            Run(conn, "ROLLBACK");
+            Assert.Equal(new long[] { 1, 2 }, Run(reader, ReadWeights));
+        });
+    }
+
+    [Fact]
+    public void CopiedNodesAreAvailableToAnExistingIndexBeforeAndAfterRecovery()
+    {
+        WithFileGraph((path, db, conn) =>
+        {
+            conn.CreateIndex("Item", "x");
+            string csv = Path.Combine(path, "indexed.csv");
+            File.WriteAllText(csv, "id,x\n9,42\n");
+            Run(conn, "BEGIN TRANSACTION");
+            Run(conn, $"COPY Item FROM '{csv}' (header=true)");
+            const string lookup = "MATCH (n:Item {x:42}) RETURN n.id AS w";
+            Assert.Equal(new long[] { 9 }, Run(conn, lookup));
+            conn.ClientContext.Commit();
+            using var recovered = BogDatabase.Open(path, new BogDatabaseOptions().WithReadOnly().WithReadCommittedRecoveryState());
+            using var reader = new BogConnection(recovered);
+            Assert.Equal(new long[] { 9 }, Run(reader, lookup));
+            Assert.Equal(new long[] { 9 }, Run(conn, lookup));
+        });
+    }
+
+    private sealed class FailOneCheckpoint : BogDb.Core.Extension.IDatabasePersistenceParticipant
+    {
+        private bool _fail = true;
+
+        public void Persist(BogDatabase database)
+        {
+            if (_fail)
+            {
+                _fail = false;
+                throw new IOException("Simulated checkpoint interruption");
+            }
+        }
+    }
+
+    [Fact]
+    public void InterruptedCheckpointReplaysOnlyCommitsBeyondItsSnapshot()
+    {
+        WithFileGraph((path, db, conn) =>
+        {
+            void CommitEdgeWithoutCheckpoint(int weight)
+            {
+                Run(conn, "BEGIN TRANSACTION");
+                Add(conn, weight);
+                conn.ClientContext.Commit();
+            }
+
+            CommitEdgeWithoutCheckpoint(3);
+            db.RegisterExtensionService("interrupt", new FailOneCheckpoint());
+            Assert.Throws<IOException>(() => db.Checkpoint());
+            Assert.Equal(new long[] { 1, 2, 3 }, RecoveredWeights(path));
+            CommitEdgeWithoutCheckpoint(4);
+            Assert.Equal(new long[] { 1, 2, 3, 4 }, RecoveredWeights(path));
+            var store = new GraphStore(path, inMemory: false);
+            Assert.Equal(new long[] { 1, 2, 3, 4 }, store.EnumerateRels("R").Select(e => (long)e.Value["w"]));
+
+            // Open a copy as a writer while the files still represent the interrupted checkpoint.
+            string copy = Path.Combine(path, "crash-copy");
+            Directory.CreateDirectory(copy);
+            foreach (string file in new[] { "catalog.bin", "graph-data.bin", "graph-log.bin", "data.wal" })
+                File.Copy(Path.Combine(path, file), Path.Combine(copy, file));
+            using (var reopened = BogDatabase.Open(copy))
+            using (var writer = new BogConnection(reopened))
+                Assert.Equal(new long[] { 1, 2, 3, 4 }, Run(writer, ReadWeights));
+
+            db.Checkpoint();
+            CommitEdgeWithoutCheckpoint(5);
+            Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, RecoveredWeights(path));
+        });
     }
 }

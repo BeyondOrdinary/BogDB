@@ -1076,7 +1076,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         var key = _edgeKeys[rowIndex];
         _rowVersions.Set(rowIndex, _rowVersions.Get(rowIndex) with
         {
-            DeleteVersion = VersionInfo.InvalidVersion - 1
+            DeleteVersion = VersionInfo.AlwaysInsertedVersion
         });
         Data.Remove(key);
     }
@@ -1131,7 +1131,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             return false;
         }
 
-        props = GetVisibleProperties(tx, rowIndex, key);
+        props = GetVisibleProperties(tx, rowIndex);
         return props is not null;
     }
 
@@ -1204,7 +1204,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             if (!_rowVersions.IsVisible(tx, i))
                 continue;
             var key = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i, key);
+            var props = GetVisibleProperties(tx, i);
             if (props is not null)
                 yield return new KeyValuePair<EdgeKey, Dictionary<string, object>>(key, props);
         }
@@ -1220,7 +1220,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             if (!_rowVersions.IsVisible(tx, i))
                 continue;
             var key = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i, key);
+            var props = GetVisibleProperties(tx, i);
             if (props is not null)
                 yield return new KeyValuePair<RelRowRef, Dictionary<string, object>>(new RelRowRef(tableName, i, key), props);
         }
@@ -1282,7 +1282,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         }
 
         key = _rowKeyIndex[rowIndex];
-        props = GetVisibleProperties(tx, rowIndex, key);
+        props = GetVisibleProperties(tx, rowIndex);
         return props is not null;
     }
 
@@ -1505,8 +1505,8 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public void RollbackVersions(Transaction.Transaction tx)
         => RollbackVersionedChanges(tx);
 
-    private Dictionary<string, object>? GetVisibleProperties(Transaction.Transaction tx, int rowIndex, EdgeKey key)
-        => GetCommittedPropertiesVisibleTo(tx, rowIndex, key);
+    private Dictionary<string, object>? GetVisibleProperties(Transaction.Transaction tx, int rowIndex)
+        => GetCommittedPropertiesVisibleTo(tx, rowIndex);
 
     private bool HasDeleteConflict(Transaction.Transaction tx, RowVersionState rowVersion)
         => rowVersion.DeleteVersion != VersionInfo.InvalidVersion &&
@@ -1539,8 +1539,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     private Dictionary<string, object>? GetCommittedPropertiesVisibleTo(
         Transaction.Transaction tx,
-        int rowIndex,
-        EdgeKey key)
+        int rowIndex)
     {
         if (_columnStores.Count > 0)
         {
@@ -1554,7 +1553,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             return _propertyStore.BuildVisibleProperties(tx, rowIndex);
         }
 
-        return Data.TryGetValue(key, out var props) ? props : null;
+        return new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
     }
 
     private void CommitColumnSnapshot(int rowIndex, Dictionary<string, object> properties, ulong commitTs)
@@ -2677,8 +2676,9 @@ public class BogDatabase : IDisposable
                 throw new DirectoryNotFoundException($"Database directory '{path}' does not exist.");
 
             var catalog = LoadCatalog(path) ?? new CatalogModel();
-            var (nodeTables, relTables) = LoadGraphData(path);
+            var (nodeTables, relTables, replayStart) = LoadGraphData(path);
 
+            bool replayedGraph = false;
             if (effectiveOptions.ReadCommittedRecoveryState)
             {
                 var walReplayer = new WALReplayer(path);
@@ -2686,16 +2686,17 @@ public class BogDatabase : IDisposable
                 ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
 
                 var maxCommittedGraphLogOffset = GetMaxCommittedGraphLogOffset(replayedWalRecords);
-                if (maxCommittedGraphLogOffset > 0)
+                if (maxCommittedGraphLogOffset > replayStart)
                 {
-                    Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, maxCommittedGraphLogOffset);
+                    Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, maxCommittedGraphLogOffset, replayStart);
+                    replayedGraph = true;
                 }
             }
 
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables);
             database.NormalizeLoadedValuesFromCatalog();
-            if (!database.TryLoadNodeIndexesFromSnapshot())
+            if (replayedGraph || !database.TryLoadNodeIndexesFromSnapshot())
                 database.RebuildNodeIndexesFromCatalog();
             return database;
         }
@@ -2711,19 +2712,20 @@ public class BogDatabase : IDisposable
             var shouldApplyGraphLog = ShouldApplyGraphLogFromRecords(path, replayedWalRecords);
             SanitizeGraphLogFromRecords(path, shouldApplyGraphLog, replayedWalRecords);
             var catalog = LoadCatalog(path) ?? new CatalogModel();
-            var (nodeTables, relTables) = LoadGraphData(path);
+            var (nodeTables, relTables, replayStart) = LoadGraphData(path);
 
             ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
 
-            if (shouldApplyGraphLog)
+            bool replayedGraph = shouldApplyGraphLog && GetMaxCommittedGraphLogOffset(replayedWalRecords) > replayStart;
+            if (replayedGraph)
             {
-                Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables);
+                Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, long.MaxValue, replayStart);
             }
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables, lockManager);
             lockManager = null;
             database.NormalizeLoadedValuesFromCatalog();
-            if (!database.TryLoadNodeIndexesFromSnapshot())
+            if (replayedGraph || !database.TryLoadNodeIndexesFromSnapshot())
                 database.RebuildNodeIndexesFromCatalog();
             return database;
         }
@@ -2893,10 +2895,24 @@ public class BogDatabase : IDisposable
         // Flush all page-backed columns to their .kz files and write the manifest
         _columnFactory?.CheckpointAll();
 
-        var graphDataPath = Path.Combine(DatabasePath, GraphDataFileName);
-        ColumnarTableSerializer.WriteSnapshot(graphDataPath, NodeTables, RelTables);
         var indexDataPath = Path.Combine(DatabasePath, IndexDataFileName);
         IndexSnapshotSerializer.Write(indexDataPath, NodeIndexes, NodeTables);
+
+        var graphDataPath = Path.Combine(DatabasePath, GraphDataFileName);
+        // Publish the graph and its replay position together. A checkpoint interrupted
+        // before log retirement may be followed by more commits in the same WAL.
+        var position = new ColumnarTableSerializer.ReplayPosition(StorageManager.GetWAL().DatabaseId,
+            checked((long)GraphLog.GetFileSize()));
+        var staged = graphDataPath + ".tmp";
+        try
+        {
+            ColumnarTableSerializer.WriteSnapshot(staged, NodeTables, RelTables, position);
+            File.Move(staged, graphDataPath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
 
         foreach (var participant in RegisteredExtensionServices.Values.OfType<Extension.IDatabasePersistenceParticipant>())
             participant.Persist(this);
@@ -2930,17 +2946,13 @@ public class BogDatabase : IDisposable
         return CatalogModel.Deserialize(reader);
     }
 
-    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables) LoadGraphData(string databasePath)
+    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables, long replayStart) LoadGraphData(string databasePath)
     {
         var nodeTables = new Dictionary<string, NodeTableData>();
         var relTables  = new Dictionary<string, RelTableData>();
         var graphDataPath = Path.Combine(databasePath, GraphDataFileName);
-        if (!File.Exists(graphDataPath))
-            return (nodeTables, relTables);
-
-        _ = ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables);
-
-        return (nodeTables, relTables);
+        ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables, out var position);
+        return (nodeTables, relTables, position.StartIn(databasePath));
     }
 
     private static bool ShouldApplyGraphLogFromRecords(string databasePath, IReadOnlyList<WALRecordBase> replayedWalRecords)
@@ -3090,7 +3102,7 @@ public class BogDatabase : IDisposable
             var propertyName = indexEntry.PropertyName;
             var index = GetNodePropertyIndex(tableName);
 
-            if (!_isInMemory)
+            if (!_isInMemory && !IsReadOnly)
             {
                 var indexPath = GetIndexFilePath(tableName, propertyName);
                 index.CreateDiskBackedIndex(propertyName, indexPath);

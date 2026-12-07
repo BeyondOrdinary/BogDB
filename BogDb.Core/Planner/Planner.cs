@@ -1359,6 +1359,10 @@ public sealed class Planner
                     foreach (var rel in insert.CreateRels)
                         relVars.Add(rel.VariableName);
                     break;
+                case Operator.LogicalMergeGraph graph:
+                    foreach (var rel in graph.MergeGraph.GetQueryRels())
+                        relVars.Add(rel.VariableName);
+                    break;
                 case Operator.LogicalMergeRel mergeRel:
                     if (!string.IsNullOrEmpty(mergeRel.MergeRel.VariableName))
                         relVars.Add(mergeRel.MergeRel.VariableName);

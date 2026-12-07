@@ -1454,30 +1454,7 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
         GetOutgoingEdges(string fromId, string? label = null)
-    {
-        var tx = ClientContext.ActiveTransaction;
-        var results = new List<(string, string, string, Dictionary<string, object>)>();
-        foreach (var (tableName, tableData) in _database.RelTables)
-        {
-            if (label is not null && !string.Equals(tableName, label, StringComparison.Ordinal))
-                continue;
-
-            var rows = tx is null
-                ? tableData.EnumerateRows()
-                : tableData.EnumerateRows(tx);
-            foreach (var (key, props) in rows)
-            {
-                var from = key.From?.ToString();
-                if (!string.Equals(from, fromId, StringComparison.Ordinal))
-                    continue;
-
-                var to = key.To?.ToString() ?? string.Empty;
-                results.Add((tableName, fromId, to, NormalizeReadProperties(tableName, props)));
-            }
-        }
-        _database.MetricsRegistry.AddRelReads(results.Count);
-        return results;
-    }
+        => GetEdges(fromId, label, outgoing: true);
 
     /// <summary>
     /// Returns all incoming edges to <paramref name="toId"/>.
@@ -1486,29 +1463,37 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
         GetIncomingEdges(string toId, string? label = null)
+        => GetEdges(toId, label, outgoing: false);
+
+    private IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
+        GetEdges(string endpoint, string? label, bool outgoing)
     {
-        var tx = ClientContext.ActiveTransaction;
-        var results = new List<(string, string, string, Dictionary<string, object>)>();
-        foreach (var (tableName, tableData) in _database.RelTables)
+        bool ownsTransaction = ClientContext.ActiveTransaction == null;
+        if (ownsTransaction)
+            ClientContext.StartTransaction();
+        try
         {
-            if (label is not null && !string.Equals(tableName, label, StringComparison.Ordinal))
-                continue;
-
-            var rows = tx is null
-                ? tableData.EnumerateRows()
-                : tableData.EnumerateRows(tx);
-            foreach (var (key, props) in rows)
+            var results = new List<(string, string, string, Dictionary<string, object>)>();
+            foreach (var (tableName, table) in _database.RelTables)
             {
-                var to = key.To?.ToString();
-                if (!string.Equals(to, toId, StringComparison.Ordinal))
+                if (label != null && !string.Equals(label, tableName, StringComparison.Ordinal))
                     continue;
-
-                var from = key.From?.ToString() ?? string.Empty;
-                results.Add((tableName, from, toId, NormalizeReadProperties(tableName, props)));
+                foreach (var (key, props) in table.EnumerateRows(ClientContext.ActiveTransaction))
+                {
+                    var from = key.From.ToString() ?? string.Empty;
+                    var to = key.To.ToString() ?? string.Empty;
+                    if (string.Equals(outgoing ? from : to, endpoint, StringComparison.Ordinal))
+                        results.Add((tableName, from, to, NormalizeReadProperties(tableName, props)));
+                }
             }
+            _database.MetricsRegistry.AddRelReads(results.Count);
+            return results;
         }
-        _database.MetricsRegistry.AddRelReads(results.Count);
-        return results;
+        finally
+        {
+            if (ownsTransaction)
+                ClientContext.Commit();
+        }
     }
 
     private Dictionary<string, object> NormalizeReadProperties(
