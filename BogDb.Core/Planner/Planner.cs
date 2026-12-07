@@ -2542,6 +2542,28 @@ public sealed class Planner
             return false;
         }
 
+        // List and map literals are built by the executor, not the dispatcher, which would
+        // return null for them: [1, 2][1] = 1 would then fold to false.
+        if (string.Equals(function.FunctionName, "list_literal", StringComparison.OrdinalIgnoreCase))
+        {
+            value = args.Select(TypeCoercionHelper.Normalize).ToList();
+            return true;
+        }
+
+        if (string.Equals(function.FunctionName, "struct_literal", StringComparison.OrdinalIgnoreCase))
+        {
+            var map = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i + 1 < args.Length; i += 2)
+                map[args[i]?.ToString() ?? string.Empty] = TypeCoercionHelper.Normalize(args[i + 1]);
+            value = map;
+            return true;
+        }
+
+        // A name the dispatcher does not know (a database-registered function, for one) can only
+        // be evaluated at run time.
+        if (!FunctionDispatcher.IsKnown(function.FunctionName))
+            return false;
+
         value = TypeCoercionHelper.Normalize(FunctionDispatcher.Invoke(function.FunctionName, args));
         return true;
     }

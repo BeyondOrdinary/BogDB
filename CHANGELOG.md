@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Behavior-affecting — review before upgrading:
 
+- **List and string subscripts are 1-based**, as in Kùzu and BogDB's `list_extract` and
+  `list_slice`, not 0-based as in Neo4j: `[10, 20, 30][1]` is `10`, `[10, 20, 30][-1]` is `30`,
+  and `[10, 20, 30][0]` is null. A slice includes its end: `[1, 2, 3, 4][2..3]` is `[2, 3]`.
+  Subscripts used to be ignored (see Fixed), so queries ported from Neo4j that index from 0
+  should be checked.
 - **Cypher `CREATE` adds a relationship on every execution.** Repeating it for the same
   type and endpoints now produces parallel edges, each with its own properties. A traversal
   returns one match per edge, and `SET` or `DELETE` on a matched edge affects that edge alone.
@@ -45,6 +50,24 @@ Behavior-affecting — review before upgrading:
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
 
 ### Fixed
+- **Property access on a map returned null.** `row.src` on an `UNWIND`/`WITH` map, nested
+  `row.a.b`, `$param.key` and `{a: 1}.a` all evaluated to null, so a bulk load written as
+  `UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R]->(b)` matched
+  nothing. A missing key is null. Properties of nodes collected into a list
+  (`WITH collect(p) AS ps UNWIND ps AS q RETURN q.name`) also read correctly now, and `m.name` no
+  longer returns an unrelated variable that happens to be called `name`.
+- **Subscripts and slices were ignored.** `list[2]`, `map['key']`, `'text'[1]` and `list[2..3]`
+  (or `list[2:3]`) returned the whole value. They now evaluate; see the 1-based note under
+  Changed. A missing key or out-of-range position gives null, a slice's bounds are clamped,
+  subscripts chain (`m.a[2]['b']`), and `x IN list[2..3]` applies the slice to the list.
+- **`size()` of a list returned the length of its text form**: `size([1, 2])` was 5. It now
+  counts the elements. `size()` of a string is unchanged.
+- **A constant condition next to an indexed equality could be dropped.** With an index on
+  `p.name`, the planner folds `WHERE p.name = 'Ann' AND <constant>` and drops a constant that is
+  true. It evaluated list and map literals and functions registered on the database
+  (`ScalarFunctionRegistry`) as null, so conditions such as `size([1, 2]) <> 2` or
+  `plus_one(1) <> 2` counted as true and were dropped. Literals are now built properly, and
+  functions the planner does not know are left to run time.
 - **MATCH patterns that read variables from earlier clauses returned wrong rows, and
   relationships created from them landed on the wrong nodes.** In
   `UNWIND [1, 2, 3] AS i MATCH (a:N {id: i}), (b:N {id: i + 1}) CREATE (a)-[:R]->(b)` every

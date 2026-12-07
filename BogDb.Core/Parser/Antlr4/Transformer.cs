@@ -1245,19 +1245,37 @@ public class Transformer
             return new StructuralParsedExpression(type, base_, raw);
         }
 
-        // ── IN operator: expr IN listExpr → list_contains(listExpr, expr) ──
-        if (ctx.oC_ListOperatorExpression() != null && ctx.oC_ListOperatorExpression().Length > 0)
+        // ── List operators, applied left to right ────────────────────────────
+        //   expr IN listExpr   → list_contains(listExpr, expr)
+        //   expr[i]            → __subscript(expr, i)
+        //   expr[a..b], [a:b]  → __slice(expr, a, b)
+        var listOps = ctx.oC_ListOperatorExpression();
+        if (listOps != null && listOps.Length > 0)
         {
-            var listCtx = ctx.oC_ListOperatorExpression(0);
-            if (listCtx.IN() != null && listCtx.oC_PropertyOrLabelsExpression() != null)
+            var result = base_;
+            for (var i = 0; i < listOps.Length; i++)
             {
-                var listExpr = TransformPropertyOrLabels(listCtx.oC_PropertyOrLabelsExpression());
-                var raw = base_.GetRawName() + " IN " + listExpr.GetRawName();
-                var func = new ParsedFunctionExpression("list_contains", raw);
-                func.AddChild(listExpr);
-                func.AddChild(base_);
-                return func;
+                var listCtx = listOps[i];
+                if (listCtx.IN() != null && listCtx.oC_PropertyOrLabelsExpression() != null)
+                {
+                    // The grammar lists `[..]` after an IN operand as further operators of the
+                    // whole expression; they belong to the operand: x IN list[1..2].
+                    var listExpr = TransformPropertyOrLabels(listCtx.oC_PropertyOrLabelsExpression());
+                    while (i + 1 < listOps.Length && listOps[i + 1].IN() == null)
+                        listExpr = TransformSubscript(listExpr, listOps[++i]);
+
+                    var raw = result.GetRawName() + " IN " + listExpr.GetRawName();
+                    var func = new ParsedFunctionExpression("list_contains", raw);
+                    func.AddChild(listExpr);
+                    func.AddChild(result);
+                    result = func;
+                }
+                else
+                {
+                    result = TransformSubscript(result, listCtx);
+                }
             }
+            return result;
         }
 
         // ── String operators: STARTS WITH, ENDS WITH, CONTAINS ─────────────
@@ -1287,6 +1305,43 @@ public class Transformer
         }
 
         return base_;
+    }
+
+    /// <summary>
+    /// <c>target[index]</c> → <c>__subscript(target, index)</c>;
+    /// <c>target[start..end]</c> or <c>target[start:end]</c> → <c>__slice(target, start[, end])</c>,
+    /// where an omitted start is 1 and an omitted end is left out.
+    /// </summary>
+    private ParsedExpression TransformSubscript(ParsedExpression target, CypherParser.OC_ListOperatorExpressionContext ctx)
+    {
+        var separator = ctx.COLON() ?? ctx.DOTDOT();
+        if (separator == null)
+        {
+            var index = TransformExpression(ctx.oC_Expression(0));
+            var subscript = new ParsedFunctionExpression(
+                BogDb.Core.Function.List.SubscriptFunctions.Subscript,
+                target.GetRawName() + "[" + index.GetRawName() + "]");
+            subscript.AddChild(target);
+            subscript.AddChild(index);
+            return subscript;
+        }
+
+        ParsedExpression? start = null, end = null;
+        foreach (var bound in ctx.oC_Expression())
+        {
+            if (bound.Start.TokenIndex < separator.Symbol.TokenIndex)
+                start = TransformExpression(bound);
+            else
+                end = TransformExpression(bound);
+        }
+
+        var raw = target.GetRawName() + "[" + start?.GetRawName() + separator.GetText() + end?.GetRawName() + "]";
+        var slice = new ParsedFunctionExpression(BogDb.Core.Function.List.SubscriptFunctions.Slice, raw);
+        slice.AddChild(target);
+        slice.AddChild(start ?? new ParsedLiteralExpression(1L, "1"));
+        if (end != null)
+            slice.AddChild(end);
+        return slice;
     }
 
     private ParsedExpression TransformUnaryAddSubtract(CypherParser.OC_UnaryAddSubtractOrFactorialExpressionContext ctx)

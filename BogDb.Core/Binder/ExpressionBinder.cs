@@ -194,9 +194,20 @@ public class ExpressionBinder
                 $"(tables: {string.Join(",", rel.TableNames)}).");
         }
 
-        // Fallback - return an untyped property expression
-        return new PropertyExpression(parsedProperty.PropertyName,
-            parsedProperty.GetChildExpression().GetRawName(), LogicalTypeID.ANY);
+        // A variable bound to a map (UNWIND, WITH) or to a node that went out of scope: the
+        // runtime reads the property from the variable's bound value.
+        if (childExpr is VariableExpression)
+        {
+            return new PropertyExpression(parsedProperty.PropertyName,
+                parsedProperty.GetChildExpression().GetRawName(), LogicalTypeID.ANY);
+        }
+
+        // Any other expression (row.a.b, $param.key, {a: 1}.a, a projected column): look the key
+        // up in the value it produces.
+        return new BoundFunctionExpression(
+            Function.List.SubscriptFunctions.Subscript,
+            [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
+            LogicalTypeID.ANY);
     }
 
     public Expression BindLiteralExpression(ParsedLiteralExpression literal)

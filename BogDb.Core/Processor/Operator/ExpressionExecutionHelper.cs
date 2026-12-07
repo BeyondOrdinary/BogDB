@@ -45,6 +45,16 @@ internal static class ExpressionExecutionHelper
                 : null;
         }
 
+        // A variable bound to a value (UNWIND row, WITH {..} AS m, a node or relationship
+        // collected into a list): read the key from that value. null.key is null.
+        if (context.CurrentScalarBindings != null &&
+            context.CurrentScalarBindings.TryGetValue(property.NodeVariableName, out var container))
+        {
+            if (container == null) return null;
+            if (Function.List.SubscriptFunctions.IsMap(container))
+                return Function.List.SubscriptFunctions.LookUp(container, property.PropertyName);
+        }
+
         // Fallback: after a WITH aggregation the node variable goes out of scope; the property
         // value was captured in CurrentScalarBindings by PhysicalAggregate (e.g. "dept" → "Eng").
         if (context.CurrentScalarBindings != null &&

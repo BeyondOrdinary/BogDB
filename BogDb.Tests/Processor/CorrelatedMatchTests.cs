@@ -156,10 +156,9 @@ public sealed class CorrelatedMatchTests : IDisposable
     [Fact]
     public void BulkLoadFromAParameterList()
     {
-        // (Maps per row, e.g. `row.src`, would be the usual shape, but map property access is a
-        // separate, unrelated gap: `row.src` currently evaluates to null.)
-        Rows("UNWIND $ids AS i MATCH (a:N {id: i}), (b:N {id: (i % 4) + 1}) CREATE (a)-[:R {w: i}]->(b)",
-            new Dictionary<string, object?> { ["ids"] = new List<object?> { 4L, 1L, 2L } });
+        static Dictionary<string, object?> Edge(long src, long dst, long w) => new() { ["src"] = src, ["dst"] = dst, ["w"] = w };
+        Rows("UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R {w: row.w}]->(b)",
+            new Dictionary<string, object?> { ["rows"] = new List<object?> { Edge(4, 1, 4), Edge(1, 2, 1), Edge(2, 3, 2) } });
         Assert.Equal(new[] { "1,2,1", "2,3,2", "4,1,4" }, Edges());
     }
 
