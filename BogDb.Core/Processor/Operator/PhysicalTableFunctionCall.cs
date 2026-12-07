@@ -30,7 +30,7 @@ public class PhysicalTableFunctionCall : PhysicalOperator
     private readonly FunctionRegistry? _registry;
     private readonly StandaloneTableFunctionRegistry? _standaloneRegistry;
 
-    private bool _initialised = false;
+    private ExecutionState? _outerRow;
     private List<Dictionary<string, object?>>? _rows;
     private int _rowIndex = 0;
 
@@ -41,8 +41,9 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         uint id,
         FunctionRegistry? registry = null,
         StandaloneTableFunctionRegistry? standaloneRegistry = null)
-        : base(PhysicalOperatorType.TABLE_FUNCTION_CALL, child!, id)
+        : base(PhysicalOperatorType.TABLE_FUNCTION_CALL, id)
     {
+        if (child != null) Children.Add(child);
         _functionExpression = functionExpression;
         _outVariables = outVariables;
         _registry = registry;
@@ -54,25 +55,39 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         if (_functionExpression is not BoundFunctionExpression boundFunc)
             return false;
 
-        // ── Lazy initialise: invoke the function once, buffer all rows ────────
-        if (!_initialised)
+        // A leading CALL has one implicit input. A CALL in a pipeline runs for each outer row.
+        while (_rows == null || _rowIndex >= _rows.Count)
         {
-            _initialised = true;
+            if (_outerRow != null)
+                context.RestoreState(_outerRow);
+            if (Children.Count == 0 ? _rows != null : !Children[0].GetNextTuple(context))
+            {
+                context.CurrentProjectionRow = null;
+                return false;
+            }
+            if (Children.Count != 0)
+                _outerRow = context.CaptureState();
             _rows = InvokeFunction(boundFunc, context);
             _rowIndex = 0;
         }
 
-        if (_rows == null || _rowIndex >= _rows.Count)
-        {
-            context.CurrentProjectionRow = null;
-            return false;
-        }
-
-        // ── Expose the current row through CurrentProjectionRow ───────────────
+        if (_outerRow != null)
+            context.RestoreState(_outerRow);
         var dict = _rows[_rowIndex++];
         context.CurrentScalarBindings ??= new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var (key, value) in dict)
-            context.CurrentScalarBindings[key] = value;
+        if (_outVariables.Count == 0)
+        {
+            foreach (var (key, value) in dict)
+                context.CurrentScalarBindings[key] = value;
+        }
+        else
+        {
+            foreach (var variable in _outVariables.OfType<VariableExpression>())
+            {
+                dict.TryGetValue(variable.VariableName, out var value);
+                context.CurrentScalarBindings[variable.HasAlias() ? variable.GetAlias() : variable.VariableName] = value;
+            }
+        }
 
         // Flatten the dictionary into an object[] keyed by out-variable position,
         // or as a single-element array with the dict for GetAsDictionary() support.

@@ -434,7 +434,5 @@ public class AdversarialFindingTests
         }
     }
 
-    // Note: F26 (sequences are process-global static) could not be exercised — `CREATE SEQUENCE` is
-    // parsed but "not yet implemented in the execution engine", so there is no query path to a
-    // user-created sequence. The static-dictionary concern from the review remains unverified.
+    // Sequence isolation and declared sequence DDL are covered by SequenceIsolationTests.
 }

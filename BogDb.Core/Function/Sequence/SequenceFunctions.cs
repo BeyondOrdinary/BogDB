@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using BogDb.Core.Common;
@@ -8,40 +7,8 @@ using BogDb.Core.Extension;
 namespace BogDb.Core.Function.Sequence;
 
 /// <summary>
-/// Sequence counters for one database: name → current value.
-/// Each <see cref="Main.BogDatabase"/> owns one store, so databases in the same
-/// process never see or advance each other's sequences. State is in memory only
-/// and starts empty each time a database is opened.
-/// </summary>
-internal sealed class SequenceStore
-{
-    private readonly ConcurrentDictionary<string, long> _values =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Increments the sequence (creating it at 1 on first use) and returns the new value.</summary>
-    public long NextVal(string name) => _values.AddOrUpdate(name, 1L, (_, prev) => prev + 1L);
-
-    /// <summary>Returns the current value, or null if the sequence has never been advanced or set.</summary>
-    public long? CurrVal(string name) => _values.TryGetValue(name, out var value) ? value : null;
-
-    /// <summary>Sets the sequence's current value (creating it if needed) and returns it.</summary>
-    public long SetVal(string name, long value)
-    {
-        _values[name] = value;
-        return value;
-    }
-
-    /// <summary>All sequences in this store with their current values, ordered by name.</summary>
-    public IReadOnlyList<(string Name, long CurrentValue)> Snapshot()
-        => _values
-            .Select(kvp => (kvp.Key, kvp.Value))
-            .OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-}
-
-/// <summary>
 /// Sequence functions: nextval(name), currval(name), setval(name, value).
-/// Sequences are auto-created on first nextval/setval; DDL (CREATE SEQUENCE) is not yet wired.
+/// Undeclared counters are created on first nextval/setval.
 ///
 /// The working implementations are registered per database, as context-aware scalar
 /// functions bound to that database's <see cref="SequenceStore"/> (see <see cref="RegisterFor"/>).

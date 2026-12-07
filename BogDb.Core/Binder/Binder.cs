@@ -26,13 +26,16 @@ public class Binder
     private readonly Dictionary<string, LogicalTypeID> _parameterExpectedTypes = new(StringComparer.OrdinalIgnoreCase);
     public Catalog.Catalog Catalog => _catalog;
     public IReadOnlyDictionary<string, LogicalTypeID> ParameterExpectedTypes => _parameterExpectedTypes;
+    internal Main.BogDatabase? Database { get; }
     private int _lastExpressionId;
 
     public Binder(
         Catalog.Catalog catalog,
         Func<string, List<string>>? csvHeaderReader = null,
-        Func<string, Extension.ExtensionOption?>? extensionOptionResolver = null)
+        Func<string, Extension.ExtensionOption?>? extensionOptionResolver = null,
+        Main.BogDatabase? database = null)
     {
+        Database = database;
         _catalog = catalog;
         _csvHeaderReader = csvHeaderReader;
         _extensionOptionResolver = extensionOptionResolver;
@@ -52,6 +55,8 @@ public class Binder
                 return BindCopyFrom((CopyFrom)statement);
             case StatementType.CREATE_TABLE:
                 return BindCreateTable((DdlStatement)statement);
+            case StatementType.DROP when statement is DropSequenceStatement:
+                return new BoundDropSequence();
             case StatementType.DROP:
                 return BindDropTable((DropTable)statement);
             case StatementType.ALTER:
@@ -73,8 +78,7 @@ public class Binder
             case StatementType.STANDALONE_CALL:
                 return BindStandaloneCall((StandaloneCall)statement);
             case StatementType.CREATE_SEQUENCE:
-                throw new NotSupportedException(
-                    "CREATE SEQUENCE is recognized by the parser but not yet implemented in the execution engine.");
+                return new BoundCreateSequence(Function.Sequence.SequenceDefinition.From((CreateSequenceStatement)statement));
             case StatementType.CREATE_TYPE:
                 throw new NotSupportedException(
                     "CREATE TYPE is recognized by the parser but not yet implemented in the execution engine.");
@@ -278,13 +282,22 @@ public class Binder
         var boundFuncExpr = ExpressionBinder.BindExpression(clause.FunctionExpression);
         
         var outVars = new List<Expression>();
-        foreach (var yieldVar in clause.YieldVariables)
+        var yields = clause.YieldVariables.Cast<ParsedVariableExpression>();
+        if (clause.YieldAll)
         {
-            // The yieldVar is stored as ParsedVariableExpression natively
-            var parsedVar = (ParsedVariableExpression)yieldVar;
-            var boundVar = new VariableExpression(parsedVar.VariableName, LogicalTypeID.ANY);
-            outVars.Add(boundVar);
-            Scope.AddExpression(parsedVar.VariableName, boundVar);
+            var name = clause.FunctionExpression.FunctionName;
+            var columns = Database == null ? GraphDataScience.GdsRegistry.GetOutputColumns(name) : Database.GetTableFunctionColumns(name);
+            if (columns != null)
+                yields = columns.Select(column => new ParsedVariableExpression(column, column));
+        }
+
+        foreach (var variable in yields)
+        {
+            var name = variable.HasAlias() ? variable.GetAlias() : variable.VariableName;
+            var source = new VariableExpression(variable.VariableName, LogicalTypeID.ANY);
+            source.SetAlias(name);
+            outVars.Add(source);
+            Scope.AddExpression(name, new VariableExpression(name, LogicalTypeID.ANY));
         }
 
         Expression? wherePredicate = null;
@@ -317,7 +330,7 @@ public class Binder
                  variableExpr.DataType == LogicalTypeID.NODE ||
                  variableExpr.DataType == LogicalTypeID.REL)
                     ? item.Expression
-                    : new VariableExpression(item.ColumnName, item.Expression.DataType);
+                    : new VariableExpression(item.ColumnName, item.Expression.DataType) { StructFields = item.Expression.StructFields };
             Scope.AddExpression(item.ColumnName, scopeExpr);
         }
 
@@ -399,7 +412,7 @@ public class Binder
                 {
                     outputColumnNames.Add(item.ColumnName);
                     // Register output columns in the outer scope for downstream clauses
-                    var outVar = new VariableExpression(item.ColumnName, item.Expression.DataType);
+                    var outVar = new VariableExpression(item.ColumnName, item.Expression.DataType) { StructFields = item.Expression.StructFields };
                     Scope.AddExpression(item.ColumnName, outVar);
                 }
             }

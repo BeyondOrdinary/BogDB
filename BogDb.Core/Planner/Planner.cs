@@ -318,6 +318,9 @@ public sealed class Planner
             }
             else if (clause is BoundInQueryCall inQueryCall)
             {
+                ApplyPendingFilter();
+                foreach (var variable in inQueryCall.OutVariables.OfType<VariableExpression>())
+                    currentVars.Add(variable.HasAlias() ? variable.GetAlias() : variable.VariableName);
                 var tfc = new Operator.LogicalTableFunctionCall(inQueryCall.BoundFunctionExpression, inQueryCall.OutVariables, current);
                 current = tfc;
 

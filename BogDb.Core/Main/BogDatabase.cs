@@ -1775,7 +1775,7 @@ public class BogDatabase : IDisposable
     /// <summary>Registry of scalar functions registered by loaded extensions.</summary>
     public Extension.ScalarFunctionRegistry ScalarFunctionRegistry { get; }
     /// <summary>This database's sequence counters (nextval/currval/setval, SHOW_SEQUENCES).</summary>
-    internal Function.Sequence.SequenceStore Sequences { get; } = new();
+    internal Function.Sequence.SequenceStore Sequences { get; }
     public Extension.ExtensionManager ExtensionManager { get; }
 
     private readonly bool _isInMemory;
@@ -2666,7 +2666,15 @@ public class BogDatabase : IDisposable
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
+        Sequences = new(Catalog, IsReadOnly);
         Function.Sequence.SequenceFunctions.RegisterFor(ScalarFunctionRegistry, Sequences);
+    }
+
+    internal IReadOnlyList<string>? GetTableFunctionColumns(string name)
+    {
+        if (StandaloneTableFunctionRegistry.TryGet(name, out var function) || FunctionRegistry.TryGet(name, out function))
+            return function.Schema?.Select(column => column.Name).ToArray();
+        return GraphDataScience.GdsRegistry.GetOutputColumns(name);
     }
 
     /// <summary>

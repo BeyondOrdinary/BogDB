@@ -36,6 +36,12 @@ public sealed class CreateSequenceStatement : Statement
     }
 }
 
+internal sealed class DropSequenceStatement(string name, bool ifExists) : Statement(StatementType.DROP)
+{
+    public string Name { get; } = name;
+    public bool IfExists { get; } = ifExists;
+}
+
 /// <summary>
 /// Represents CREATE TYPE name AS dataType.
 /// </summary>

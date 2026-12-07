@@ -143,7 +143,7 @@ internal static class SubscriptFunctions
 
     /// <summary>
     /// Kùzu parity: STRUCT_EXTRACT, which finds a field by name ignoring case. An exact match
-    /// wins. A missing field gives null (Kùzu rejects it when binding, against the struct's type).
+    /// wins. A present field may hold null.
     /// </summary>
     internal static object? GetField(object? container, string name)
     {
@@ -157,7 +157,7 @@ internal static class SubscriptFunctions
                     if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
                         return TypeCoercionHelper.Normalize(pair.Value);
                 }
-                return null;
+                throw MissingField(name);
 
             case IDictionary dictionary:
                 object? caseless = null;
@@ -173,7 +173,7 @@ internal static class SubscriptFunctions
                         foundCaseless = true;
                     }
                 }
-                return TypeCoercionHelper.Normalize(caseless);
+                return foundCaseless ? TypeCoercionHelper.Normalize(caseless) : throw MissingField(name);
 
             case null:
                 return null;
@@ -181,6 +181,9 @@ internal static class SubscriptFunctions
                 throw Mismatch("STRUCT_EXTRACT", StructExtractSignatures, container, name);
         }
     }
+
+    internal static InvalidOperationException MissingField(string name)
+        => new($"Invalid struct field name: {name}.");
 
     private static bool IsList(object value)
         => value is IEnumerable and not string and not byte[] and not IDictionary

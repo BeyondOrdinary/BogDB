@@ -221,18 +221,17 @@ internal sealed class ShowSequencesTableFunction : ITableFunction
         var db = TableFunctionRuntimeContext.CurrentDatabase;
         if (db == null) yield break;
 
-        // Emit this database's auto-created sequences
-        foreach (var (name, _) in db.Sequences.Snapshot())
+        foreach (var sequence in db.Sequences.Snapshot())
         {
             yield return new Dictionary<string, object?>
             {
-                ["name"] = name,
+                ["name"] = sequence.Name,
                 ["database name"] = "local(bogdb)",
-                ["start value"] = 1L,
-                ["increment"] = 1L,
-                ["min value"] = 1L,
-                ["max value"] = long.MaxValue,
-                ["cycle"] = "False"
+                ["start value"] = sequence.Start,
+                ["increment"] = sequence.Increment,
+                ["min value"] = sequence.Min,
+                ["max value"] = sequence.Max,
+                ["cycle"] = sequence.Cycle.ToString()
             };
         }
     }

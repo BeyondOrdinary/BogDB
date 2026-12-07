@@ -17,6 +17,8 @@ namespace BogDb.Core.Binder;
 public abstract class Expression
 {
     public ExpressionType ExpressionType { get; }
+    // Known fields of a struct literal, carried through projections for bind-time validation.
+    internal IReadOnlyDictionary<string, Expression>? StructFields { get; init; }
     internal virtual bool ContainsAggregate => false;
     
     // Core property ensuring semantic evaluation bounds at planner phase

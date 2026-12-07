@@ -187,18 +187,30 @@
     {
       "name": "delta_stepping_non_negative_distances",
       "cypher": "CALL sssp_delta() YIELD node, distance WHERE distance IS NOT NULL RETURN MIN(distance) \u003E= 0 AS ok",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 39: no viable alternative at input \u0027CALL sssp_delta() YIELD node, distance WHERE\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "ok"
+      ],
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "delta_stepping_same_count_as_sssp",
       "cypher": "CALL sssp_delta() YIELD node, distance WHERE distance IS NOT NULL RETURN COUNT(*) AS delta_reachable",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 39: no viable alternative at input \u0027CALL sssp_delta() YIELD node, distance WHERE\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "delta_reachable"
+      ],
+      "rows": [
+        [
+          "5"
+        ]
+      ]
     }
   ]
 }

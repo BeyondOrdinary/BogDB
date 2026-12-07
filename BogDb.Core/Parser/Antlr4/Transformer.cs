@@ -163,8 +163,10 @@ public class Transformer
         return new CreateRelTable(new CreateTableInfo(tableName, props), srcTable, dstTable);
     }
 
-    private DropTable TransformDrop(CypherParser.KU_DropContext ctx)
+    private Statement TransformDrop(CypherParser.KU_DropContext ctx)
     {
+        if (ctx.SEQUENCE() != null)
+            return new DropSequenceStatement(TransformSchemaName(ctx.oC_SchemaName()), ctx.kU_IfExists() != null);
         var schemaNameCtx = ctx.children.OfType<CypherParser.OC_SchemaNameContext>().FirstOrDefault();
         return new DropTable(schemaNameCtx != null ? schemaNameCtx.GetText() : "");
     }
@@ -323,8 +325,12 @@ public class Transformer
         {
             var callCtx = ctx.kU_CallQuery();
             var singleQuery = new SingleQuery();
-            singleQuery.AddReadingClause(TransformInQueryCall(callCtx.kU_InQueryCall()));
-            singleQuery.SetReturnClause(TransformReturn(callCtx.oC_Return()));
+            singleQuery.AddReadingClause(callCtx.kU_InQueryCall() is { } inQuery
+                ? TransformInQueryCall(inQuery)
+                : TransformInQueryCall(callCtx.oC_FunctionInvocation(), callCtx.oC_YieldItems(), callCtx.oC_Where()));
+            singleQuery.SetReturnClause(callCtx.oC_Return() is { } projection
+                ? TransformReturn(projection)
+                : new ReturnClause(new ProjectionBody(false, [new ParsedStarExpression("*")], [], null, null)));
             return new RegularQuery(singleQuery);
         }
 
@@ -638,26 +644,27 @@ public class Transformer
     }
 
     private InQueryCallClause TransformInQueryCall(CypherParser.KU_InQueryCallContext ctx)
+        => TransformInQueryCall(ctx.oC_FunctionInvocation(), ctx.oC_YieldItems(), ctx.oC_Where());
+
+    private InQueryCallClause TransformInQueryCall(CypherParser.OC_FunctionInvocationContext invocation,
+        CypherParser.OC_YieldItemsContext? items, CypherParser.OC_WhereContext? where)
     {
-        var funcExpr = TransformFunctionInvocation(ctx.oC_FunctionInvocation());
         var yieldVars = new List<ParsedExpression>();
-        if (ctx.oC_YieldItems() != null)
+        if (items != null)
         {
-            foreach (var item in ctx.oC_YieldItems().oC_YieldItem())
+            foreach (var item in items.oC_YieldItem())
             {
-                var vars = item.oC_Variable();
-                // YIELD * — oC_Variable() is null for STAR items; skip (means "yield all")
-                if (vars == null || vars.Length == 0) continue;
-                var resolvedVar = TransformVariable(vars[vars.Length - 1]);
-                var varExpr = new ParsedVariableExpression(resolvedVar, resolvedVar);
-                yieldVars.Add(varExpr);
+                var variables = item.oC_Variable();
+                var name = TransformVariable(variables[0]);
+                var variable = new ParsedVariableExpression(name, name);
+                if (variables.Length == 2)
+                    variable.SetAlias(TransformVariable(variables[1]));
+                yieldVars.Add(variable);
             }
         }
-        var clause = new InQueryCallClause(funcExpr, yieldVars);
-        if (ctx.oC_Where() != null)
-        {
-            clause.SetWherePredicate(TransformWhere(ctx.oC_Where()));
-        }
+        var clause = new InQueryCallClause(TransformFunctionInvocation(invocation), yieldVars, items?.STAR() != null);
+        if (where != null)
+            clause.SetWherePredicate(TransformWhere(where));
         return clause;
     }
 
@@ -1671,50 +1678,28 @@ public class Transformer
         long? minValue = null, maxValue = null, startWith = null;
         bool cycle = false;
 
-        if (ctx.kU_SequenceOptions() != null)
+        var seen = new HashSet<int>();
+        foreach (var option in ctx.kU_SequenceOptions())
         {
-            foreach (var opt in ctx.kU_SequenceOptions())
-            {
-                if (opt.kU_IncrementBy() != null)
-                {
-                    var intText = opt.kU_IncrementBy().oC_IntegerLiteral()?.GetText() ?? "1";
-                    incrementBy = long.Parse(intText);
-                    if (opt.kU_IncrementBy().MINUS() != null)
-                        incrementBy = -incrementBy;
-                }
-                else if (opt.kU_MinValue() != null)
-                {
-                    if (opt.kU_MinValue().NO() == null)
-                    {
-                        var intText = opt.kU_MinValue().oC_IntegerLiteral()?.GetText() ?? "0";
-                        minValue = long.Parse(intText);
-                        if (opt.kU_MinValue().MINUS() != null)
-                            minValue = -minValue;
-                    }
-                }
-                else if (opt.kU_MaxValue() != null)
-                {
-                    if (opt.kU_MaxValue().NO() == null)
-                    {
-                        var intText = opt.kU_MaxValue().oC_IntegerLiteral()?.GetText() ?? "0";
-                        maxValue = long.Parse(intText);
-                        if (opt.kU_MaxValue().MINUS() != null)
-                            maxValue = -maxValue;
-                    }
-                }
-                else if (opt.kU_StartWith() != null)
-                {
-                    var intText = opt.kU_StartWith().oC_IntegerLiteral()?.GetText() ?? "1";
-                    startWith = long.Parse(intText);
-                    if (opt.kU_StartWith().MINUS() != null)
-                        startWith = -startWith;
-                }
-                else if (opt.kU_Cycle() != null)
-                {
-                    cycle = opt.kU_Cycle().NO() == null;
-                }
-            }
+            var rule = (global::Antlr4.Runtime.ParserRuleContext)option.GetChild(0);
+            if (!seen.Add(rule.RuleIndex))
+                throw new InvalidOperationException($"Duplicate sequence option: {option.GetText()}.");
+            if (option.kU_IncrementBy() is { } increment)
+                incrementBy = Signed(increment.oC_IntegerLiteral(), increment.MINUS() != null);
+            else if (option.kU_MinValue() is { } min && min.NO() == null)
+                minValue = Signed(min.oC_IntegerLiteral(), min.MINUS() != null);
+            else if (option.kU_MaxValue() is { } max && max.NO() == null)
+                maxValue = Signed(max.oC_IntegerLiteral(), max.MINUS() != null);
+            else if (option.kU_StartWith() is { } start)
+                startWith = Signed(start.oC_IntegerLiteral(), start.MINUS() != null);
+            else if (option.kU_Cycle() is { } cycleOption)
+                cycle = cycleOption.NO() == null;
         }
+
+        static long Signed(CypherParser.OC_IntegerLiteralContext literal, bool negative)
+            => long.TryParse((negative ? "-" : "") + literal.GetText(), System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out var value)
+                ? value : throw new InvalidOperationException("Out of bounds: SEQUENCE accepts integers within INT64.");
 
         return new CreateSequenceStatement(seqName, ifNotExists, incrementBy, minValue, maxValue, startWith, cycle);
     }

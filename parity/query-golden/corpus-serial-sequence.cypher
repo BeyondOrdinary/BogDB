@@ -3,7 +3,7 @@
 -- NOTE: The C++ serial.test tests serial *property* auto-increment in graph data
 --   (tinysnb-serial dataset). In the C# port, the equivalent surface is the
 --   in-memory sequence scalar functions: nextval, currval, setval.
---   There is no CREATE SEQUENCE DDL support (see G-011 pattern — DDL is unrouted).
+--   These cases exercise implicit counters. Declared sequences also support bounds, steps and cycling.
 --
 -- Confirmed-supported C# surface (SequenceFunctions.cs):
 --   nextval(name)           — auto-creates sequence; increments and returns current value

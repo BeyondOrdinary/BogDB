@@ -377,6 +377,38 @@ public class GdsStreamingTests
         }
     }
 
+    [Theory]
+    [InlineData("CALL sssp() YIELD * WHERE distance = 0 RETURN node, distance")]
+    [InlineData("CALL sssp() YIELD node, distance AS d WHERE d = 0 RETURN node, d AS distance")]
+    [InlineData("CALL sssp() YIELD * WITH node, distance WHERE distance = 0 RETURN node, distance")]
+    [InlineData("CALL sssp() YIELD node, distance WHERE distance = 0")]
+    public void YieldColumns_AreVisibleToFiltersAndProjections(string query)
+    {
+        var (db, conn) = BuildSocialGraph();
+        using (db) using (conn)
+        {
+            var result = conn.Query(query);
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.Equal(new[] { "node", "distance" }, result.ColumnNames);
+            Assert.Equal(1UL, result.GetNumTuples());
+            Assert.Equal(0d, Convert.ToDouble(result.GetNext().GetValue(1)));
+        }
+    }
+
+    [Fact]
+    public void YieldAll_PreservesEachOuterRow()
+    {
+        var (db, conn) = BuildSocialGraph();
+        using (db) using (conn)
+        {
+            var result = conn.Query("UNWIND [0,1] AS src CALL sssp(src) YIELD * WHERE distance=0 RETURN src, node ORDER BY src");
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.Equal(2UL, result.GetNumTuples());
+            Assert.Equal(0L, result.GetNext().GetValue(0));
+            Assert.Equal(1L, result.GetNext().GetValue(0));
+        }
+    }
+
     // ── CALL query intercept ─────────────────────────────────────────────────
 
     [Fact]

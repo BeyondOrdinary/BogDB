@@ -201,8 +201,17 @@ public class ExpressionBinder
             [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
             LogicalTypeID.ANY)
         {
-            FieldReceiver = parsedProperty.GetChildExpression().GetRawName()
+            FieldReceiver = parsedProperty.GetChildExpression().GetRawName(),
+            StructFields = ResolveStructField(childExpr, parsedProperty.PropertyName)?.StructFields
         };
+    }
+
+    private Expression? ResolveStructField(Expression receiver, string name)
+    {
+        if (receiver.StructFields == null || _queryBinder.Database?.ScalarFunctionRegistry.Contains("struct_extract") == true)
+            return null;
+        return receiver.StructFields.TryGetValue(name, out var field)
+            ? field : throw Function.List.SubscriptFunctions.MissingField(name);
     }
 
     public Expression BindLiteralExpression(ParsedLiteralExpression literal)
@@ -365,10 +374,29 @@ SkipConstantFold:
         // Determine if this is an aggregate function
         var isAggregate = name is "count" or "count_star" or "sum" or "avg" or "min" or "max" or "collect" or "count_if";
 
+        IReadOnlyDictionary<string, Expression>? fields = null;
+        if (name == "struct_literal")
+        {
+            var literalFields = new Dictionary<string, Expression>(StringComparer.OrdinalIgnoreCase);
+            fields = literalFields;
+            for (var i = 0; i + 1 < args.Count; i += 2)
+            {
+                if (args[i] is not LiteralExpression { Value: string fieldName })
+                {
+                    fields = null;
+                    break;
+                }
+                literalFields[fieldName] = args[i + 1];
+            }
+        }
+        else if (name == "struct_extract" && args.Count == 2 && args[1] is LiteralExpression { Value: string key })
+            fields = ResolveStructField(args[0], key)?.StructFields;
+
         return new BoundFunctionExpression(func.FunctionName, args, returnType)
         {
             IsAggregate = isAggregate,
             IsDistinct = func.IsDistinct,
+            StructFields = fields,
         };
     }
 
@@ -710,7 +738,7 @@ SkipConstantFold:
     {
         // BogDb bindings enforce scoping parameters
         // Binding a subquery creates an independent compilation context natively over the AST.
-        var subqueryBinder = new Binder(_queryBinder.Catalog);
+        var subqueryBinder = new Binder(_queryBinder.Catalog, database: _queryBinder.Database);
         // Propagate the parent's scoped variables so the subquery can reference them
         foreach (var (key, expr) in _queryBinder.Scope.GetAllExpressions())
         {

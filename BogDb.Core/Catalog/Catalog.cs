@@ -142,6 +142,20 @@ public sealed class Catalog : IDisposable
         }
     }
 
+    internal CatalogEntry? GetSequenceEntry(string name) => _sequences.GetEntry(null, name);
+
+    internal void CreateSequenceEntry(Transaction.Transaction tx, SequenceCatalogEntry entry)
+    {
+        _sequences.CreateEntry(tx, entry);
+        IncrementVersion();
+    }
+
+    internal void DropSequenceEntry(Transaction.Transaction tx, string name)
+    {
+        _sequences.DropEntry(tx, name);
+        IncrementVersion();
+    }
+
     public IEnumerable<CatalogEntry> GetSequenceEntries()
         => _sequences.GetEntries();
 

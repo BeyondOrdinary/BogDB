@@ -11,11 +11,13 @@ public sealed class InQueryCallClause : ReadingClause
 {
     public ParsedFunctionExpression FunctionExpression { get; }
     public IReadOnlyList<ParsedExpression> YieldVariables { get; }
+    public bool YieldAll { get; }
     public ParsedExpression? WherePredicate { get; private set; }
 
-    public InQueryCallClause(ParsedFunctionExpression functionExpression, IReadOnlyList<ParsedExpression> yieldVariables)
+    public InQueryCallClause(ParsedFunctionExpression functionExpression, IReadOnlyList<ParsedExpression> yieldVariables, bool yieldAll = false)
         : base(ClauseType.IN_QUERY_CALL)
     {
+        YieldAll = yieldAll;
         FunctionExpression = functionExpression;
         YieldVariables = yieldVariables ?? new List<ParsedExpression>();
     }

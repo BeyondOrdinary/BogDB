@@ -89,18 +89,30 @@
     {
       "name": "sssp_source_distance_zero",
       "cypher": "CALL sssp() YIELD node, distance WHERE distance = 0.0 RETURN COUNT(*) AS cnt",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 33: no viable alternative at input \u0027CALL sssp() YIELD node, distance WHERE\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "cnt"
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
     },
     {
       "name": "sssp_all_non_negative",
       "cypher": "CALL sssp() YIELD node, distance WHERE distance IS NOT NULL RETURN MIN(distance) \u003E= 0 AS ok",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 33: no viable alternative at input \u0027CALL sssp() YIELD node, distance WHERE\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "ok"
+      ],
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "sssp_alias_shortest_path",
@@ -119,10 +131,16 @@
     {
       "name": "sssp_distance_scalar",
       "cypher": "CALL sssp() YIELD * RETURN COUNT(*) AS primed",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 18: no viable alternative at input \u0027CALL sssp() YIELD *\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "primed"
+      ],
+      "rows": [
+        [
+          "5"
+        ]
+      ]
     },
     {
       "name": "has_path_a_to_b",

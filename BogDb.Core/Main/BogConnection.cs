@@ -374,7 +374,7 @@ public sealed class BogConnection : IDisposable
             var binder = new BogDb.Core.Binder.Binder(
                 _database.Catalog,
                 ReadCopyCsvHeader,
-                name => _database.TryGetExtensionOption(name, out var option) ? option : null);
+                name => _database.TryGetExtensionOption(name, out var option) ? option : null, _database);
             var boundStatement = binder.Bind(statement);
             ThrowIfInterruptedOrTimedOut(startedAt);
 
@@ -616,6 +616,7 @@ public sealed class BogConnection : IDisposable
             case StatementType.CREATE_TABLE:
             case StatementType.DROP:
             case StatementType.ALTER:
+            case StatementType.CREATE_SEQUENCE:
             case StatementType.CREATE_MACRO:
             case StatementType.ATTACH_DATABASE:
             case StatementType.DETACH_DATABASE:
@@ -658,6 +659,14 @@ public sealed class BogConnection : IDisposable
     {
         switch (statement)
         {
+            case CreateSequenceStatement create when boundStatement is BoundCreateSequence bound:
+                _database.Sequences.Create(GetRequiredWriteTransaction(), bound.Definition, create.IfNotExists);
+                result = CreateNoOpSuccessResult();
+                return true;
+            case DropSequenceStatement drop:
+                _database.Sequences.Drop(GetRequiredWriteTransaction(), drop.Name, drop.IfExists);
+                result = CreateNoOpSuccessResult();
+                return true;
             case CreateNodeTable createNode when boundStatement is BoundCreateNodeTable boundCreateNode:
             {
                 EnsureNodeTableWithDefinitions(createNode.TableName, ToPropertyDefinitions(boundCreateNode.Info.Properties));
@@ -832,7 +841,7 @@ public sealed class BogConnection : IDisposable
         var binder = new BogDb.Core.Binder.Binder(
             _database.Catalog,
             ReadCopyCsvHeader,
-            name => _database.TryGetExtensionOption(name, out var option) ? option : null);
+            name => _database.TryGetExtensionOption(name, out var option) ? option : null, _database);
         var boundStatement = binder.Bind(statement);
         return BuildPreparedStatementMetadata(boundStatement, binder.ParameterExpectedTypes);
     }
@@ -966,12 +975,12 @@ public sealed class BogConnection : IDisposable
 
     private static readonly System.Text.RegularExpressions.Regex _gdsCallRegex =
         new System.Text.RegularExpressions.Regex(
-            @"^CALL\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?<args>[^)]*)\)\s*(?:YIELD|RETURN)\s+\*\s*;?$",
+            @"^CALL\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?<args>[^)]*)\)\s*RETURN\s+\*\s*;?$",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase |
             System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
-    /// Intercepts <c>CALL algorithmName([args]) YIELD *</c> / <c>RETURN *</c>
+    /// Intercepts <c>CALL algorithmName([args]) RETURN *</c>
     /// for registered GDS algorithms, runs the algorithm, and returns results
     /// as a <see cref="QueryResult.QueryResult"/>.
     /// Falls through to the Cypher parser for non-GDS CALL statements.
