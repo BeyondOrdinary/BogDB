@@ -11,5 +11,6 @@ namespace BogDb.Core.Common;
 public enum AccumulateType : byte
 {
     REGULAR = 0,
-    OPTIONAL = 1
+    OPTIONAL = 1,
+    WRITE = 2
 }

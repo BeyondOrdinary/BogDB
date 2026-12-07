@@ -30,4 +30,18 @@ public class BoundRegularQuery : BoundStatement
     public bool GetIsUnionAll(int connectorIdx) => _isUnionAllList[connectorIdx];
     public void SetIsProfile(bool isProfile) => _isProfile = isProfile;
     public bool GetIsProfile() => _isProfile;
+
+    internal bool HasUpdates()
+    {
+        foreach (var query in _singleQueries)
+        {
+            foreach (var clause in query.Clauses)
+            {
+                if (clause is BoundUpdatingClause ||
+                    clause is BoundCallSubquery nested && nested.BoundInnerQuery.HasUpdates())
+                    return true;
+            }
+        }
+        return false;
+    }
 }

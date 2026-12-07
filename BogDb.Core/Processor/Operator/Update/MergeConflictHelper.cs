@@ -8,26 +8,26 @@ internal static class MergeConflictHelper
 {
     internal static bool TryFindExistingNodeIdOrThrow(
         Main.NodeTableData table,
+        Catalog.TableCatalogEntry? tableEntry,
         Dictionary<string, object> properties,
         ExecutionContext context,
-        Func<Dictionary<string, object>, Dictionary<string, object>, object, bool> matchesProperties,
         out object? nodeId,
         out Dictionary<string, object>? existingProps)
     {
+        string keyName = PrimaryKeyHelper.GetName(tableEntry) ?? "id";
         existingProps = null;
         nodeId = null;
 
-        if (properties.TryGetValue("id", out var explicitId) &&
-            table.TryGetProperties(context.Transaction, explicitId, out var propsById) &&
+        if (PrimaryKeyHelper.TryGetValue(tableEntry, properties, out var explicitId) &&
+            table.TryGetProperties(context.Transaction, explicitId!, out var propsById) &&
             propsById != null)
         {
-            if (!matchesProperties(propsById, properties, explicitId))
-                throw new InvalidOperationException(
-                    $"Found duplicated primary key value {TypeCoercionHelper.Normalize(explicitId)}, which violates the uniqueness constraint of the primary key column.");
+            if (!MatchesProperties(propsById, explicitId!))
+                throw new InvalidOperationException(PrimaryKeyHelper.DuplicateKeyMessage(explicitId!));
 
             existingProps = new Dictionary<string, object>(propsById, StringComparer.OrdinalIgnoreCase)
             {
-                ["id"] = explicitId
+                [keyName] = explicitId
             };
             nodeId = explicitId;
             return true;
@@ -35,17 +35,29 @@ internal static class MergeConflictHelper
 
         foreach (var (candidateNodeId, props) in table.EnumerateRows(context.Transaction))
         {
-            if (!matchesProperties(props, properties, candidateNodeId))
+            if (!MatchesProperties(props, candidateNodeId))
                 continue;
 
             existingProps = new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase)
             {
-                ["id"] = candidateNodeId
+                [keyName] = candidateNodeId
             };
             nodeId = candidateNodeId;
             return true;
         }
 
         return false;
+
+        bool MatchesProperties(Dictionary<string, object> stored, object storageKey)
+        {
+            foreach (var (name, expected) in properties)
+            {
+                var actual = name.Equals(keyName, StringComparison.OrdinalIgnoreCase)
+                    ? storageKey : stored.GetValueOrDefault(name);
+                if (!StructuralValueComparer.AreEqual(actual, expected))
+                    return false;
+            }
+            return true;
+        }
     }
 }

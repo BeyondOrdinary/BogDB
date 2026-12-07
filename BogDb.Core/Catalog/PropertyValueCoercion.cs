@@ -9,9 +9,10 @@ internal static class PropertyValueCoercion
 {
     public static Dictionary<string, object> CoerceProperties(
         TableCatalogEntry? tableEntry,
-        IDictionary<string, object> properties)
+        IDictionary<string, object> properties,
+        Dictionary<string, object>? destination = null)
     {
-        var coerced = new Dictionary<string, object>(properties.Count, StringComparer.OrdinalIgnoreCase);
+        var coerced = destination ?? new Dictionary<string, object>(properties.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in properties)
         {
             if (tableEntry != null && tableEntry.ContainsProperty(key))

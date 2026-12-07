@@ -7,6 +7,189 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+Behavior-affecting — review before upgrading:
+
+- **Null follows Kùzu's three-valued logic.** A comparison with a null operand is null, not
+  true or false: `null > 0`, `null <= 1`, `null = null` and `x <> 1` for a null `x` are all null.
+  AND is false if either side is false, OR is true if either side is true, and otherwise a null
+  side makes them null; XOR and NOT of null are null. A `WHERE` keeps a row only when its
+  predicate is true, so:
+  - `WHERE x <= 5` no longer returns rows where `x` is null (`null <= 5` was true), and
+    `WHERE NOT x > 5`, `WHERE NOT x IN [...]` and `WHERE NOT name STARTS WITH 'A'` no longer
+    return them either (NOT turned the unknown into true).
+  - Arithmetic and math functions return null when an argument is null: `null * 10`,
+    `round(null)` and `date + null` were 0, 0 and the date; `'a' + null` was `'a'`.
+  - `null IN [1, 2]` is null (it was false).
+
+  Queries that relied on null rows passing a negated or range filter should test
+  `IS NULL` explicitly.
+- **Subscripts and slices follow Kùzu.** `x[i]` is Kùzu's `LIST_EXTRACT` and `x[a..b]` its
+  `LIST_SLICE`, so positions are 1-based, not 0-based as in Neo4j: `[10, 20, 30][1]` is `10` and
+  `[10, 20, 30][-1]` is `30`. As in Kùzu:
+  - `[10, 20, 30][0]` fails with "List extract takes 1-based position.", and `[10, 20, 30][4]`
+    with "list_extract(list, index): index=4 is out of range.".
+  - A subscript or slice of anything but a list or string, or with a non-integer position, fails
+    with "Function LIST_EXTRACT (or LIST_SLICE) did not receive correct arguments". That includes
+    maps: Kùzu has no `m['key']`; read a map with `m.key`.
+  - A string subscript counts characters (grapheme clusters); 0 or past the end gives `''`.
+  - A slice includes its end and clamps its bounds: `[1, 2, 3, 4][2..3]` is `[2, 3]`.
+  - `IN`, subscripts and slices apply strictly left to right: `x IN list[2..3]` slices the
+    result of `IN` and fails; write `x IN (list[2..3])`.
+
+  Subscripts used to be ignored (see Fixed), so queries ported from Neo4j that index from 0
+  should be checked.
+- **`list_slice()` and `array_slice()` are Kùzu's `LIST_SLICE`**, the same function as
+  `x[a..b]`. Negative bounds now count from the end (they were clamped to the start, so
+  `list_slice([1, 2, 3, 4], -2, 4)` was the whole list and is now `[3, 4]`), a string is sliced by
+  character, and a call without exactly a list or string and two integer bounds fails with
+  Kùzu's "did not receive correct arguments" message (it returned null).
+- **`size()` follows Kùzu.** It counts a list's elements and a map's entries, and a string's
+  characters as grapheme clusters: `size('é')` is 1 even when `é` is written as `e` plus an
+  accent, and `size('😀')` is 1 (both were 2). `size(null)` is null (it was 0).
+- **`x.key` on a value that is not a map, node or relationship fails**, as in Kùzu; it returned
+  null. `WITH 5 AS x RETURN x.key` fails with Kùzu's "x has data type INT64 but
+  (NODE,REL,STRUCT,ANY) was expected.", and `struct_extract(5, 'key')` with its "Function
+  STRUCT_EXTRACT did not receive correct arguments" message. (Kùzu raises both when binding; BogDB
+  raises them when the value is read.) `null.key` is still null.
+- **`list_extract()` and `list_element()` are Kùzu's `LIST_EXTRACT`**, the same function as
+  `x[i]`, with the same errors. Position 0 used to return the first element and is now an error,
+  and an out-of-range position used to return null and is now an error. A string now gives a
+  character (it gave null), and anything else but a list fails. Queries that used 0 for the first
+  element should use 1.
+- **Cypher `CREATE` adds a relationship on every execution.** Repeating it for the same
+  type and endpoints now produces parallel edges, each with its own properties. A traversal
+  returns one match per edge, and `SET` or `DELETE` on a matched edge affects that edge alone.
+  Use `MERGE` to reuse a relationship that matches the pattern.
+- A write statement that fails during execution in an explicit transaction makes the
+  transaction rollback-only. Use `ROLLBACK` to discard its writes before starting a new transaction.
+- **Primary keys are enforced.** A node table's primary key is now unique and required:
+  - `CREATE` with a key that already exists fails with "Found duplicated primary key value …"
+    (the same error `MERGE` already raised). It used to overwrite the existing node's properties.
+    A duplicate within one statement (`UNWIND [5, 5] AS k CREATE (:T {id: k})`) fails the whole
+    statement, which writes nothing.
+  - Tables keyed on a column other than `id` (e.g. `PRIMARY KEY(name)`) are now keyed on that
+    column for `CREATE` and `MERGE`. They used to key each node on a random GUID, so duplicate
+    names were accepted. `MERGE` now detects a conflicting key on any key column.
+  - `CREATE`/`MERGE` without a value for the primary key fails ("primary key '…' must be given a
+    value"). It used to store a GUID string in the key column, which later broke comparisons
+    such as `WHERE i.id = 5`.
+  - `SET` on a primary-key property is rejected ("… because it is used as primary key"), as in
+    Kùzu. It changed the property but not the node's identity, and could create duplicates.
+  - `COPY ... FROM` fails on a duplicate key, within the file or against existing rows, and
+    loads nothing. It used to keep the last duplicate. `COPY` now runs in a write transaction so
+    a failure rolls back the rows loaded before it. (Rows with an empty key are still skipped.)
+  - Nodes created before this release in tables whose key is not named `id` keep their GUID
+    keys, so duplicates of those older rows are not detected.
+  - `BogConnection.UpsertNode` is unchanged: it still inserts or replaces, by design.
+- **Sequences belong to one database.** `nextval`, `currval`, `setval` and `SHOW_SEQUENCES()`
+  now use a store owned by each `BogDatabase`, instead of one store shared by every database in
+  the process. Two databases open in the same process no longer advance or list each other's
+  sequences. Sequences are still held in memory only, so they start empty each time a database
+  is opened; before, they could carry over from an earlier database in the same process.
+- The planner no longer evaluates sequence functions while planning a query, so a predicate
+  such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
+
+### Fixed
+- **Graph algorithm CALLs in Cypher returned no rows.** `CALL pagerank() YIELD node, rank
+  RETURN ...` (and wcc, k_hop, variable_length_path, sssp, delta_stepping and their aliases) ran
+  mock computations on empty input and returned nothing; only the `CALL algo() YIELD *` shortcut
+  reached the real algorithms. They now run, with named arguments such as `maxHops := 2`
+  (`maxIterations`, `dampingFactor`, `source`, `weightProperty`, `direction`, `concurrency`) or
+  the shortcut's positional order (source, max iterations, damping factor, weight property,
+  direction). `page_rank` is accepted as Kùzu's name for `pagerank`.
+- **Parallel graph algorithms could fail or miss paths**: threads read the graph's adjacency
+  while another was still building it ("Collection was modified", or too few paths).
+- An unknown function in `CALL` now fails with "function NAME does not exist." (as in Kùzu)
+  instead of returning no rows.
+- **Property access on a map returned null.** `row.src` on an `UNWIND`/`WITH` map, nested
+  `row.a.b`, `$param.key` and `{a: 1}.a` all evaluated to null, so a bulk load written as
+  `UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R]->(b)` matched
+  nothing. As in Kùzu's `STRUCT_EXTRACT`, a key is matched ignoring case (an exact match wins);
+  `struct_extract()` now does the same. A missing key is null (Kùzu rejects it when binding,
+  against the map's type). Properties of nodes collected into a list
+  (`WITH collect(p) AS ps UNWIND ps AS q RETURN q.name`) also read correctly now, and `m.name` no
+  longer returns an unrelated variable that happens to be called `name`. A `WITH`/`UNWIND`
+  variable is always read from its own value. When it reused the name of a node from earlier in
+  the query, the property read that node instead: in
+  `MATCH (n:P {id: 1}) WITH {id: 2} AS n MATCH (t:P {id: n.id}) SET t.name = 'x'`, `n.id` was 1
+  and the wrong node was updated.
+- **Subscripts and slices were ignored.** `list[2]`, `'text'[1]` and `list[2..3]` (or
+  `list[2:3]`) returned the whole value. They now evaluate as in Kùzu; see "Subscripts and slices
+  follow Kùzu" under Changed. A `UINT16` value can be a position or bound, and
+  `CAST(x AS UINT16)` works (it returned null).
+- **An aggregate inside an expression was evaluated row by row.** `RETURN size(collect(x))`,
+  `count(*) + 1`, `collect(x)[1]` and `CASE WHEN ... THEN count(*) END` treated the aggregate as
+  a per-row value, so `UNWIND [1, 2, 3] AS x RETURN size(collect(x))` returned one row per input
+  instead of `3`, and over no input rows such an expression returned no rows instead of one
+  (`... RETURN count(*) > 0` gave nothing). Aggregates are now computed first and the expression
+  is evaluated from each group's results. A grouping key used again inside it reads the group's
+  key: `RETURN r.d AS d, r.d + toString(count(*))` gives `'a2'`, and `RETURN x % 2, (x % 2) *
+  100 + count(*)` uses each group's `x % 2`.
+- **Expressions in one `RETURN`/`WITH` could read aliases defined beside them.** In
+  `WITH {id: 2} AS m, m.id AS prior`, `prior` read the new `m` (2) instead of the incoming one.
+  Every item now reads the clause's input.
+- **Escaped names as map keys kept their backticks**: ``{`a b`: 1}`` had the key `` `a b` ``,
+  so ``m.`a b` `` found nothing. As in Kùzu, only the outer backticks are removed (a doubled
+  backtick inside stays doubled).
+- **A function registered on the database under a built-in's name** (`list_contains`,
+  `starts_with`, ...) was bypassed by index planning and constant folding, which used the
+  built-in; queries could give different results with and without an index. Overridden names
+  are now left to run time.
+- **`size()` of a list returned the length of its text form**: `size([1, 2])` was 5. It now
+  counts the elements; see "`size()` follows Kùzu" under Changed.
+- **A constant condition next to an indexed equality could be dropped.** With an index on
+  `p.name`, the planner folds `WHERE p.name = 'Ann' AND <constant>` and drops a constant that is
+  true. It evaluated list and map literals and functions registered on the database
+  (`ScalarFunctionRegistry`) as null, so conditions such as `size([1, 2]) <> 2` or
+  `plus_one(1) <> 2` counted as true and were dropped. Literals are now built properly, and
+  functions the planner does not know are left to run time.
+- **MATCH patterns that read variables from earlier clauses returned wrong rows, and
+  relationships created from them landed on the wrong nodes.** In
+  `UNWIND [1, 2, 3] AS i MATCH (a:N {id: i}), (b:N {id: i + 1}) CREATE (a)-[:R]->(b)` every
+  relationship was attached to the last row's nodes (3→4); a single-node pattern such as
+  `UNWIND $ids AS i MATCH (a:N {id: i})` or `... MATCH (a:N) WHERE a.id = i` returned no rows;
+  `MATCH (a) ... MATCH (b {id: a.id + 1})`, `OPTIONAL MATCH` and references between parts of one
+  MATCH (`MATCH (a {id: 1}), (b {id: a.id + 1})`) were wrong the same way. The pattern was joined
+  to the earlier clauses and evaluated once, independently of their rows. It is now evaluated
+  per outer row (a new apply operator, shown as `APPLY` in `EXPLAIN`). Bulk loads written as
+  `UNWIND ... MATCH ... CREATE` before this release should be checked for misplaced relationships.
+- **`CREATE (a)-[:R]->(:N {...})` lost the relationship** when the new endpoint node had no
+  variable name: the edge was stored against a random id instead of the created node. An
+  endpoint that cannot be resolved now fails the statement instead of writing a dangling edge.
+- **Every cross product leaked 10 MB of native memory**, allocated and never used or freed.
+- A node pattern that gives the table's primary key (`(n:T {id: ...})`) looks the node up
+  directly instead of scanning the table, falling back to a scan when the keyed lookup misses.
+- **Expressions in a `RETURN` with no `MATCH`/`UNWIND` before it ran twice.** `RETURN f() AS v`
+  evaluated `f()` once in the expressions scan and again in the projection, so side effects
+  happened twice: each `RETURN nextval('s')` advanced the counter by 2. Each item now runs once.
+- **`ORDER BY` on a `RETURN` alias re-evaluated the aliased expression** for every row. It now
+  sorts on the value already projected, so `RETURN f() AS v ORDER BY v` runs `f()` once per row.
+- **`RETURN DISTINCT ... AS v ORDER BY v` was rejected** when `v` aliased a computed expression
+  (for example `x * 10`), with "all expressions in ORDER BY must appear in the projection".
+- **A `WITH` with no `MATCH`/`UNWIND` before it was ignored.** `WITH 1 AS x RETURN x` returned
+  null, its `WHERE`/`ORDER BY`/`LIMIT` did nothing, and functions in it were never called. It now
+  projects over a single row, like a source-less `RETURN`. `WITH ... ORDER BY <alias>` also sorts
+  on the projected value instead of evaluating the expression again.
+- **Writes inside `CALL { ... }` subqueries were silently lost.** Three causes, all fixed:
+  - A statement whose only writes were inside a `CALL` ran in a read-only transaction, so the
+    writes were discarded. Write detection now looks inside `CALL` bodies, including nested ones.
+  - A correlated subquery that imported a plain value (an `UNWIND` alias, a scalar) was rewritten
+    into a query that failed to bind, and the failure was swallowed, so it returned no rows.
+    Outer values are now imported as query parameters in front of the unchanged subquery text
+    (node variables are still re-matched by primary key), so the subquery's own `WITH`, `WHERE`,
+    `ORDER BY` and `LIMIT` apply as written, and text values are no longer quoted into the query.
+  - A subquery that writes now runs once per outer row, as Cypher specifies, even without
+    correlated variables. Read-only subqueries without correlation are still evaluated once.
+- **A failing `CALL` subquery now fails the query** with "CALL subquery failed: ..." instead of
+  quietly contributing no rows.
+- **Aliases defined inside a `CALL` subquery no longer leak into, or reshape, the enclosing
+  query's scope.** `... CALL { WITH x WITH x AS y ... RETURN y } RETURN y` no longer fails with
+  "Variable y already exists in scope", and outer variables stay visible after the `CALL`.
+
+## [1.5.0] - 2026-12-06
+
 ### Added
 - **.NET 10 support.** Every BogDB package (core, extensions, and the `bogdb-mcp`,
   `bogdb-codegen-mcp` and `acop-mcp` tools) now ships both a `net9.0` and a `net10.0` build;
@@ -21,6 +204,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BogDB.Extensions.SQLite` now depends on `Microsoft.Data.Sqlite` 10.0.15, which brings in
   SQLitePCLRaw 2.1.13 and its patched native SQLite (GHSA-2m69-gcr7-jv3q; 2.1.11 and earlier
   are affected). Consumers of the package get the fix without any change on their side.
+
+## [1.4.1] - 2026-10-23
+
+### Fixed
+- **ACOP MCP claim renewal.** `acop_update_claim` with `action=renew` now sends
+  `requestedTtlSeconds`, which CLAiR requires, so renewals no longer fail with a 400. The tool
+  accepts `requested_ttl_seconds` (falling back to the legacy `renew_seconds`, default 300) and
+  passes along the agent's `progress_summary` and an optional `expected_renewal_count`.
 
 ## [1.4.0] - 2026-07-24
 
@@ -116,7 +307,9 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0
+[1.4.1]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.3...v1.4.0
 [1.3.3]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.1...v1.3.2

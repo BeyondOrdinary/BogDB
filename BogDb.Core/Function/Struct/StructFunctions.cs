@@ -37,16 +37,13 @@ internal static class StructFunctions
             return (object?)dict;
         };
 
+        // Kùzu parity: a field is found by name ignoring case (an exact match wins), in any
+        // string-keyed dictionary: struct and map literals, parameter maps, nodes, relationships.
         r["struct_extract"] = a =>
         {
             if (a.Length < 2) return null;
             var key = TypeCoercionHelper.ToBogDbString(a[1]);
-            if (key == null) return null;
-            if (a[0] is Dictionary<string, object?> sd)
-                return sd.TryGetValue(key, out var v) ? v : null;
-            if (a[0] is Dictionary<string, object> sod)
-                return sod.TryGetValue(key, out var v) ? v : null;
-            return null;
+            return key == null ? null : List.SubscriptFunctions.GetField(a[0], key);
         };
 
         r["keys"] = a =>

@@ -24,9 +24,14 @@ namespace BogDb.Core.Transaction
         private readonly ulong _checkpointWaitTimeoutInMicros = 5000000; // 5s BogDb default
         private readonly StorageManager _storageManager;
 
-        public TransactionManager(StorageManager storageManager)
+        private readonly Action<Transaction>? _discardRecoveryArtifacts;
+
+        public TransactionManager(StorageManager storageManager) : this(storageManager, null) { }
+
+        internal TransactionManager(StorageManager storageManager, Action<Transaction>? discardRecoveryArtifacts)
         {
             _storageManager = storageManager;
+            _discardRecoveryArtifacts = discardRecoveryArtifacts;
             _lastTransactionID = Transaction.START_TRANSACTION_ID;
             _lastTimestamp = 1;
         }
@@ -60,6 +65,8 @@ namespace BogDb.Core.Transaction
                             // Log BEGIN_TRANSACTION to the WAL (C++ parity: wal_replayer.cpp)
                             if (type == TransactionType.WRITE)
                             {
+                                transaction.CaptureRecoveryOffsets(_storageManager.GetWAL().GetFileSize(),
+                                    checked((ulong)_storageManager.GetGraphLogFileSize()));
                                 _storageManager.GetWAL().LogBeginTransaction();
                             }
                             
@@ -76,6 +83,9 @@ namespace BogDb.Core.Transaction
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
+                EnsureActive(transaction);
+                transaction.ThrowIfRollbackOnly();
+
                 // In BogDb, clientContext.cleanUp() is called here
                 switch (transaction.Type)
                 {
@@ -114,6 +124,7 @@ namespace BogDb.Core.Transaction
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
+                EnsureActive(transaction);
                 switch (transaction.Type)
                 {
                     case TransactionType.READ_ONLY:
@@ -126,12 +137,25 @@ namespace BogDb.Core.Transaction
                     {
                         transaction.Rollback();
                         transaction.RollbackVersionedChanges();
+                        if (transaction.IsWriteTransaction())
+                            _discardRecoveryArtifacts?.Invoke(transaction);
                         ClearTransactionNoLock(transaction.ID);
                         break;
                     }
                     default:
                         throw new TransactionManagerException("Invalid transaction type to rollback.");
                 }
+            }
+        }
+
+        internal bool TryPersistSnapshot(Action persist)
+        {
+            lock (_mtxForSerializingPublicFunctionCalls)
+            {
+                if (HasActiveWriteTransactionNoLock())
+                    return false;
+                persist();
+                return true;
             }
         }
 
@@ -186,11 +210,17 @@ namespace BogDb.Core.Transaction
             }
         }
 
+        private void EnsureActive(Transaction transaction)
+        {
+            if (!_activeTransactions.Contains(transaction))
+                throw new TransactionManagerException("Transaction is no longer active.");
+        }
+
         private bool HasNoActiveTransactions() => _activeTransactions.Count == 0;
 
         private bool HasActiveWriteTransactionNoLock()
         {
-            return _activeTransactions.Any(t => t.IsWriteTransaction());
+            return _activeTransactions.Any(t => !t.IsReadOnly());
         }
 
         private void ClearTransactionNoLock(ulong transactionID)

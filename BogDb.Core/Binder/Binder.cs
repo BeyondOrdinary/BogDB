@@ -241,16 +241,12 @@ public class Binder
     {
         var normalized = new NormalizedSingleQuery();
 
-        for (int i = 0; i < singleQuery.GetNumReadingClauses(); i++)
+        foreach (var clause in singleQuery.Clauses)
         {
-            var clause = BindReadingClause(singleQuery.GetReadingClause(i));
-            normalized.AddReadingClause(clause);
-        }
-
-        for (int i = 0; i < singleQuery.GetNumUpdatingClauses(); i++)
-        {
-            var clause = BindUpdatingClause(singleQuery.GetUpdatingClause(i));
-            normalized.AddUpdatingClause(clause);
+            if (clause is ReadingClause reading)
+                normalized.AddReadingClause(BindReadingClause(reading));
+            else if (clause is UpdatingClause updating)
+                normalized.AddUpdatingClause(BindUpdatingClause(updating));
         }
 
         if (singleQuery.HasReturnClause())
@@ -359,8 +355,7 @@ public class Binder
         if (innerQuery.GetNumSingleQueries() > 0)
         {
             var firstSingle = innerQuery.GetSingleQuery(0);
-            if (firstSingle.GetNumReadingClauses() > 0 &&
-                firstSingle.GetReadingClause(0) is WithClause leadingWith)
+            if (firstSingle.Clauses.FirstOrDefault() is WithClause leadingWith)
             {
                 // The leading WITH clause imports outer variables
                 foreach (var expr in leadingWith.ProjectionBody.ProjectionExpressions)
@@ -379,8 +374,19 @@ public class Binder
             }
         }
 
-        // Bind the inner query with the current scope preserved (for correlated access)
-        var boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+        // Bind the inner query starting from the outer scope (for correlated access), then put
+        // the outer scope back: the subquery's own WITH/RETURN clauses reshape the scope while
+        // it is bound, and only its RETURN columns may become visible to the enclosing query.
+        var outerScope = Scope.TakeSnapshot();
+        BoundRegularQuery boundInner;
+        try
+        {
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+        }
+        finally
+        {
+            Scope.Restore(outerScope);
+        }
 
         // Collect output column names from the inner query's RETURN clause
         var outputColumnNames = new List<string>();
@@ -578,6 +584,9 @@ public class Binder
                 if (comp.Left is PropertyExpression property)
                 {
                     ExpressionBinder.ValidateExpectedDataType(comp.Right, property.DataType);
+                    if (parsed.GetChild(0) is ParsedPropertyExpression lhs &&
+                        lhs.GetChildExpression() is ParsedVariableExpression owner)
+                        RejectPrimaryKeyAssignment(owner.VariableName, property);
                 }
                 else if (comp.Left is VariableExpression variable &&
                     (variable.QueryNode != null || variable.QueryRel != null ||
@@ -593,6 +602,27 @@ public class Binder
             items.Add(boundItem);
         }
         return new BoundSetClause(items);
+    }
+
+    /// <summary>
+    /// A node's primary key is its identity: SET on it changed the property but not the key the
+    /// node is stored under, and could give two nodes the same key. Kùzu rejects it the same way.
+    /// </summary>
+    private void RejectPrimaryKeyAssignment(string variableName, PropertyExpression property)
+    {
+        if (Scope.GetExpression(variableName) is not VariableExpression { QueryNode: { } node })
+            return;
+
+        foreach (var tableName in node.TableNames)
+        {
+            if (_catalog.GetTableEntry(tableName) is Catalog.NodeTableCatalogEntry entry &&
+                string.Equals(entry.GetPrimaryKeyName(), property.PropertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot set property {property.PropertyName} in table {tableName} because it is used as primary key. " +
+                    "Delete the node and create it again with the new key.");
+            }
+        }
     }
 
     private QueryNode BindQueryNode(NodePattern nodePattern, QueryGraph graph)
@@ -632,11 +662,11 @@ public class Binder
         else
         {
             // Validate every explicitly specified label exists in the catalog
-            foreach (var tableName in tableNames)
+            for (int i = 0; i < tableNames.Count; i++)
             {
-                if (_catalog.GetTableEntry(tableName) == null)
-                    throw new InvalidOperationException(
-                        $"Node table '{tableName}' does not exist in the catalog.");
+                var name = tableNames[i];
+                tableNames[i] = _catalog.GetTableEntry(name)?.Name
+                    ?? throw new InvalidOperationException($"Node table '{name}' does not exist in the catalog.");
             }
         }
 
@@ -1018,29 +1048,49 @@ public class Binder
         }
 
         var orderByElements = new List<BoundOrderByElement>();
-
-        // Cypher §4.3.3: ORDER BY can reference aliases defined in the same RETURN/WITH projection.
-        // We temporarily add the projection aliases to scope, bind each ORDER BY expression,
-        // then remove the temporarily added names so the binder scope stays clean.
-        var tempAliasesAdded = new List<string>();
-        foreach (var item in items)
+        if (body.OrderByElements.Count > 0)
         {
-            if (!Scope.Contains(item.ColumnName))
+            // Bind sort expressions against the projected columns, including aliases inside
+            // arithmetic and function calls. Unprojected input names remain visible.
+            var priorBindings = new Dictionary<string, Expression?>(StringComparer.OrdinalIgnoreCase);
+            try
             {
-                Scope.AddExpression(item.ColumnName, item.Expression);
-                tempAliasesAdded.Add(item.ColumnName);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    var name = item.ColumnName;
+                    if (priorBindings.ContainsKey(name)) continue;
+                    var variable = item.Expression as VariableExpression;
+                    var projected = new ProjectedColumnExpression(name, item.Expression.DataType, i)
+                    {
+                        QueryNode = variable?.QueryNode,
+                        QueryRel = variable?.QueryRel
+                    };
+                    if (Scope.Contains(name))
+                    {
+                        priorBindings.Add(name, Scope.GetExpression(name));
+                        Scope.ReplaceExpression(name, name, projected);
+                    }
+                    else
+                    {
+                        priorBindings.Add(name, null);
+                        Scope.AddExpression(name, projected);
+                    }
+                }
+
+                foreach (var element in body.OrderByElements)
+                    orderByElements.Add(new BoundOrderByElement(
+                        ExpressionBinder.BindExpression(element.Expression), element.IsAscending));
+            }
+            finally
+            {
+                foreach (var (name, prior) in priorBindings)
+                {
+                    if (prior == null) Scope.RemoveExpression(name);
+                    else Scope.ReplaceExpression(name, name, prior);
+                }
             }
         }
-
-        foreach (var elem in body.OrderByElements)
-        {
-            var boundExpr = ExpressionBinder.BindExpression(elem.Expression);
-            orderByElements.Add(new BoundOrderByElement(boundExpr, elem.IsAscending));
-        }
-
-        // Clean up temporarily added aliases — scope must not leak RETURN aliases into later clauses.
-        foreach (var alias in tempAliasesAdded)
-            Scope.RemoveExpression(alias);
 
         Expression? skipExpr = null;
         if (body.SkipExpression != null)
@@ -1064,16 +1114,8 @@ public class Binder
         {
             foreach (var orderElem in orderByElements)
             {
-                bool found = false;
-                foreach (var item in items)
-                {
-                    if (ExpressionBinder.AreEquivalent(orderElem.Expression, item.Expression))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
+                if (orderElem.Expression is not ProjectedColumnExpression &&
+                    !items.Any(item => ExpressionBinder.AreEquivalent(orderElem.Expression, item.Expression)))
                     throw new InvalidOperationException("In a WITH/RETURN with DISTINCT, all expressions in ORDER BY must appear in the projection.");
             }
         }

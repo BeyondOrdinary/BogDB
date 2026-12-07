@@ -24,6 +24,7 @@ public sealed class PhysicalInsert : PhysicalOperator
     private readonly List<QueryNode> _nodes;
     private readonly List<QueryRel> _rels;
     private bool _hasExecuted = false;
+    private ExecutionState? _inputRow;
 
     public PhysicalInsert(
         Main.BogDatabase database,
@@ -42,6 +43,20 @@ public sealed class PhysicalInsert : PhysicalOperator
         }
     }
 
+    private static object? ResolveEndpoint(
+        QueryNode? node, Dictionary<QueryNode, object> createdNodeIds, ExecutionContext context)
+    {
+        if (node == null)
+            return null;
+        if (createdNodeIds.TryGetValue(node, out var created))
+            return created;
+        if (!string.IsNullOrEmpty(node.VariableName) &&
+            context.CurrentVariableIds != null &&
+            context.CurrentVariableIds.TryGetValue(node.VariableName, out var bound))
+            return bound;
+        return null;
+    }
+
     public override bool GetNextTuple(ExecutionContext context)
     {
         // CREATE runs one row at a time. When there is an upstream source (e.g. MATCH ... CREATE) the
@@ -52,13 +67,23 @@ public sealed class PhysicalInsert : PhysicalOperator
         // exactly once across the operator's lifetime.
         if (Children.Count > 0)
         {
+            // A streaming child such as UNWIND can reuse its bindings across pulls.
+            // Give it back its input scope so a node created on the previous row
+            // cannot be mistaken for an already-bound node on the next one.
+            if (_inputRow != null)
+                context.RestoreState(_inputRow);
             if (!Children[0].GetNextTuple(context))
-                return false;   // upstream exhausted — no more rows to create
+                return false;
+            _inputRow = context.CaptureState();
         }
         else if (_hasExecuted)
         {
             return false;
         }
+
+        // Nodes created for this row, by pattern node. An unnamed node such as the target of
+        // CREATE (a)-[:R]->(:N {id: 1}) has no variable to look up its id by.
+        var createdNodeIds = new Dictionary<QueryNode, object>(ReferenceEqualityComparer.Instance);
 
         foreach (var node in _nodes)
         {
@@ -72,7 +97,6 @@ public sealed class PhysicalInsert : PhysicalOperator
 
             var tableName = node.TableNames.Count > 0 ? node.TableNames[0] : "";
             var properties = new Dictionary<string, object>();
-            object? idValue = null;
 
             if (node.InlinePropertyBag != null)
             {
@@ -80,8 +104,6 @@ public sealed class PhysicalInsert : PhysicalOperator
                 {
                     if (value is not null)
                         properties[key] = value;
-                    if (key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                        idValue = value;
                 }
             }
 
@@ -92,19 +114,11 @@ public sealed class PhysicalInsert : PhysicalOperator
                     ExpressionExecutionHelper.Evaluate(inlineProp.Value, context));
                 if (value is not null)
                     properties[inlineProp.Key] = value;
-                if (inlineProp.Key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                {
-                    idValue = value;
-                }
-            }
-
-            if (idValue == null)
-            {
-                idValue = Guid.NewGuid().ToString();
             }
 
             var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
+            var idValue = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties);
 
             // The in-memory NodeTables dict is the live read model in BOTH modes: for a file-backed DB
             // it is the working copy the snapshot is written from and the graph log replays into on
@@ -117,6 +131,13 @@ public sealed class PhysicalInsert : PhysicalOperator
                 _database.BindTablePersistenceSurface(tableName, table);
                 _database.NodeTables[tableName] = table;
             }
+
+            // CREATE always makes a new node; it must never replace one. (Upsert would silently
+            // overwrite the existing node's properties.) The lookup sees this transaction's own
+            // earlier writes, so `UNWIND [5, 5] AS k CREATE (:T {id: k})` is rejected too.
+            if (table.TryGetProperties(context.Transaction, idValue, out _))
+                throw new InvalidOperationException(PrimaryKeyHelper.DuplicateKeyMessage(idValue));
+
             table.Upsert(context.Transaction, idValue, properties);
 
             _database.GraphLog.AppendNode(tableName, idValue, properties);
@@ -124,13 +145,15 @@ public sealed class PhysicalInsert : PhysicalOperator
             // Populate any registered property indexes via the canonical db method.
             _database.UpdateNodeIndexes(tableName, context.Transaction, idValue, properties, table);
 
+            createdNodeIds[node] = idValue;
+
             // Bind variable to context so downstream operators see it
             if (!string.IsNullOrEmpty(node.VariableName))
             {
                 context.CurrentVariableIds ??= new Dictionary<string, object>();
                 context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
                 context.CurrentVariableIds[node.VariableName] = idValue;
-                context.CurrentVariableProperties[node.VariableName] = properties;
+                context.CurrentVariableProperties[node.VariableName] = new Main.NodeProperties(tableName, properties);
             }
         }
 
@@ -148,22 +171,18 @@ public sealed class PhysicalInsert : PhysicalOperator
                 }
             }
 
-             // Note: we'd normally extract src/dst IDs from the bound rel.
-             // For now, generating a surrogate relationship ID.
-            object fromId = Guid.NewGuid().ToString();
-            object toId = Guid.NewGuid().ToString();
+            // Endpoints are nodes created above for this row, or nodes bound by earlier clauses.
+            // There used to be a random-GUID fallback, which stored an edge to a node that does
+            // not exist: invisible to every pattern, and silently lost.
+            var fromId = ResolveEndpoint(rel.SrcNode, createdNodeIds, context)
+                ?? throw new InvalidOperationException(
+                    $"Cannot create relationship in table '{tableName}': its source node is not bound.");
+            var toId = ResolveEndpoint(rel.DstNode, createdNodeIds, context)
+                ?? throw new InvalidOperationException(
+                    $"Cannot create relationship in table '{tableName}': its target node is not bound.");
 
-            // Because UpsertRelationship does MATCH (a) MATCH (b) MERGE (a)-[r:KNOWS]->(b)
-            // We should pull IDs from context.
-            if (rel.SrcNode != null && !string.IsNullOrEmpty(rel.SrcNode.VariableName) && context.CurrentVariableIds != null)
-            {
-                if (context.CurrentVariableIds.TryGetValue(rel.SrcNode.VariableName, out var val)) fromId = val;
-            }
-            if (rel.DstNode != null && !string.IsNullOrEmpty(rel.DstNode.VariableName) && context.CurrentVariableIds != null)
-            {
-                if (context.CurrentVariableIds.TryGetValue(rel.DstNode.VariableName, out var val)) toId = val;
-            }
-
+            if (rel.Direction == Parser.ArrowDirection.LEFT)
+                (fromId, toId) = (toId, fromId);
             var relId = new Main.EdgeKey(fromId, toId);
 
             // Track inline properties
@@ -185,16 +204,16 @@ public sealed class PhysicalInsert : PhysicalOperator
                 _database.BindTablePersistenceSurface(tableName, table);
                 _database.RelTables[tableName] = table;
             }
-            table.Upsert(context.Transaction, relId, properties);
+            var rowIndex = table.Insert(context.Transaction, relId, properties);
 
-            _database.GraphLog.AppendRel(tableName, fromId, toId, properties);
+            _database.GraphLog.AppendRelInsert(tableName, fromId, toId, properties);
 
             // Bind relationship variable to context so downstream operators see it
             if (!string.IsNullOrEmpty(rel.VariableName))
             {
                 context.CurrentVariableIds ??= new Dictionary<string, object>();
                 context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-                context.CurrentVariableIds[rel.VariableName] = relId;
+                context.CurrentVariableIds[rel.VariableName] = new Main.RelRowRef(tableName, rowIndex, relId);
                 context.CurrentVariableProperties[rel.VariableName] = properties;
             }
         }

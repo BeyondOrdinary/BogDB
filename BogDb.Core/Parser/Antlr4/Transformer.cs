@@ -1245,19 +1245,34 @@ public class Transformer
             return new StructuralParsedExpression(type, base_, raw);
         }
 
-        // ── IN operator: expr IN listExpr → list_contains(listExpr, expr) ──
-        if (ctx.oC_ListOperatorExpression() != null && ctx.oC_ListOperatorExpression().Length > 0)
+        // ── List operators ───────────────────────────────────────────────────
+        //   expr IN listExpr   → list_contains(listExpr, expr)
+        //   expr[i]            → __subscript(expr, i)
+        //   expr[a..b], [a:b]  → __slice(expr, a, b)
+        // Kùzu parity (Transformer::transformStringListNullOperatorExpression): each operator
+        // applies to the result of the ones before it, strictly left to right, IN included.
+        // So `x IN list[2..3]` is `(x IN list)[2..3]`; write `x IN (list[2..3])`.
+        var listOps = ctx.oC_ListOperatorExpression();
+        if (listOps != null && listOps.Length > 0)
         {
-            var listCtx = ctx.oC_ListOperatorExpression(0);
-            if (listCtx.IN() != null && listCtx.oC_PropertyOrLabelsExpression() != null)
+            var result = base_;
+            foreach (var listCtx in listOps)
             {
-                var listExpr = TransformPropertyOrLabels(listCtx.oC_PropertyOrLabelsExpression());
-                var raw = base_.GetRawName() + " IN " + listExpr.GetRawName();
-                var func = new ParsedFunctionExpression("list_contains", raw);
-                func.AddChild(listExpr);
-                func.AddChild(base_);
-                return func;
+                if (listCtx.IN() != null && listCtx.oC_PropertyOrLabelsExpression() != null)
+                {
+                    var listExpr = TransformPropertyOrLabels(listCtx.oC_PropertyOrLabelsExpression());
+                    var raw = result.GetRawName() + " IN " + listExpr.GetRawName();
+                    var func = new ParsedFunctionExpression("list_contains", raw);
+                    func.AddChild(listExpr);
+                    func.AddChild(result);
+                    result = func;
+                }
+                else
+                {
+                    result = TransformSubscript(result, listCtx);
+                }
             }
+            return result;
         }
 
         // ── String operators: STARTS WITH, ENDS WITH, CONTAINS ─────────────
@@ -1287,6 +1302,42 @@ public class Transformer
         }
 
         return base_;
+    }
+
+    /// <summary>
+    /// <c>target[index]</c> → <c>__subscript(target, index)</c>;
+    /// <c>target[start..end]</c> or <c>target[start:end]</c> → <c>__slice(target, start, end)</c>.
+    /// Kùzu parity (Transformer::transformListOperatorExpression): an omitted start is 1, an
+    /// omitted end is -1 (the last position), and the name is the target's followed by the
+    /// operator's source text.
+    /// </summary>
+    private ParsedExpression TransformSubscript(ParsedExpression target, CypherParser.OC_ListOperatorExpressionContext ctx)
+    {
+        var raw = target.GetRawName() + ctx.GetText();
+        var separator = ctx.COLON() ?? ctx.DOTDOT();
+        if (separator == null)
+        {
+            var subscript = new ParsedFunctionExpression(BogDb.Core.Function.List.SubscriptFunctions.Subscript, raw);
+            subscript.AddChild(target);
+            subscript.AddChild(TransformExpression(ctx.oC_Expression(0)));
+            return subscript;
+        }
+
+        ParsedExpression start = new ParsedLiteralExpression(1L, "1");
+        ParsedExpression end = new ParsedLiteralExpression(-1L, "-1");
+        foreach (var bound in ctx.oC_Expression())
+        {
+            if (bound.Start.TokenIndex < separator.Symbol.TokenIndex)
+                start = TransformExpression(bound);
+            else
+                end = TransformExpression(bound);
+        }
+
+        var slice = new ParsedFunctionExpression(BogDb.Core.Function.List.SubscriptFunctions.Slice, raw);
+        slice.AddChild(target);
+        slice.AddChild(start);
+        slice.AddChild(end);
+        return slice;
     }
 
     private ParsedExpression TransformUnaryAddSubtract(CypherParser.OC_UnaryAddSubtractOrFactorialExpressionContext ctx)
@@ -1473,7 +1524,7 @@ public class Transformer
             string key;
             if (field.oC_SymbolicName() != null)
             {
-                key = field.oC_SymbolicName().GetText();
+                key = TransformSymbolicName(field.oC_SymbolicName());
             }
             else
             {
@@ -1580,6 +1631,8 @@ public class Transformer
         if (ctx.EscapedSymbolicName() != null)
         {
             var escaped = ctx.EscapedSymbolicName().GetText();
+            // Kùzu parity (Transformer::transformSymbolicName): strip the outer backticks only.
+            // A doubled backtick inside stays doubled: `a``b` names "a``b".
             return escaped.Substring(1, escaped.Length - 2);
         }
         return ctx.GetText();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using BogDb.Core.Binder;
 using BogDb.Core.Common;
 using BogDb.Core.Extension;
@@ -176,15 +177,29 @@ public sealed class Planner
         var currentVars = preBoundVariables == null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(preBoundVariables, StringComparer.Ordinal);
-        // Tracks whether any WITH clause produced a LogicalAggregate (survives downstream LogicalFilters).
-        bool fromWithAggregate = false;
-
-        // 1. For each MATCH clause, add a ScanNode per QueryNode in the QueryGraph.
+        bool pendingWrites = false;
         Expression? combinedWhere = null;
 
-        for (int i = 0; i < singleQuery.GetNumReadingClauses(); i++)
+        void ApplyPendingFilter()
         {
-            var clause = singleQuery.GetReadingClause(i);
+            if (combinedWhere == null || current == null) return;
+            current = LowerExistsToMarkJoin(combinedWhere, current, currentVars, out combinedWhere);
+            if (combinedWhere != null)
+                current = new Operator.LogicalFilter(combinedWhere, current);
+            combinedWhere = null;
+        }
+
+        foreach (var clause in singleQuery.Clauses)
+        {
+            if (clause is BoundUpdatingClause update)
+            {
+                ApplyPendingFilter();
+                current = BufferCorrelatedReads(current);
+                current = PlanUpdatingClause(update, current);
+                pendingWrites = true;
+                continue;
+            }
+
             if (clause is BoundMatchClause matchClause)
             {
                 if (matchClause.ClauseType == BogDb.Core.Parser.ClauseType.OPTIONAL_MATCH)
@@ -197,7 +212,18 @@ public sealed class Planner
 
                     var optionalPlan = BuildMatchClausePlan(matchClause, preBoundVariables);
                     var left = current ?? new Operator.LogicalSingleRow();
-                    current = BuildOptionalJoinBetween(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph));
+                    current = current != null && ReadsOuterVariables(matchClause)
+                        ? new Operator.LogicalApply(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph), optional: true)
+                        : BuildOptionalJoinBetween(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph));
+                    currentVars.UnionWith(CollectVariables(matchClause.QueryGraph));
+                    continue;
+                }
+
+                if (current != null && ReadsOuterVariables(matchClause))
+                {
+                    // The pattern reads variables bound by earlier clauses: evaluate it per row.
+                    ApplyPendingFilter();
+                    current = new Operator.LogicalApply(current!, BuildMatchClausePlan(matchClause, preBoundVariables), currentVars, CollectVariables(matchClause.QueryGraph), optional: false);
                     currentVars.UnionWith(CollectVariables(matchClause.QueryGraph));
                     continue;
                 }
@@ -269,62 +295,21 @@ public sealed class Planner
                         ? matchClause.WherePredicate
                         : new BoundBooleanExpression(ExpressionType.AND, combinedWhere, matchClause.WherePredicate);
             }
-            else if (clause is BoundWithClause withClause && current != null)
+            else if (clause is BoundWithClause withClause)
             {
-                // First apply WHERE from previous MATCHes before WITH limits
-                if (combinedWhere != null)
+                ApplyPendingFilter();
+                current ??= CreateOneRowSource(withClause.ProjectionBody.ProjectionItems);
+                if (pendingWrites)
                 {
-                    current = new Operator.LogicalFilter(combinedWhere, current);
-                    combinedWhere = null; // Clear so it doesn't apply again natively
+                    current = BufferWrites(current);
+                    pendingWrites = false;
                 }
 
-                if (withClause.ProjectionBody.ProjectionItems.Count > 0)
-                {
-                    // Detect aggregates — same implicit GROUP BY logic as RETURN clause.
-                    // Non-aggregate items become the group keys; aggregate items are accumulated.
-                    bool hasAgg = withClause.ProjectionBody.ProjectionItems.Any(i =>
-                        i.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-                    if (hasAgg)
-                    {
-                        var keyItems = withClause.ProjectionBody.ProjectionItems.Where(i =>
-                            i.Expression is not BoundFunctionExpression b || !b.IsAggregate).ToList();
-                        var aggItems = withClause.ProjectionBody.ProjectionItems.Where(i =>
-                            i.Expression is BoundFunctionExpression b2 && b2.IsAggregate).ToList();
-                        current = new Operator.LogicalAggregate(
-                            withClause.ProjectionBody.ProjectionItems, keyItems, aggItems, current);
-                        fromWithAggregate = true; // flag survives downstream LogicalFilter (HAVING) nodes
-                    }
-                else
-                {
-                    current = new Operator.LogicalProjection(
-                        new List<BoundProjectionItem>(withClause.ProjectionBody.ProjectionItems), current);
-                }
-
-                if (withClause.ProjectionBody.IsDistinct)
-                {
-                    current = new Operator.LogicalDistinct(current);
-                }
-            }
-            if (withClause.ProjectionBody.OrderByElements.Count > 0)
-            {
-                var exprs = new List<Expression>();
-                    var isAsc = new List<bool>();
-                    foreach (var el in withClause.ProjectionBody.OrderByElements)
-                    {
-                        exprs.Add(el.Expression);
-                        isAsc.Add(el.IsAscending);
-                    }
-                    current = new Operator.LogicalOrderBy(exprs, isAsc, current);
-                }
-                if (withClause.ProjectionBody.SkipExpression != null)
-                {
-                    current = new Operator.LogicalSkip(withClause.ProjectionBody.SkipExpression, current);
-                }
-                if (withClause.ProjectionBody.LimitExpression != null)
-                {
-                    current = new Operator.LogicalLimit(withClause.ProjectionBody.LimitExpression, current);
-                }
+                current = PlanProjectionBody(withClause.ProjectionBody, current);
+                currentVars = withClause.ProjectionBody.ProjectionItems
+                    .Select(item => item.Expression is VariableExpression variable &&
+                        (variable.QueryNode != null || variable.QueryRel != null) ? variable.VariableName : item.ColumnName)
+                    .ToHashSet(StringComparer.Ordinal);
                 if (withClause.WherePredicate != null)
                 {
                     // WHERE after WITH acts as a new filter natively
@@ -345,9 +330,17 @@ public sealed class Planner
             {
                 // UNWIND — creates a LogicalUnwind that iterates the collection and exposes each element via alias
                 current = new Operator.LogicalUnwind(unwindClause.Expression, unwindClause.Alias, current);
+                currentVars.Add(unwindClause.Alias);
             }
             else if (clause is BoundCallSubquery callSubquery)
             {
+                ApplyPendingFilter();
+                if (pendingWrites && current != null)
+                    current = BufferWrites(current);
+                pendingWrites = callSubquery.BoundInnerQuery.HasUpdates();
+                if (pendingWrites)
+                    current = BufferCorrelatedReads(current);
+
                 // CALL { subquery } — plan the inner query and wrap it
                 var innerPlanner = new Planner(_database);
                 var innerPlan = innerPlanner.GetBestPlan(callSubquery.BoundInnerQuery);
@@ -371,101 +364,119 @@ public sealed class Planner
             }
         }
 
-        // 2. Lower EXISTS / NOT EXISTS subqueries into mark-join operators,
-        //    then apply remaining WHERE predicates as a filter.
-        if (combinedWhere != null && current != null)
+        ApplyPendingFilter();
+        if (singleQuery.ReturnClause is { } ret)
         {
-            current = LowerExistsToMarkJoin(combinedWhere, current, currentVars, out combinedWhere);
-        }
-        if (combinedWhere != null && current != null)
-            current = new Operator.LogicalFilter(combinedWhere, current);
-
-        // 3. Updating Clauses
-        for (int i = 0; i < singleQuery.GetNumUpdatingClauses(); i++)
-        {
-            var clause = singleQuery.GetUpdatingClause(i);
-            current = PlanUpdatingClause(clause, current);
-        }
-
-        // 4. Projection
-        if (singleQuery.HasReturnClause() && current == null)
-        {
-            var ret = singleQuery.ReturnClause!;
-            bool hasAggregate = ret.Items.Any(item =>
-                item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-            if (hasAggregate)
-            {
-                current = new Operator.LogicalSingleRow();
-            }
-            else
-            {
-                current = new Operator.LogicalExpressionsScan(
-                    ret.Items.Select(item => item.Expression).ToList());
-            }
-        }
-
-        if (singleQuery.HasReturnClause() && current != null)
-        {
-            var ret = singleQuery.ReturnClause!;
-            if (ret.Items.Count > 0)
-            {
-                // Detect aggregate expressions — route to LogicalAggregate when any item is aggregate.
-                // Non-aggregate items become implicit GROUP BY keys (Cypher's implicit grouping rule).
-                bool hasAggregate = ret.Items.Any(item =>
-                    item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-                if (hasAggregate)
-                {
-                    // Guard against double-aggregation when a WITH clause already aggregated.
-                    // fromWithAggregate survives LogicalFilter nodes inserted by HAVING-style WHERE,
-                    // so we don't accidentally create a second aggregate after WITH agg + WHERE filter.
-                    if (fromWithAggregate)
-                    {
-                        current = new Operator.LogicalProjection(
-                            new List<BoundProjectionItem>(ret.Items), current);
-                    }
-                    else
-                    {
-                        var keyItems  = ret.Items.Where(i =>
-                            i.Expression is not BoundFunctionExpression b || !b.IsAggregate).ToList();
-                        var aggItems  = ret.Items.Where(i =>
-                            i.Expression is BoundFunctionExpression b2 && b2.IsAggregate).ToList();
-                        current = new Operator.LogicalAggregate(ret.Items, keyItems, aggItems, current);
-                    }
-                }
-                else
-                {
-                    current = new Operator.LogicalProjection(new List<BoundProjectionItem>(ret.Items), current);
-                }
-
-                if (ret.ProjectionBody.IsDistinct)
-                {
-                    current = new Operator.LogicalDistinct(current);
-                }
-            }
-            if (ret.ProjectionBody.OrderByElements.Count > 0)
-            {
-                var exprs = new List<Expression>();
-                var isAsc = new List<bool>();
-                foreach (var el in ret.ProjectionBody.OrderByElements)
-                {
-                    exprs.Add(el.Expression);
-                    isAsc.Add(el.IsAscending);
-                }
-                current = new Operator.LogicalOrderBy(exprs, isAsc, current);
-            }
-            if (ret.ProjectionBody.SkipExpression != null)
-            {
-                current = new Operator.LogicalSkip(ret.ProjectionBody.SkipExpression, current);
-            }
-            if (ret.ProjectionBody.LimitExpression != null)
-            {
-                current = new Operator.LogicalLimit(ret.ProjectionBody.LimitExpression, current);
-            }
+            current ??= CreateOneRowSource(ret.Items);
+            if (pendingWrites && ret.ProjectionBody.LimitExpression != null)
+                current = BufferWrites(current);
+            current = PlanProjectionBody(ret.ProjectionBody, current);
         }
 
         return current ?? new Operator.LogicalScanNodeProperty(new NodeExpression("empty"), "", new List<PropertyExpression>());
+    }
+
+    // Finish correlated reads before downstream writes can change their remaining matches.
+    private static Operator.LogicalOperator? BufferCorrelatedReads(Operator.LogicalOperator? input)
+        => input != null && HasStreamingApply(input)
+            ? new Operator.LogicalAccumulate(AccumulateType.REGULAR, Array.Empty<Expression>(), null, input)
+            : input;
+
+    private static bool HasStreamingApply(Operator.LogicalOperator op)
+        => op is Operator.LogicalApply || (op is not Operator.LogicalAccumulate && op.Children.Any(HasStreamingApply));
+
+    private static Operator.LogicalAccumulate BufferWrites(Operator.LogicalOperator writes)
+        => new(AccumulateType.WRITE, Array.Empty<Expression>(), null, writes);
+
+    private static Operator.LogicalOperator PlanProjectionBody(
+        BoundProjectionBody body, Operator.LogicalOperator current)
+    {
+        var items = body.ProjectionItems;
+        if (items.Count > 0)
+        {
+            current = PlanProjectionItems(items, current);
+            if (body.IsDistinct)
+                current = new Operator.LogicalDistinct(current);
+        }
+        if (body.OrderByElements.Count > 0)
+        {
+            current = new Operator.LogicalOrderBy(
+                body.OrderByElements.Select(e => e.Expression).ToList(),
+                body.OrderByElements.Select(e => e.IsAscending).ToList(), current);
+        }
+        if (body.SkipExpression != null)
+            current = new Operator.LogicalSkip(body.SkipExpression, current);
+        if (body.LimitExpression != null)
+            current = new Operator.LogicalLimit(body.LimitExpression, current);
+        return current;
+    }
+
+    private static Operator.LogicalOperator PlanProjectionItems(
+        IReadOnlyList<BoundProjectionItem> items, Operator.LogicalOperator input)
+    {
+        var keys = items.Where(item => !item.Expression.ContainsAggregate).ToList();
+        if (keys.Count == items.Count)
+            return new Operator.LogicalProjection(items.ToList(), input);
+        var aggregates = items.Except(keys).ToList();
+        if (aggregates.All(item => item.Expression is BoundFunctionExpression { IsAggregate: true }))
+            return new Operator.LogicalAggregate(items, keys, aggregates, input);
+
+        // Evaluate grouping keys and aggregate calls first. The final projection reads their
+        // result slots, so wrapping collect() in a scalar expression still aggregates all rows.
+        var slots = new List<BoundProjectionItem>(keys);
+        // Match keys by structure: a key repeated inside an aggregate expression (r.d in
+        // `r.d + toString(count(*))`) is a separately bound copy, and must read the key's slot.
+        // Matched by identity, it was evaluated after grouping, where r is unbound, as null.
+        var keyColumns = new Dictionary<Expression, ProjectedColumnExpression>(StructuralExpressionComparer.Instance);
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var key = keys[i];
+            keyColumns.TryAdd(key.Expression, new ProjectedColumnExpression(key.ColumnName, key.Expression.DataType, i));
+        }
+        var output = new List<BoundProjectionItem>(items.Count);
+        foreach (var item in items)
+        {
+            var expression = ProjectAggregateResult(item.Expression, slots, keyColumns);
+            output.Add(new BoundProjectionItem(expression, item.ColumnName));
+        }
+
+        var aggregate = new Operator.LogicalAggregate(slots, keys, slots.Skip(keys.Count).ToList(), input);
+        return new Operator.LogicalProjection(output, aggregate);
+    }
+
+    private static Expression ProjectAggregateResult(Expression expression, List<BoundProjectionItem> slots,
+        IReadOnlyDictionary<Expression, ProjectedColumnExpression> keyColumns)
+    {
+        if (keyColumns.TryGetValue(expression, out var column))
+            return column;
+
+        Expression Lift(Expression child) => ProjectAggregateResult(child, slots, keyColumns);
+        switch (expression)
+        {
+            case BoundFunctionExpression { IsAggregate: true } aggregate:
+                var index = slots.Count;
+                slots.Add(new BoundProjectionItem(aggregate, string.Empty));
+                return new ProjectedColumnExpression(string.Empty, aggregate.DataType, index);
+            case BoundFunctionExpression function:
+                return new BoundFunctionExpression(function.FunctionName, function.Arguments.Select(Lift).ToList(), function.DataType)
+                {
+                    IsDistinct = function.IsDistinct,
+                    FieldReceiver = function.FieldReceiver
+                };
+            case BoundComparisonExpression comparison:
+                return new BoundComparisonExpression(comparison.ExpressionType, Lift(comparison.Left), Lift(comparison.Right));
+            case BoundBooleanExpression boolean:
+                return boolean.Right == null
+                    ? new BoundBooleanExpression(boolean.ExpressionType, Lift(boolean.Left))
+                    : new BoundBooleanExpression(boolean.ExpressionType, Lift(boolean.Left), Lift(boolean.Right));
+            case BoundLambdaExpression lambda:
+                return new BoundLambdaExpression(lambda.ParameterNames, Lift(lambda.Body));
+            case BoundQuantifierExpression quantifier:
+                return new BoundQuantifierExpression(quantifier.QuantifierName, quantifier.VariableName,
+                    Lift(quantifier.CollectionExpression), Lift(quantifier.PredicateExpression));
+            default:
+                return expression;
+        }
     }
 
     private Operator.LogicalOperator BuildPatternPartPlan(
@@ -869,6 +880,114 @@ public sealed class Planner
         return new Operator.LogicalOptionalJoin(left, right, shared);
     }
 
+    /// <summary>
+    /// True when a MATCH pattern's inline properties or WHERE read variables bound by earlier
+    /// clauses: UNWIND/WITH aliases, or nodes and relationships from an earlier MATCH. Such a
+    /// pattern must be evaluated once per outer row (<see cref="Operator.LogicalApply"/>). A join
+    /// evaluates it once, independently of the outer rows, so those references read whichever
+    /// row happened to be bound (or none).
+    /// </summary>
+    private static bool ReadsOuterVariables(BoundMatchClause match)
+    {
+        var own = CollectVariables(match.QueryGraph);
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var part in match.QueryGraph.GetPatternParts())
+            referenced.UnionWith(ReferencedVariables(part));
+        if (match.WherePredicate != null)
+            CollectReferencedVariables(match.WherePredicate, referenced, locals: null);
+
+        referenced.ExceptWith(own);
+        return referenced.Count > 0;
+    }
+
+    /// <summary>Variables read by a pattern part's inline properties, other than its own.</summary>
+    private static HashSet<string> ReferencedVariables(QueryPatternPart part)
+    {
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in part.GetNodes())
+        {
+            foreach (var (_, value) in node.InlineProperties)
+                CollectReferencedVariables(value, referenced, locals: null);
+            if (node.InlinePropertyBag != null)
+                CollectReferencedVariables(node.InlinePropertyBag, referenced, locals: null);
+        }
+        foreach (var rel in part.GetRels())
+        {
+            foreach (var (_, value) in rel.InlineProperties)
+                CollectReferencedVariables(value, referenced, locals: null);
+            if (rel.InlinePropertyBag != null)
+                CollectReferencedVariables(rel.InlinePropertyBag, referenced, locals: null);
+            if (rel.PerHopPredicate != null)
+            {
+                var locals = new HashSet<string>(StringComparer.Ordinal);
+                if (rel.PerHopRelVariable != null) locals.Add(rel.PerHopRelVariable);
+                if (rel.PerHopNodeVariable != null) locals.Add(rel.PerHopNodeVariable);
+                CollectReferencedVariables(rel.PerHopPredicate, referenced, locals);
+            }
+        }
+        referenced.ExceptWith(CollectVariables(part));
+        return referenced;
+    }
+
+    /// <summary>
+    /// Collects the variables an expression reads. Names bound inside it (lambda parameters,
+    /// quantifier variables) are excluded. Subquery imports also make the enclosing MATCH correlated.
+    /// </summary>
+    private static void CollectReferencedVariables(Expression expression, HashSet<string> names, HashSet<string>? locals)
+    {
+        void Add(string? name)
+        {
+            if (!string.IsNullOrEmpty(name) && locals?.Contains(name) != true)
+                names.Add(name);
+        }
+
+        switch (expression)
+        {
+            case BoundSubqueryExpression subquery:
+                foreach (var name in CollectExpressionVariableReferences(subquery.BoundQuery, includePatternVariables: true))
+                    if (subquery.OuterScope.Contains(name))
+                        Add(name);
+                break;
+            case VariableExpression variable:
+                Add(variable.VariableName);
+                break;
+            case NodeExpression node:
+                Add(node.VariableName);
+                break;
+            case PropertyExpression property:
+                Add(property.NodeVariableName);
+                break;
+            case BoundBooleanExpression boolean:
+                CollectReferencedVariables(boolean.Left, names, locals);
+                if (boolean.Right != null)
+                    CollectReferencedVariables(boolean.Right, names, locals);
+                break;
+            case BoundComparisonExpression comparison:
+                CollectReferencedVariables(comparison.Left, names, locals);
+                CollectReferencedVariables(comparison.Right, names, locals);
+                break;
+            case BoundFunctionExpression function:
+                foreach (var argument in function.Arguments)
+                    CollectReferencedVariables(argument, names, locals);
+                break;
+            case BoundLambdaExpression lambda:
+            {
+                var inner = locals == null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(locals, StringComparer.Ordinal);
+                inner.UnionWith(lambda.ParameterNames);
+                CollectReferencedVariables(lambda.Body, names, inner);
+                break;
+            }
+            case BoundQuantifierExpression quantifier:
+            {
+                CollectReferencedVariables(quantifier.CollectionExpression, names, locals);
+                var inner = locals == null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(locals, StringComparer.Ordinal);
+                inner.Add(quantifier.VariableName);
+                CollectReferencedVariables(quantifier.PredicateExpression, names, inner);
+                break;
+            }
+        }
+    }
+
     private Operator.LogicalOperator BuildMatchClausePlan(
         BoundMatchClause matchClause,
         IReadOnlySet<string>? preBoundVariables)
@@ -921,9 +1040,24 @@ public sealed class Planner
         Operator.LogicalOperator? current = null;
         var currentVars = new HashSet<string>(StringComparer.Ordinal);
 
+        // Inline properties may read another part of the same MATCH, e.g.
+        // MATCH (a {id: 1}), (b {id: a.id + 1}). Such a part is planned after the parts it reads,
+        // and evaluated per row of them (apply) instead of being joined independently.
+        var partVariables = graph.GetPatternParts().SelectMany(CollectVariables).ToHashSet(StringComparer.Ordinal);
+        bool IsReady(QueryPatternPart part)
+        {
+            foreach (var name in ReferencedVariables(part))
+            {
+                if (partVariables.Contains(name) && !currentVars.Contains(name))
+                    return false;
+            }
+            return true;
+        }
+
         while (remainingParts.Count > 0)
         {
-            var selectedPartIndex = 0;
+            var anyReady = remainingParts.Any(IsReady);
+            var selectedPartIndex = anyReady ? remainingParts.FindIndex(IsReady) : 0;
             Operator.LogicalOperator? selectedPlan = null;
             Expression? selectedResidualWhere = residualWhere;
             var selectedScore = IndexCandidateScore.Worst;
@@ -933,6 +1067,8 @@ public sealed class Planner
             {
                 for (var idx = 0; idx < remainingParts.Count; idx++)
                 {
+                    if (anyReady && !IsReady(remainingParts[idx]))
+                        continue;
                     if (TryBuildWhereBackedPatternPartPlan(
                         remainingParts[idx],
                         residualWhere,
@@ -991,7 +1127,9 @@ public sealed class Planner
             }
             else
             {
-                current = BuildJoinBetween(current, partPlan, currentVars, partVars);
+                current = ReferencedVariables(selectedPart).Overlaps(currentVars)
+                    ? new Operator.LogicalApply(current, partPlan, currentVars, partVars, optional: false)
+                    : BuildJoinBetween(current, partPlan, currentVars, partVars);
                 currentVars.UnionWith(partVars);
             }
         }
@@ -1031,6 +1169,8 @@ public sealed class Planner
     private static HashSet<string> CollectVariables(QueryPatternPart part)
     {
         var variables = new HashSet<string>(StringComparer.Ordinal);
+        if (part.HasPathVariableName())
+            variables.Add(part.GetPathVariableName());
         foreach (var node in part.GetNodes())
         {
             if (!string.IsNullOrEmpty(node.VariableName))
@@ -1051,6 +1191,9 @@ public sealed class Planner
     private static HashSet<string> CollectVariables(QueryGraph graph)
     {
         var variables = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var part in graph.GetPatternParts())
+            if (part.HasPathVariableName())
+                variables.Add(part.GetPathVariableName());
         foreach (var node in graph.GetQueryNodes())
         {
             if (!string.IsNullOrEmpty(node.VariableName))
@@ -1236,6 +1379,9 @@ public sealed class Planner
     {
         switch (op)
         {
+            case Operator.LogicalApply apply:
+                CollectLogicalPlanVariablesRecursive(apply.Inner, variables);
+                break;
             case Operator.LogicalScanNodeProperty scan:
                 if (!string.IsNullOrEmpty(scan.Node.VariableName))
                     variables.Add(scan.Node.VariableName);
@@ -1280,51 +1426,26 @@ public sealed class Planner
     /// This includes WHERE predicates in reading clauses, which may reference
     /// outer-scope variables via correlated references.
     /// </summary>
-    private static HashSet<string> CollectExpressionVariableReferences(BoundRegularQuery query)
+    private static HashSet<string> CollectExpressionVariableReferences(BoundRegularQuery query, bool includePatternVariables = false)
     {
         var vars = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
         {
             var sq = query.GetSingleQuery(i);
-            for (int j = 0; j < sq.GetNumReadingClauses(); j++)
+            foreach (var clause in sq.Clauses)
             {
-                if (sq.GetReadingClause(j) is BoundMatchClause matchClause && matchClause.WherePredicate != null)
-                    CollectExpressionVariableReferencesRecursive(matchClause.WherePredicate, vars);
+                if (clause is BoundMatchClause matchClause)
+                {
+                    if (includePatternVariables)
+                        vars.UnionWith(CollectVariables(matchClause.QueryGraph));
+                    foreach (var part in matchClause.QueryGraph.GetPatternParts())
+                        vars.UnionWith(ReferencedVariables(part));
+                    if (matchClause.WherePredicate != null)
+                        CollectReferencedVariables(matchClause.WherePredicate, vars, locals: null);
+                }
             }
         }
         return vars;
-    }
-
-    private static void CollectExpressionVariableReferencesRecursive(Expression expr, HashSet<string> vars)
-    {
-        switch (expr)
-        {
-            case VariableExpression varExpr:
-                if (!string.IsNullOrEmpty(varExpr.VariableName))
-                    vars.Add(varExpr.VariableName);
-                break;
-
-            case PropertyExpression propExpr:
-                if (!string.IsNullOrEmpty(propExpr.NodeVariableName))
-                    vars.Add(propExpr.NodeVariableName);
-                break;
-
-            case BoundBooleanExpression boolExpr:
-                CollectExpressionVariableReferencesRecursive(boolExpr.Left, vars);
-                if (boolExpr.Right != null)
-                    CollectExpressionVariableReferencesRecursive(boolExpr.Right, vars);
-                break;
-
-            case BoundComparisonExpression cmpExpr:
-                CollectExpressionVariableReferencesRecursive(cmpExpr.Left, vars);
-                CollectExpressionVariableReferencesRecursive(cmpExpr.Right, vars);
-                break;
-
-            case BoundFunctionExpression funcExpr:
-                foreach (var arg in funcExpr.Arguments)
-                    CollectExpressionVariableReferencesRecursive(arg, vars);
-                break;
-        }
     }
 
     private static Operator.LogicalOperator PlanUpdatingClause(BoundUpdatingClause clause, Operator.LogicalOperator? current)
@@ -1392,15 +1513,17 @@ public sealed class Planner
         if (current == null) throw new InvalidOperationException("SET clause requires a preceding logical plan branch.");
         
         var relVars = CollectRelVariables(current);
-        var targetsRel = setClause.SetItems.Any(item =>
-            item is BoundComparisonExpression comp && (
+        foreach (var item in setClause.SetItems)
+        {
+            bool targetsRel = item is BoundComparisonExpression comp && (
                 comp.Left is PropertyExpression prop && relVars.Contains(prop.NodeVariableName) ||
-                comp.Left is VariableExpression varExpr &&
-                    ((varExpr.QueryRel != null) || relVars.Contains(varExpr.VariableName))));
-
-        return targetsRel
-            ? new Operator.LogicalSetRelProperty(setClause.SetItems, current)
-            : new Operator.LogicalSetNodeProperty(setClause.SetItems, current);
+                comp.Left is VariableExpression variable &&
+                    (variable.QueryRel != null || relVars.Contains(variable.VariableName)));
+            current = targetsRel
+                ? new Operator.LogicalSetRelProperty([item], current)
+                : new Operator.LogicalSetNodeProperty([item], current);
+        }
+        return current;
     }
 
     private static Operator.LogicalOperator PlanDeleteClause(BoundDeleteClause delClause, Operator.LogicalOperator? current)
@@ -1428,6 +1551,9 @@ public sealed class Planner
             var current = stack.Pop();
             switch (current)
             {
+                case Operator.LogicalApply apply:
+                    stack.Push(apply.Inner);
+                    break;
                 case Operator.LogicalTraverseRel traverseRel:
                     if (!string.IsNullOrEmpty(traverseRel.QueryRel.VariableName))
                         relVars.Add(traverseRel.QueryRel.VariableName);
@@ -1435,6 +1561,14 @@ public sealed class Planner
                 case Operator.LogicalRecursiveExtend recursiveExtend:
                     if (!string.IsNullOrEmpty(recursiveExtend.QueryRel.VariableName))
                         relVars.Add(recursiveExtend.QueryRel.VariableName);
+                    break;
+                case Operator.LogicalInsert insert:
+                    foreach (var rel in insert.CreateRels)
+                        relVars.Add(rel.VariableName);
+                    break;
+                case Operator.LogicalMergeGraph graph:
+                    foreach (var rel in graph.MergeGraph.GetQueryRels())
+                        relVars.Add(rel.VariableName);
                     break;
                 case Operator.LogicalMergeRel mergeRel:
                     if (!string.IsNullOrEmpty(mergeRel.MergeRel.VariableName))
@@ -2038,7 +2172,12 @@ public sealed class Planner
             rel.InlinePropertyBag,
             rel.LowerBound,
             rel.UpperBound,
-            rel.PathVariableName);
+            rel.PathVariableName)
+        {
+            PerHopPredicate = rel.PerHopPredicate,
+            PerHopRelVariable = rel.PerHopRelVariable,
+            PerHopNodeVariable = rel.PerHopNodeVariable
+        };
     }
 
     private static BogDb.Core.Parser.ArrowDirection ReverseArrowDirection(
@@ -2234,7 +2373,7 @@ public sealed class Planner
             : new BoundBooleanExpression(ExpressionType.AND, residualPredicate, predicate);
     }
 
-    private static bool TryEvaluateConstantBooleanPredicate(Expression expression, out bool value)
+    private bool TryEvaluateConstantBooleanPredicate(Expression expression, out bool value)
     {
         value = false;
         if (!TryEvaluateConstantExpression(expression, out var rawValue) || rawValue is not bool boolValue)
@@ -2244,7 +2383,7 @@ public sealed class Planner
         return true;
     }
 
-    private static bool TrySimplifyPredicateBooleanNoise(Expression predicate, out Expression simplifiedPredicate)
+    private bool TrySimplifyPredicateBooleanNoise(Expression predicate, out Expression simplifiedPredicate)
     {
         simplifiedPredicate = predicate;
 
@@ -2331,7 +2470,7 @@ public sealed class Planner
             : new BoundBooleanExpression(expression.ExpressionType, left, right);
     }
 
-    private static bool TryEvaluateConstantExpression(Expression expression, out object? value)
+    private bool TryEvaluateConstantExpression(Expression expression, out object? value)
     {
         value = null;
 
@@ -2351,7 +2490,7 @@ public sealed class Planner
         }
     }
 
-    private static bool TryEvaluateConstantComparison(
+    private bool TryEvaluateConstantComparison(
         BoundComparisonExpression comparison,
         out object? value)
     {
@@ -2362,6 +2501,10 @@ public sealed class Planner
         {
             return false;
         }
+
+        // Kùzu parity: a comparison with a null operand is null, as at run time.
+        if (ThreeValuedLogic.IsNull(left) || ThreeValuedLogic.IsNull(right))
+            return true;
 
         var result = comparison.ExpressionType switch
         {
@@ -2381,7 +2524,7 @@ public sealed class Planner
         return true;
     }
 
-    private static bool TryEvaluateConstantBoolean(
+    private bool TryEvaluateConstantBoolean(
         BoundBooleanExpression booleanExpression,
         out object? value)
     {
@@ -2390,37 +2533,35 @@ public sealed class Planner
         if (!TryEvaluateConstantExpression(booleanExpression.Left, out var left))
             return false;
 
-        bool result;
+        // Three-valued logic, as at run time (ExpressionExecutionHelper.EvaluateBoolean).
+        bool? result;
         switch (booleanExpression.ExpressionType)
         {
             case ExpressionType.NOT:
-                if (left is not bool leftBool)
-                    return false;
-                result = !leftBool;
+                result = ThreeValuedLogic.Not(ThreeValuedLogic.Truth(left));
                 break;
             case ExpressionType.IS_NULL:
-                result = left == null;
+                result = ThreeValuedLogic.IsNull(left);
                 break;
             case ExpressionType.IS_NOT_NULL:
-                result = left != null;
+                result = !ThreeValuedLogic.IsNull(left);
                 break;
             case ExpressionType.AND:
             case ExpressionType.OR:
             case ExpressionType.XOR:
                 if (booleanExpression.Right == null ||
-                    left is not bool leftBinaryBool ||
-                    !TryEvaluateConstantExpression(booleanExpression.Right, out var right) ||
-                    right is not bool rightBinaryBool)
+                    !TryEvaluateConstantExpression(booleanExpression.Right, out var right))
                 {
                     return false;
                 }
 
+                var leftTruth = ThreeValuedLogic.Truth(left);
+                var rightTruth = ThreeValuedLogic.Truth(right);
                 result = booleanExpression.ExpressionType switch
                 {
-                    ExpressionType.AND => leftBinaryBool && rightBinaryBool,
-                    ExpressionType.OR => leftBinaryBool || rightBinaryBool,
-                    ExpressionType.XOR => leftBinaryBool ^ rightBinaryBool,
-                    _ => false
+                    ExpressionType.AND => ThreeValuedLogic.And(leftTruth, rightTruth),
+                    ExpressionType.OR => ThreeValuedLogic.Or(leftTruth, rightTruth),
+                    _ => ThreeValuedLogic.Xor(leftTruth, rightTruth),
                 };
                 break;
             default:
@@ -2431,11 +2572,32 @@ public sealed class Planner
         return true;
     }
 
-    private static bool TryEvaluateConstantFunction(
+    /// <summary>
+    /// The single empty row a source-less WITH or RETURN projects over. It evaluates nothing:
+    /// the projection (or aggregate) planned above it evaluates each item exactly once.
+    /// Passing the items here as well made every expression run twice (e.g. nextval advanced
+    /// the counter by 2).
+    /// </summary>
+    private static Operator.LogicalOperator CreateOneRowSource(IReadOnlyList<BoundProjectionItem> items)
+    {
+        bool hasAggregate = items.Any(item => item.Expression.ContainsAggregate);
+        return hasAggregate
+            ? new Operator.LogicalSingleRow()
+            : new Operator.LogicalExpressionsScan(System.Array.Empty<Expression>());
+    }
+
+    private bool TryEvaluateConstantFunction(
         BoundFunctionExpression function,
         out object? value)
     {
         value = null;
+
+        // Named transforms can invoke a sequence or another database-registered function.
+        // Both forms need the execution context and may have side effects.
+        if (BogDb.Core.Function.Sequence.SequenceFunctions.IsSequenceFunction(function.FunctionName) ||
+            Function.List.ListFunctions.IsNamedTransform(function.FunctionName))
+            return false;
+
         var args = new object?[function.Arguments.Count];
         for (var i = 0; i < function.Arguments.Count; i++)
         {
@@ -2448,6 +2610,37 @@ public sealed class Planner
         {
             return false;
         }
+
+        // receiver.key on something that is not a map is an error, raised (with the receiver's
+        // text) when evaluated; leave it to run time.
+        if (function.FieldReceiver != null && args.Length > 0 &&
+            args[0] != null && args[0] is not System.Collections.IDictionary)
+        {
+            return false;
+        }
+
+        // List and map literals are built by the executor, not the dispatcher, which would
+        // return null for them: [1, 2][1] = 1 would then fold to false.
+        if (string.Equals(function.FunctionName, "list_literal", StringComparison.OrdinalIgnoreCase))
+        {
+            value = args.Select(TypeCoercionHelper.Normalize).ToList();
+            return true;
+        }
+
+        if (string.Equals(function.FunctionName, "struct_literal", StringComparison.OrdinalIgnoreCase))
+        {
+            var map = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i + 1 < args.Length; i += 2)
+                map[args[i]?.ToString() ?? string.Empty] = TypeCoercionHelper.Normalize(args[i + 1]);
+            value = map;
+            return true;
+        }
+
+        // A name the dispatcher does not know (a database-registered function, for one) can only
+        // be evaluated at run time.
+        if (_database?.ScalarFunctionRegistry.Contains(function.FunctionName) == true ||
+            !FunctionDispatcher.IsKnown(function.FunctionName))
+            return false;
 
         value = TypeCoercionHelper.Normalize(FunctionDispatcher.Invoke(function.FunctionName, args));
         return true;
@@ -2527,6 +2720,7 @@ public sealed class Planner
         if (_database == null ||
             predicate is not BoundFunctionExpression funcExpr ||
             !string.Equals(funcExpr.FunctionName, "list_contains", StringComparison.OrdinalIgnoreCase) ||
+            _database.ScalarFunctionRegistry.Contains(funcExpr.FunctionName) ||
             funcExpr.Arguments.Count != 2)
         {
             return false;
@@ -2655,6 +2849,7 @@ public sealed class Planner
         if (_database == null ||
             predicate is not BoundFunctionExpression funcExpr ||
             !string.Equals(funcExpr.FunctionName, "starts_with", StringComparison.OrdinalIgnoreCase) ||
+            _database.ScalarFunctionRegistry.Contains(funcExpr.FunctionName) ||
             funcExpr.Arguments.Count != 2)
         {
             return false;

@@ -35,6 +35,8 @@ namespace BogDb.Core.Processor;
 public sealed class PlanMapper
 {
     private uint _physicalOperatorIdCounter;
+    private List<PhysicalAccumulate>? _writeStages;
+    private ExecutionState? _applyOuterState;
     private readonly Main.BogDatabase _database;
 
     public PlanMapper(Main.BogDatabase database = null)
@@ -44,9 +46,25 @@ public sealed class PlanMapper
     }
 
     public PhysicalPlan MapLogicalPlanToPhysical(LogicalPlan logicalPlan)
+        => new(MapPipeline(logicalPlan.LastOperator));
+
+    private PhysicalOperator MapPipeline(LogicalOperator root)
     {
-        var physicalRoot = MapOperator(logicalPlan.LastOperator);
-        return new PhysicalPlan(physicalRoot);
+        // UNION branches and nested queries execute independently. Discover their
+        // write stages in child-first order while mapping each pipeline.
+        var outerStages = _writeStages;
+        _writeStages = null;
+        try
+        {
+            var result = MapOperator(root);
+            return _writeStages == null
+                ? result
+                : new PhysicalWritePipeline(result, _writeStages, GetNextOperatorID());
+        }
+        finally
+        {
+            _writeStages = outerStages;
+        }
     }
 
     private PhysicalOperator MapOperator(LogicalOperator logicalOperator)
@@ -63,6 +81,8 @@ public sealed class PlanMapper
                 return MapLogicalTraverseRelToPhysical((LogicalTraverseRel)logicalOperator);
             case LogicalOperatorType.LOGICAL_HASH_JOIN:
                 return MapLogicalHashJoinToPhysical((LogicalValueJoin)logicalOperator);
+            case LogicalOperatorType.LOGICAL_APPLY:
+                return MapLogicalApplyToPhysical((Planner.Operator.LogicalApply)logicalOperator);
             case LogicalOperatorType.LOGICAL_CROSS_PRODUCT:
                 return MapLogicalCrossProductToPhysical((LogicalNestedLoopJoin)logicalOperator);
             case LogicalOperatorType.LOGICAL_OPTIONAL_JOIN:
@@ -281,7 +301,27 @@ public sealed class PlanMapper
             logicalOperator.InlineProperties,
             logicalOperator.InlinePropertyBag,
             logicalOperator.PushedPredicate,
+            GetNextOperatorID())
+        {
+            OuterBindings = _applyOuterState
+        };
+    }
+
+    private PhysicalOperator MapLogicalApplyToPhysical(Planner.Operator.LogicalApply logicalOperator)
+        => new PhysicalApply(
+            MapOperator(logicalOperator.GetChild(0)),
+            logicalOperator,
+            _database,
             GetNextOperatorID());
+
+    /// <summary>
+    /// Builds a fresh physical plan for an apply's inner pattern, for one outer row. Its node
+    /// scans carry <paramref name="outerState"/>'s bindings forward.
+    /// </summary>
+    internal PhysicalOperator MapApplyInner(LogicalOperator inner, ExecutionState outerState)
+    {
+        _applyOuterState = outerState;
+        return MapPipeline(inner);
     }
 
     private PhysicalOperator MapLogicalIndexScanNodeToPhysical(BogDb.Core.Planner.LogicalIndexScanNode logicalOperator)
@@ -488,8 +528,8 @@ public sealed class PlanMapper
 
     private PhysicalOperator MapLogicalUnionAllToPhysical(LogicalOperator logicalOperator)
     {
-        var left  = MapOperator(logicalOperator.GetChild(0));
-        var right = MapOperator(logicalOperator.GetChild(1));
+        var left  = MapPipeline(logicalOperator.GetChild(0));
+        var right = MapPipeline(logicalOperator.GetChild(1));
         return new PhysicalUnionAll(left, right, GetNextOperatorID());
     }
 
@@ -503,7 +543,10 @@ public sealed class PlanMapper
     private PhysicalOperator MapLogicalAccumulateToPhysical(Planner.Operator.LogicalAccumulate logicalOperator)
     {
         var child = MapOperator(logicalOperator.GetChild(0));
-        return new PhysicalAccumulate(logicalOperator.AccumulateType, child, GetNextOperatorID());
+        var accumulate = new PhysicalAccumulate(logicalOperator.AccumulateType, child, GetNextOperatorID());
+        if (logicalOperator.AccumulateType == Common.AccumulateType.WRITE)
+            (_writeStages ??= new()).Add(accumulate);
+        return accumulate;
     }
 
     private PhysicalOperator MapLogicalProfileToPhysical(LogicalOperator logicalOperator)
@@ -561,15 +604,17 @@ public sealed class PlanMapper
             innerPhysical = new NoOpPhysicalOperator(GetNextOperatorID());
         }
 
+        bool writes = logicalOperator.InnerQuery.HasUpdates();
         return new PhysicalCallSubquery(
             outerPhysical,
             innerPhysical,
             logicalOperator.CorrelatedVariables,
             logicalOperator.IsCorrelated ? logicalOperator.CorrelatedVarInfos : null,
             logicalOperator.OutputColumnNames,
-            logicalOperator.IsCorrelated ? logicalOperator.InnerQueryText : null,
+            logicalOperator.IsCorrelated || writes ? logicalOperator.InnerQueryText : null,
             _database,
-            GetNextOperatorID());
+            GetNextOperatorID(),
+            writes);
     }
 
     private uint GetNextOperatorID() => _physicalOperatorIdCounter++;

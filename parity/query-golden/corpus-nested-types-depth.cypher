@@ -32,7 +32,7 @@ RETURN list_len([
 
 -- QUERY: list_of_struct_first_element
 RETURN struct_extract(
-  list_element([struct_pack('v', 10), struct_pack('v', 20)], 0),
+  list_element([struct_pack('v', 10), struct_pack('v', 20)], 1),
   'v'
 ) AS first_v;
 
@@ -51,12 +51,12 @@ RETURN struct_extract(struct_extract(s, 'meta'), 'label') AS label,
 
 -- QUERY: map_of_list_access
 WITH map(['nums', 'letters'], [[1, 2, 3], ['a', 'b']]) AS m
-RETURN list_element(list_element(map_extract(m, 'nums'), 0), 2) AS third_num;
+RETURN list_element(list_element(map_extract(m, 'nums'), 1), 2) AS third_num;
 
 -- QUERY: map_of_list_length
 WITH map(['nums', 'letters'], [[1, 2, 3], ['a', 'b']]) AS m
-RETURN list_len(list_element(map_extract(m, 'nums'), 0))   AS nums_len,
-       list_len(list_element(map_extract(m, 'letters'), 0)) AS letters_len;
+RETURN list_len(list_element(map_extract(m, 'nums'), 1))   AS nums_len,
+       list_len(list_element(map_extract(m, 'letters'), 1)) AS letters_len;
 
 -- ── MAP utility functions ─────────────────────────────────────────────────────
 

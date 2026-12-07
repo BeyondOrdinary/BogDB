@@ -24,6 +24,14 @@ public sealed class ScanNodeProperty : PhysicalOperator
     private readonly IReadOnlyList<(string Key, Expression Value)> _inlineProperties;
     private readonly Expression? _inlinePropertyBag;
     private readonly Expression? _pushedPredicate;
+
+    /// <summary>
+    /// Bindings of the outer row when this scan runs inside an apply (correlated MATCH). Each
+    /// emitted row then keeps them alongside the scanned variable, so inline properties and the
+    /// pushed predicate can read outer variables on every candidate. Null for an ordinary scan,
+    /// which binds only its own variable.
+    /// </summary>
+    internal ExecutionState? OuterBindings { get; set; }
     private IEnumerator<KeyValuePair<object, Dictionary<string, object>>>? _iterator;
     private bool _tableIdResolved;
     private ulong _tableId;
@@ -88,7 +96,8 @@ public sealed class ScanNodeProperty : PhysicalOperator
             if (_database.NodeTables.TryGetValue(_tableName, out var table))
             {
                 // Lazy streaming: use enumerator directly instead of materializing all rows
-                _iterator = table.EnumerateRows(context.Transaction).GetEnumerator();
+                _iterator = TryLookUpByPrimaryKey(table, context)
+                    ?? table.EnumerateRows(context.Transaction).GetEnumerator();
             }
             else
             {
@@ -108,7 +117,7 @@ public sealed class ScanNodeProperty : PhysicalOperator
             {
                 continue;
             }
-            if (!MatchesInlineProperties(current.Key, currentProperties, context))
+            if (!InlinePropertyMatcher.Matches(_inlineProperties, _inlinePropertyBag, currentProperties, context, current.Key))
             {
                 continue;
             }
@@ -120,11 +129,25 @@ public sealed class ScanNodeProperty : PhysicalOperator
             {
                 context.CurrentNodeProperties["id"] = current.Key;
             }
-            context.CurrentVariableIds = new Dictionary<string, object> { [_variableName] = current.Key };
-            context.CurrentVariableProperties = new Dictionary<string, Dictionary<string, object>>
+            if (OuterBindings == null)
             {
-                [_variableName] = currentProperties
-            };
+                context.CurrentVariableIds = new Dictionary<string, object> { [_variableName] = current.Key };
+                context.CurrentVariableProperties = new Dictionary<string, Dictionary<string, object>>
+                {
+                    [_variableName] = currentProperties
+                };
+            }
+            else
+            {
+                context.CurrentVariableIds = OuterBindings.CurrentVariableIds == null
+                    ? new Dictionary<string, object>()
+                    : new Dictionary<string, object>(OuterBindings.CurrentVariableIds);
+                context.CurrentVariableIds[_variableName] = current.Key;
+                context.CurrentVariableProperties = OuterBindings.CurrentVariableProperties == null
+                    ? new Dictionary<string, Dictionary<string, object>>()
+                    : new Dictionary<string, Dictionary<string, object>>(OuterBindings.CurrentVariableProperties);
+                context.CurrentVariableProperties[_variableName] = currentProperties;
+            }
             context.CurrentProjectionRow = null;
 
             // Apply pushed-down predicate (from FilterPushDownRule optimizer).
@@ -137,6 +160,47 @@ public sealed class ScanNodeProperty : PhysicalOperator
 
             return true;
         }
+    }
+
+    /// <summary>
+    /// For a pattern that gives the table's primary key, e.g. (n:T {id: $x}), fetches that node
+    /// directly instead of scanning every row. This is what keeps a correlated MATCH, re-run per
+    /// outer row, from scanning the table each time. Legacy tables can store a declared key at a
+    /// different physical key. Only narrow a scan when the table tracks that invariant and the
+    /// lookup succeeds. Numeric values with different CLR types can still match during a scan.
+    /// </summary>
+    private IEnumerator<KeyValuePair<object, Dictionary<string, object>>>? TryLookUpByPrimaryKey(
+        Main.NodeTableData table, ExecutionContext context)
+    {
+        if (_inlinePropertyBag != null || _inlineProperties.Count == 0)
+            return null;
+
+        var primaryKey = (_database.Catalog.GetTableEntry(_tableName) as Catalog.NodeTableCatalogEntry)?.GetPrimaryKeyName();
+        if (primaryKey == null || !table.IsStoragePrimaryKey(primaryKey))
+            return null;
+
+        // Skipping candidates would also skip side effects in sibling inline properties.
+        if (_inlineProperties.Any(property => !IsStableLookupKey(property.Value)))
+            return null;
+
+        foreach (var (name, expression) in _inlineProperties)
+        {
+            if (!name.Equals(primaryKey, System.StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var key = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(expression, context));
+            if (key == null || !table.TryGetProperties(context.Transaction, key, out var properties) || properties == null)
+                return null;
+
+            // Reading a row may synchronize a legacy compatibility view.
+            if (!table.IsStoragePrimaryKey(primaryKey))
+                return null;
+
+            return new[] { new KeyValuePair<object, Dictionary<string, object>>(key, properties) }
+                .AsEnumerable().GetEnumerator();
+        }
+
+        return null;
     }
 
     private bool IsFilteredBySemiMask(ExecutionContext context, object key)
@@ -157,64 +221,21 @@ public sealed class ScanNodeProperty : PhysicalOperator
         return context.SemiMasks.TryGetValue(_tableId, out var set) && !set.Contains(key);
     }
 
-    private bool MatchesInlineProperties(object nodeId, Dictionary<string, object> properties, ExecutionContext context)
+    // Unknown functions (including UDFs and sequence access) can change between candidates.
+    // Arithmetic, field access (row.a.b, $p.key), subscripts, slices and list/map literals are
+    // pure, unless the database registers its own function under the name.
+    private static readonly HashSet<string> PureFunctions = new(System.StringComparer.OrdinalIgnoreCase)
     {
-        if (_inlineProperties.Count == 0)
-        {
-            if (_inlinePropertyBag == null)
-                return true;
+        "+", "-", "*", "/", "%", "struct_extract", "list_literal", "struct_literal",
+        Function.List.SubscriptFunctions.Subscript, Function.List.SubscriptFunctions.Slice,
+    };
 
-            var propertyBag = EvaluatePropertyBag(context);
-            if (propertyBag == null)
-                return false;
-
-            foreach (var (key, expected) in propertyBag)
-            {
-                object? actual = key.Equals("id", System.StringComparison.OrdinalIgnoreCase)
-                    ? nodeId
-                    : properties.TryGetValue(key, out var value) ? value : null;
-                if (!StructuralValueComparer.AreEqual(actual, expected))
-                    return false;
-            }
-
-            return true;
-        }
-
-        foreach (var (key, expression) in _inlineProperties)
-        {
-            var expected = TypeCoercionHelper.Normalize(
-                ExpressionExecutionHelper.Evaluate(expression, context));
-
-            object? actual;
-            if (key.Equals("id", System.StringComparison.OrdinalIgnoreCase))
-            {
-                actual = nodeId;
-            }
-            else if (!properties.TryGetValue(key, out actual))
-            {
-                return false;
-            }
-
-            if (!StructuralValueComparer.AreEqual(actual, expected))
-                return false;
-        }
-
-        return true;
-    }
-
-    private Dictionary<string, object?>? EvaluatePropertyBag(ExecutionContext context)
+    private bool IsStableLookupKey(Expression expression) => expression switch
     {
-        if (_inlinePropertyBag == null)
-            return null;
-
-        var raw = ExpressionExecutionHelper.Evaluate(_inlinePropertyBag, context);
-        return TryConvertPropertyBag(raw);
-    }
-
-    private static Dictionary<string, object?>? TryConvertPropertyBag(object? raw)
-    {
-        if (raw is Dictionary<string, object> dict)
-            return dict.ToDictionary(kvp => kvp.Key, kvp => (object?)kvp.Value, System.StringComparer.OrdinalIgnoreCase);
-        return null;
-    }
+        LiteralExpression or BoundParameterExpression or VariableExpression or PropertyExpression => true,
+        BoundFunctionExpression function when PureFunctions.Contains(function.FunctionName) &&
+                                              !_database.ScalarFunctionRegistry.Contains(function.FunctionName) =>
+            function.Arguments.All(IsStableLookupKey),
+        _ => false
+    };
 }

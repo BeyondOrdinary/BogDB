@@ -25,6 +25,14 @@ public enum TransactionType : byte
 /// </summary>
 public sealed class Transaction 
 {
+    internal bool RollbackOnly { get; set; }
+
+    internal void ThrowIfRollbackOnly()
+    {
+        if (RollbackOnly)
+            throw new InvalidOperationException("A write statement failed. Roll back the transaction before continuing.");
+    }
+
     private readonly HashSet<IVersionedTransactionParticipant> _versionedParticipants = new();
 
     private sealed class VersionedParticipantUndoPayload : IManagedUndoPayload

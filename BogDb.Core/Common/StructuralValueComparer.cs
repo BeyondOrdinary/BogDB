@@ -25,6 +25,9 @@ internal sealed class StructuralValueComparer : IEqualityComparer<object?>
         left = TypeCoercionHelper.Normalize(left);
         right = TypeCoercionHelper.Normalize(right);
 
+        if (left is Main.RelationshipValue || right is Main.RelationshipValue)
+            return left is Main.RelationshipValue a && right is Main.RelationshipValue b && a.Row == b.Row;
+
         if (TryAsDictionary(left, out var leftEntries) && TryAsDictionary(right, out var rightEntries))
         {
             if (leftEntries.Count != rightEntries.Count)
@@ -76,6 +79,9 @@ internal sealed class StructuralValueComparer : IEqualityComparer<object?>
             return 0;
 
         value = TypeCoercionHelper.Normalize(value);
+
+        if (value is Main.RelationshipValue rel)
+            return rel.Row.GetHashCode();
 
         if (TryAsDictionary(value, out var entries))
         {

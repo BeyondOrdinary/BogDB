@@ -42,7 +42,7 @@
     },
     {
       "name": "list_of_struct_first_element",
-      "cypher": "RETURN struct_extract( list_element([struct_pack(\u0027v\u0027, 10), struct_pack(\u0027v\u0027, 20)], 0), \u0027v\u0027 ) AS first_v",
+      "cypher": "RETURN struct_extract( list_element([struct_pack(\u0027v\u0027, 10), struct_pack(\u0027v\u0027, 20)], 1), \u0027v\u0027 ) AS first_v",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -64,7 +64,7 @@
       ],
       "rows": [
         [
-          "\u003Cnull\u003E"
+          "42"
         ]
       ]
     },
@@ -79,14 +79,14 @@
       ],
       "rows": [
         [
-          "\u003Cnull\u003E",
-          "\u003Cnull\u003E"
+          "foo",
+          "True"
         ]
       ]
     },
     {
       "name": "map_of_list_access",
-      "cypher": "WITH map([\u0027nums\u0027, \u0027letters\u0027], [[1, 2, 3], [\u0027a\u0027, \u0027b\u0027]]) AS m RETURN list_element(list_element(map_extract(m, \u0027nums\u0027), 0), 2) AS third_num",
+      "cypher": "WITH map([\u0027nums\u0027, \u0027letters\u0027], [[1, 2, 3], [\u0027a\u0027, \u0027b\u0027]]) AS m RETURN list_element(list_element(map_extract(m, \u0027nums\u0027), 1), 2) AS third_num",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -94,13 +94,13 @@
       ],
       "rows": [
         [
-          "\u003Cnull\u003E"
+          "2"
         ]
       ]
     },
     {
       "name": "map_of_list_length",
-      "cypher": "WITH map([\u0027nums\u0027, \u0027letters\u0027], [[1, 2, 3], [\u0027a\u0027, \u0027b\u0027]]) AS m RETURN list_len(list_element(map_extract(m, \u0027nums\u0027), 0))   AS nums_len, list_len(list_element(map_extract(m, \u0027letters\u0027), 0)) AS letters_len",
+      "cypher": "WITH map([\u0027nums\u0027, \u0027letters\u0027], [[1, 2, 3], [\u0027a\u0027, \u0027b\u0027]]) AS m RETURN list_len(list_element(map_extract(m, \u0027nums\u0027), 1))   AS nums_len, list_len(list_element(map_extract(m, \u0027letters\u0027), 1)) AS letters_len",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -109,8 +109,8 @@
       ],
       "rows": [
         [
-          "\u003Cnull\u003E",
-          "\u003Cnull\u003E"
+          "3",
+          "2"
         ]
       ]
     },
@@ -188,7 +188,7 @@
       "rows": [
         [
           "True",
-          "\u003Cnull\u003E"
+          "1"
         ]
       ]
     },

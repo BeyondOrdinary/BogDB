@@ -7,12 +7,15 @@ using BogDb.Core.Common;
 
 namespace BogDb.Core.Processor.Operator.Update;
 
-public sealed class PhysicalMergeGraph : PhysicalOperator
+public class PhysicalMergeGraph : PhysicalOperator
 {
     private readonly Main.BogDatabase _database;
     private readonly QueryGraph _mergeGraph;
+    private readonly IReadOnlyList<QueryNode> _standaloneNodes;
     private readonly IReadOnlyList<BoundMergeAction> _actions;
-    private bool _executedWithoutChild;
+    private readonly Queue<ExecutionState> _results = new();
+    private ExecutionState? _input;
+    private bool _created;
 
     public PhysicalMergeGraph(
         Main.BogDatabase database,
@@ -20,10 +23,16 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         IReadOnlyList<BoundMergeAction> actions,
         PhysicalOperator? child,
         uint id)
-        : base(PhysicalOperatorType.MERGE_GRAPH, id)
+        : this(database, mergeGraph, actions, child, id, PhysicalOperatorType.MERGE_GRAPH) { }
+
+    private protected PhysicalMergeGraph(Main.BogDatabase database, QueryGraph mergeGraph,
+        IReadOnlyList<BoundMergeAction> actions, PhysicalOperator? child, uint id, PhysicalOperatorType type)
+        : base(type, id)
     {
         _database = database;
         _mergeGraph = mergeGraph;
+        var endpoints = mergeGraph.GetQueryRels().SelectMany(rel => new[] { rel.SrcNode, rel.DstNode });
+        _standaloneNodes = mergeGraph.GetQueryNodes().Except(endpoints).ToList();
         _actions = actions;
         if (child != null)
             Children.Add(child);
@@ -31,87 +40,193 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
     public override bool GetNextTuple(ExecutionContext context)
     {
-        if (Children.Count == 0)
+        if (_results.Count == 0)
         {
-            if (_executedWithoutChild)
+            if (_input != null)
+            {
+                if (Children.Count == 0)
+                    return false;
+                context.RestoreState(_input);
+            }
+            if (Children.Count > 0 && !Children[0].GetNextTuple(context))
                 return false;
-
-            ExecuteMerge(context);
-            _executedWithoutChild = true;
-            return true;
+            _input = context.CaptureState();
+            FindMatches(0, new HashSet<Main.RelRowRef>(), context);
+            _created = _results.Count == 0;
+            if (_created)
+            {
+                context.RestoreState(_input);
+                CreatePattern(context);
+                _results.Enqueue(context.CaptureState());
+            }
         }
 
-        if (!Children[0].GetNextTuple(context))
-            return false;
-
-        ExecuteMerge(context);
+        context.RestoreState(_results.Dequeue());
+        RefreshBindings(context);
+        ApplyActions(_created, context);
         return true;
     }
 
-    private void ExecuteMerge(ExecutionContext context)
+    private void FindMatches(int index, HashSet<Main.RelRowRef> used, ExecutionContext context)
     {
-        var processedNodes = new HashSet<QueryNode>();
-        var mergedRels = new Dictionary<string, (Main.RelRowRef RelRef, Main.RelTableData Table)>(StringComparer.OrdinalIgnoreCase);
-        var createdAny = false;
-
-        foreach (var rel in _mergeGraph.GetQueryRels())
+        var prefix = context.CaptureState();
+        if (index >= _mergeGraph.GetNumQueryRels())
         {
-            var (fromId, _, actualSrcTable, srcCreated) = EnsureNodeExists(rel.SrcNode, context);
-            var (toId, _, actualDstTable, dstCreated) = EnsureNodeExists(rel.DstNode, context);
-            processedNodes.Add(rel.SrcNode);
-            processedNodes.Add(rel.DstNode);
-
-            var relEntry = ResolveRelCatalogEntry(rel);
-            var properties = PropertyValueCoercion.CoerceProperties(relEntry, EvaluateRelInlineProperties(rel, context));
-            var (tableName, table) = ResolveRelTable(rel, actualSrcTable, actualDstTable);
-            var edgeKey = new Main.EdgeKey(fromId, toId);
-            var relCreated = false;
-            Main.RelRowRef relRef;
-            Dictionary<string, object> existingProps;
-
-            if (table.TryFindVisibleRow(context.Transaction, edgeKey, props => MatchesRelProperties(props, properties), out var rowIndex, out var matchedProps) &&
-                matchedProps != null)
+            int standalone = index - _mergeGraph.GetNumQueryRels();
+            if (standalone == _standaloneNodes.Count)
             {
-                existingProps = new Dictionary<string, object>(matchedProps, StringComparer.OrdinalIgnoreCase);
-                relRef = new Main.RelRowRef(tableName, rowIndex, edgeKey);
-            }
-            else
-            {
-                relCreated = true;
-                var insertedRowIndex = table.Insert(context.Transaction, edgeKey, properties);
-                _database.GraphLog.AppendRelInsert(tableName, fromId, toId, properties);
-                existingProps = new Dictionary<string, object>(properties, StringComparer.OrdinalIgnoreCase);
-                relRef = new Main.RelRowRef(tableName, insertedRowIndex, edgeKey);
+                _results.Enqueue(prefix);
+                return;
             }
 
-            BindRelContext(rel.VariableName, relRef, existingProps, context);
-            if (!string.IsNullOrEmpty(rel.VariableName))
-                mergedRels[rel.VariableName] = (relRef, table);
-
-            createdAny |= srcCreated || dstCreated || relCreated;
+            var node = _standaloneNodes[standalone];
+            foreach (var candidate in MatchNodes(node, null, context))
+            {
+                BindNodeContext(node.VariableName, candidate.Id, candidate.Properties, context);
+                FindMatches(index + 1, used, context);
+                context.RestoreState(prefix);
+            }
+            return;
         }
 
-        foreach (var node in _mergeGraph.GetQueryNodes())
+        var rel = _mergeGraph.GetQueryRel(index);
+        var boundEdge = context.CurrentVariableIds?.GetValueOrDefault(rel.VariableName);
+        foreach (var source in MatchNodes(rel.SrcNode, null, context))
         {
-            if (processedNodes.Contains(node))
-                continue;
-
-            var (_, _, _, created) = EnsureNodeExists(node, context);
-            createdAny |= created;
+            BindNodeContext(rel.SrcNode.VariableName, source.Id, source.Properties, context);
+            var sourceState = context.CaptureState();
+            foreach (var name in rel.TableNames)
+            {
+                if (!_database.RelTables.TryGetValue(name, out var table))
+                    continue;
+                foreach (var (row, visible, targetId) in AdjacentEdges(rel, name, table, source.Id, context))
+                {
+                    if ((boundEdge != null && !Equals(boundEdge, row)) || !used.Add(row))
+                        continue;
+                    foreach (var target in MatchNodes(rel.DstNode, targetId, context))
+                    {
+                        if (!rel.IsConnectionAllowed(name, source.Properties.TableName, target.Properties.TableName))
+                            continue;
+                        BindNodeContext(rel.DstNode.VariableName, target.Id, target.Properties, context);
+                        var expected = PropertyValueCoercion.CoerceProperties(
+                            ResolveRelCatalogEntry(name), EvaluateRelInlineProperties(rel, context));
+                        if (MatchesProperties(visible, expected))
+                        {
+                            BindRelContext(rel.VariableName, row, visible, context);
+                            FindMatches(index + 1, used, context);
+                        }
+                        context.RestoreState(sourceState);
+                    }
+                    used.Remove(row);
+                }
+            }
+            context.RestoreState(prefix);
         }
-
-        ApplyActions(createdAny, mergedRels, context);
     }
 
-    private (object NodeId, Dictionary<string, object> Properties, string TableName, bool Created) EnsureNodeExists(
-        QueryNode node,
-        ExecutionContext context)
+    private static IEnumerable<(Main.RelRowRef Row, Dictionary<string, object> Properties, object Target)> AdjacentEdges(
+        QueryRel rel, string name, Main.RelTableData table, object source, ExecutionContext context)
+    {
+        if (rel.Direction != Parser.ArrowDirection.LEFT)
+            foreach (var (row, props) in table.EnumerateOutgoingRowsWithRefs(name, source, context.Transaction))
+                yield return (row, props, row.EdgeKey.To);
+        if (rel.Direction != Parser.ArrowDirection.RIGHT)
+            foreach (var (row, props) in table.EnumerateIncomingRowsWithRefs(name, source, context.Transaction))
+                if (rel.Direction == Parser.ArrowDirection.LEFT || !Equals(row.EdgeKey.From, row.EdgeKey.To))
+                    yield return (row, props, row.EdgeKey.From);
+    }
+
+    private IEnumerable<(object Id, Main.NodeProperties Properties)> MatchNodes(
+        QueryNode node, object? requiredId, ExecutionContext context)
+    {
+        var boundId = context.CurrentVariableIds?.GetValueOrDefault(node.VariableName);
+        if (requiredId != null && boundId != null && !Equals(requiredId, boundId))
+            yield break;
+        var owner = Main.NodeProperties.Owner(context, node.VariableName);
+        foreach (var name in node.TableNames)
+        {
+            if (owner != null && !string.Equals(owner, name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!_database.NodeTables.TryGetValue(name, out var table))
+                continue;
+            var entry = ResolveNodeCatalogEntry(name);
+            var props = boundId == null
+                ? PropertyValueCoercion.CoerceProperties(entry, EvaluateNodeInlineProperties(node, context))
+                : new Dictionary<string, object>();
+            PrimaryKeyHelper.TryGetValue(entry, props, out var key);
+            var id = boundId ?? requiredId ?? key;
+            if (id != null)
+            {
+                if (table.TryGetProperties(context.Transaction, id, out var visible) && visible != null &&
+                    MatchesProperties(visible, props, PrimaryKeyHelper.GetName(entry) ?? "id", id))
+                    yield return (id, NodeProperties(name, id, visible));
+                continue;
+            }
+            foreach (var (candidate, visible) in table.EnumerateRows(context.Transaction))
+                if (MatchesProperties(visible, props, PrimaryKeyHelper.GetName(entry) ?? "id", candidate))
+                    yield return (candidate, NodeProperties(name, candidate, visible));
+        }
+    }
+
+    private void CreatePattern(ExecutionContext context)
+    {
+        foreach (var rel in _mergeGraph.GetQueryRels())
+        {
+            var (from, source) = ResolveNode(rel.SrcNode, context);
+            var (to, target) = ResolveNode(rel.DstNode, context);
+            var (name, table) = ResolveRelTable(rel, source, target);
+            var key = rel.Direction == Parser.ArrowDirection.LEFT ? new Main.EdgeKey(to, from) : new Main.EdgeKey(from, to);
+            if (context.CurrentVariableIds?.GetValueOrDefault(rel.VariableName) is Main.RelRowRef bound)
+            {
+                if (bound.TableName != name || bound.EdgeKey != key)
+                    throw new InvalidOperationException("Bound relationship does not connect the MERGE endpoints.");
+                continue;
+            }
+
+            var props = PropertyValueCoercion.CoerceProperties(ResolveRelCatalogEntry(name), EvaluateRelInlineProperties(rel, context));
+            int row = table.Insert(context.Transaction, key, props);
+            _database.GraphLog.AppendRelInsert(name, key.From, key.To, props);
+            BindRelContext(rel.VariableName, new Main.RelRowRef(name, row, key), props, context);
+        }
+        foreach (var node in _standaloneNodes)
+            ResolveNode(node, context);
+    }
+
+    private void RefreshBindings(ExecutionContext context)
+    {
+        if (context.CurrentVariableIds == null || context.CurrentVariableProperties == null)
+            return;
+        // Matches are selected before any actions run. Read the current properties only
+        // when emitting each row, so subsequent matches see writes by downstream clauses.
+        foreach (var (variable, id) in context.CurrentVariableIds)
+        {
+            if (id is Main.RelRowRef row && _database.RelTables[row.TableName].TryGetRowByIndex(
+                context.Transaction, row.RowIndex, out _, out var edgeProps) && edgeProps != null)
+            {
+                context.CurrentVariableProperties[variable] = new Dictionary<string, object>(edgeProps, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["_label"] = row.TableName,
+                    ["_type"] = row.TableName
+                };
+            }
+            else if (Main.NodeProperties.Owner(context, variable) is string name &&
+                _database.NodeTables[name].TryGetProperties(context.Transaction, id, out var nodeProps) && nodeProps != null)
+            {
+                var fresh = NodeProperties(name, id, nodeProps);
+                if (ReferenceEquals(context.CurrentNodeProperties, context.CurrentVariableProperties[variable]))
+                    context.CurrentNodeProperties = fresh;
+                context.CurrentVariableProperties[variable] = fresh;
+            }
+        }
+    }
+
+    private (object NodeId, string TableName) ResolveNode(QueryNode node, ExecutionContext context)
     {
         if (context.CurrentVariableIds != null &&
             !string.IsNullOrEmpty(node.VariableName) &&
             context.CurrentVariableIds.TryGetValue(node.VariableName, out var existingId))
         {
-            var existingTableName = ResolveNodeTableName(existingId, node.TableNames, context);
+            var existingTableName = Main.NodeProperties.Owner(context, node.VariableName) ?? ResolveNodeTableName(existingId, node.TableNames, context);
             if (!_database.NodeTables.TryGetValue(existingTableName, out var existingTable) ||
                 !existingTable.TryGetProperties(context.Transaction, existingId, out var existingProps) ||
                 existingProps == null)
@@ -119,11 +234,8 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
                 throw new InvalidOperationException("MERGE endpoint node must be visible in its resolved table.");
             }
 
-            var visibleProps = new Dictionary<string, object>(existingProps, StringComparer.OrdinalIgnoreCase);
-            if (!visibleProps.ContainsKey("id"))
-                visibleProps["id"] = existingId;
-            BindNodeContext(node.VariableName, existingId, visibleProps, context);
-            return (existingId, visibleProps, existingTableName, false);
+            BindNodeContext(node.VariableName, existingId, NodeProperties(existingTableName, existingId, existingProps), context);
+            return (existingId, existingTableName);
         }
 
         var tableName = node.TableNames.Count > 0 ? node.TableNames[0] : string.Empty;
@@ -132,11 +244,10 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
         var nodeEntry = ResolveNodeCatalogEntry(tableName);
         var properties = PropertyValueCoercion.CoerceProperties(nodeEntry, EvaluateNodeInlineProperties(node, context));
-        var foundId = TryFindExistingNodeId(table, properties, context, out var existingNodeProps);
+        var foundId = TryFindExistingNodeId(table, nodeEntry, properties, context, out var existingNodeProps);
 
         object nodeId;
         Dictionary<string, object> visibleNodeProps;
-        var created = false;
         if (foundId != null)
         {
             nodeId = foundId;
@@ -144,19 +255,15 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         }
         else
         {
-            created = true;
-            nodeId = properties.TryGetValue("id", out var idValue)
-                ? idValue
-                : Guid.NewGuid().ToString();
-
+            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties);
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);
             _database.UpdateNodeIndexes(tableName, context.Transaction, nodeId, properties, table);
-            visibleNodeProps = new Dictionary<string, object>(properties, StringComparer.OrdinalIgnoreCase);
+            visibleNodeProps = properties;
         }
 
-        BindNodeContext(node.VariableName, nodeId, visibleNodeProps, context);
-        return (nodeId, visibleNodeProps, tableName, created);
+        BindNodeContext(node.VariableName, nodeId, new Main.NodeProperties(tableName, visibleNodeProps), context);
+        return (nodeId, tableName);
     }
 
     private static Dictionary<string, object> EvaluateNodeInlineProperties(QueryNode node, ExecutionContext context)
@@ -238,37 +345,20 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
     private static object? TryFindExistingNodeId(
         Main.NodeTableData table,
+        Catalog.TableCatalogEntry? tableEntry,
         Dictionary<string, object> properties,
         ExecutionContext context,
         out Dictionary<string, object>? existingProps)
     {
         return MergeConflictHelper.TryFindExistingNodeIdOrThrow(
             table,
+            tableEntry,
             properties,
             context,
-            MatchesNodeProperties,
             out var nodeId,
             out existingProps)
             ? nodeId
             : null;
-    }
-
-    private static bool MatchesNodeProperties(
-        Dictionary<string, object> visibleProps,
-        Dictionary<string, object> expectedProperties,
-        object nodeId)
-    {
-        foreach (var (key, expectedValue) in expectedProperties)
-        {
-            object? actual = key.Equals("id", StringComparison.OrdinalIgnoreCase)
-                ? nodeId
-                : visibleProps.TryGetValue(key, out var value) ? value : null;
-
-            if (!StructuralValueComparer.AreEqual(actual, expectedValue))
-                return false;
-        }
-
-        return true;
     }
 
     private (string TableName, Main.RelTableData Table) ResolveRelTable(QueryRel rel, string actualSrcTable, string actualDstTable)
@@ -289,13 +379,20 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         throw new InvalidOperationException("MERGE relationship table must exist and accept the resolved endpoint tables.");
     }
 
-    private static bool MatchesRelProperties(
+    private Main.NodeProperties NodeProperties(string table, object id, Dictionary<string, object> properties)
+    {
+        var visible = new Main.NodeProperties(table, properties);
+        visible[PrimaryKeyHelper.GetName(ResolveNodeCatalogEntry(table)) ?? "id"] = id;
+        return visible;
+    }
+
+    private static bool MatchesProperties(
         Dictionary<string, object> visibleProps,
-        Dictionary<string, object> expectedProperties)
+        Dictionary<string, object> expectedProperties, string? primaryKey = null, object? id = null)
     {
         foreach (var (key, expectedValue) in expectedProperties)
         {
-            var actual = visibleProps.TryGetValue(key, out var value) ? value : null;
+            var actual = string.Equals(key, primaryKey, StringComparison.OrdinalIgnoreCase) ? id : visibleProps.GetValueOrDefault(key);
             if (!StructuralValueComparer.AreEqual(actual, expectedValue))
                 return false;
         }
@@ -305,7 +402,6 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
 
     private void ApplyActions(
         bool created,
-        IReadOnlyDictionary<string, (Main.RelRowRef RelRef, Main.RelTableData Table)> mergedRels,
         ExecutionContext context)
     {
         foreach (var action in _actions)
@@ -318,53 +414,50 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
                 if (setItem is not BoundComparisonExpression comp || comp.ExpressionType != ExpressionType.EQUALS)
                     continue;
 
-                if (comp.Left is VariableExpression variableExpr)
+                if (comp.Left is VariableExpression variable)
                 {
-                    if (variableExpr.QueryRel != null || variableExpr.DataType == LogicalTypeID.REL)
-                    {
-                        ApplyRelPropertyBagReplacement(variableExpr.VariableName, comp.Right, mergedRels, context);
-                        continue;
-                    }
-
-                    if (variableExpr.QueryNode != null || variableExpr.DataType == LogicalTypeID.NODE)
-                    {
-                        ApplyNodePropertyBagReplacement(variableExpr.VariableName, comp.Right, context);
-                        continue;
-                    }
+                    if (variable.QueryRel != null || variable.DataType == LogicalTypeID.REL)
+                        ApplyRelPropertyBagReplacement(variable.VariableName, comp.Right, context);
+                    else if (variable.QueryNode != null || variable.DataType == LogicalTypeID.NODE)
+                        ApplyNodePropertyBagReplacement(variable, comp.Right, context);
                 }
-
-                if (comp.Left is not PropertyExpression propertyExpr)
-                    continue;
-
-                var value = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(comp.Right, context));
-                ApplyPropertyAssignment(propertyExpr.NodeVariableName, propertyExpr.PropertyName, value, mergedRels, context);
+                else if (comp.Left is PropertyExpression property)
+                {
+                    var value = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(comp.Right, context));
+                    ApplyPropertyAssignment(property, value, context);
+                }
+                // Two variables can identify the same row. Subsequent SET items and
+                // projections must observe this assignment through either variable.
+                RefreshBindings(context);
             }
         }
     }
 
     private void ApplyPropertyAssignment(
-        string variableName,
-        string propertyName,
+        PropertyExpression property,
         object? value,
-        IReadOnlyDictionary<string, (Main.RelRowRef RelRef, Main.RelTableData Table)> mergedRels,
         ExecutionContext context)
     {
-        if (mergedRels.TryGetValue(variableName, out var relState))
+        string variableName = property.NodeVariableName;
+        string propertyName = property.PropertyName;
+        if (context.CurrentVariableIds?.GetValueOrDefault(variableName) is Main.RelRowRef row)
         {
-            var relEntry = ResolveRelCatalogEntry(variableName);
+            var relEntry = ResolveRelCatalogEntry(row.TableName);
             var assignedValue = relEntry != null && relEntry.ContainsProperty(propertyName)
                 ? PropertyValueCoercion.CoercePropertyValue(relEntry.GetProperty(propertyName), value)
                 : value;
-            relState.Table.SetProperty(context.Transaction, relState.RelRef.RowIndex, propertyName, assignedValue);
-            UpdateVisibleRelProperty(variableName, propertyName, assignedValue, context);
+            _database.RelTables[row.TableName].SetProperty(context.Transaction, row.RowIndex, propertyName, assignedValue);
             return;
         }
 
         if (context.CurrentVariableIds != null &&
             context.CurrentVariableIds.TryGetValue(variableName, out var nodeId))
         {
+            var owner = Main.NodeProperties.Owner(context, variableName) ?? property.TableName;
             foreach (var (tableName, nodeTable) in _database.NodeTables)
             {
+                if (owner != null && !string.Equals(owner, tableName, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 var nodeEntry = ResolveNodeCatalogEntry(tableName);
                 var assignedValue = nodeEntry != null && nodeEntry.ContainsProperty(propertyName)
                     ? PropertyValueCoercion.CoercePropertyValue(nodeEntry.GetProperty(propertyName), value)
@@ -373,7 +466,6 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
                     continue;
 
                 _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, nodeTable);
-                UpdateVisibleNodeProperty(variableName, propertyName, assignedValue, context);
                 return;
             }
         }
@@ -382,10 +474,9 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
     private void ApplyRelPropertyBagReplacement(
         string variableName,
         Expression propertyBagExpression,
-        IReadOnlyDictionary<string, (Main.RelRowRef RelRef, Main.RelTableData Table)> mergedRels,
         ExecutionContext context)
     {
-        if (!mergedRels.TryGetValue(variableName, out var relState))
+        if (context.CurrentVariableIds?.GetValueOrDefault(variableName) is not Main.RelRowRef row)
             return;
 
         var raw = ExpressionExecutionHelper.Evaluate(propertyBagExpression, context);
@@ -398,46 +489,34 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
             StringComparer.OrdinalIgnoreCase)
             .Where(kvp => kvp.Value is not null)
             .ToDictionary(kvp => kvp.Key, kvp => kvp.Value!, StringComparer.OrdinalIgnoreCase);
-        var replacement = PropertyValueCoercion.CoerceProperties(ResolveRelCatalogEntry(variableName), normalized);
+        var replacement = PropertyValueCoercion.CoerceProperties(ResolveRelCatalogEntry(row.TableName), normalized);
 
-        relState.Table.ReplaceRow(context.Transaction, relState.RelRef.RowIndex, replacement);
-        context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-        context.CurrentVariableProperties[variableName] = new Dictionary<string, object>(replacement, StringComparer.OrdinalIgnoreCase);
+        _database.RelTables[row.TableName].ReplaceRow(context.Transaction, row.RowIndex, replacement);
     }
 
     private void ApplyNodePropertyBagReplacement(
-        string variableName,
+        VariableExpression variable,
         Expression propertyBagExpression,
         ExecutionContext context)
     {
+        var variableName = variable.VariableName;
         if (context.CurrentVariableIds == null ||
             !context.CurrentVariableIds.TryGetValue(variableName, out var nodeId))
             return;
 
-        var raw = ExpressionExecutionHelper.Evaluate(propertyBagExpression, context);
-        if (raw is not Dictionary<string, object> dict)
-            throw new InvalidOperationException("MERGE SET node property bag expressions must evaluate to a dictionary.");
-
-        var replacement = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in dict)
-        {
-            if (key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var normalized = TypeCoercionHelper.Normalize(value);
-            if (normalized is not null)
-                replacement[key] = normalized;
-        }
-
         foreach (var (tableName, table) in _database.NodeTables)
         {
+            var owner = Main.NodeProperties.Owner(context, variableName);
+            if (owner != null && !string.Equals(owner, tableName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (variable.QueryNode?.TableNames is { Count: > 0 } names && !names.Contains(tableName, StringComparer.OrdinalIgnoreCase))
+                continue;
             if (!table.TryGetProperties(context.Transaction, nodeId, out _))
                 continue;
 
-            var coercedReplacement = PropertyValueCoercion.CoerceProperties(ResolveNodeCatalogEntry(tableName), replacement);
+            var coercedReplacement = PrimaryKeyHelper.ReplaceProperties(ResolveNodeCatalogEntry(tableName), nodeId, propertyBagExpression, context);
             table.Upsert(context.Transaction, nodeId, coercedReplacement);
             _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
-            context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-            context.CurrentVariableProperties[variableName] = new Dictionary<string, object>(coercedReplacement, StringComparer.OrdinalIgnoreCase);
             return;
         }
     }
@@ -447,67 +526,8 @@ public sealed class PhysicalMergeGraph : PhysicalOperator
         return _database.Catalog.GetTableCatalogEntry(null, tableName, useInternal: false) as NodeTableCatalogEntry;
     }
 
-    private RelGroupCatalogEntry? ResolveRelCatalogEntry(QueryRel rel)
-    {
-        if (rel.TableNames.Count == 0)
-            return null;
-
-        return _database.Catalog.GetTableCatalogEntry(null, rel.TableNames[0], useInternal: false) as RelGroupCatalogEntry;
-    }
-
-    private RelGroupCatalogEntry? ResolveRelCatalogEntry(string variableName)
-    {
-        foreach (var rel in _mergeGraph.GetQueryRels())
-        {
-            if (string.Equals(rel.VariableName, variableName, StringComparison.OrdinalIgnoreCase))
-                return ResolveRelCatalogEntry(rel);
-        }
-
-        return null;
-    }
-
-    private static void UpdateVisibleRelProperty(
-        string variableName,
-        string propertyName,
-        object? value,
-        ExecutionContext context)
-    {
-        if (context.CurrentVariableProperties == null ||
-            !context.CurrentVariableProperties.TryGetValue(variableName, out var props))
-            return;
-
-        var updated = new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
-        if (value is null)
-            updated.Remove(propertyName);
-        else
-            updated[propertyName] = value;
-        context.CurrentVariableProperties[variableName] = updated;
-    }
-
-    private static void UpdateVisibleNodeProperty(
-        string variableName,
-        string propertyName,
-        object? value,
-        ExecutionContext context)
-    {
-        if (context.CurrentVariableProperties != null &&
-            context.CurrentVariableProperties.TryGetValue(variableName, out var props))
-        {
-            var updated = new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
-            if (value is null)
-                updated.Remove(propertyName);
-            else
-                updated[propertyName] = value;
-            context.CurrentVariableProperties[variableName] = updated;
-            if (context.CurrentNodeId != null &&
-                context.CurrentVariableIds != null &&
-                context.CurrentVariableIds.TryGetValue(variableName, out var currentNodeId) &&
-                Equals(context.CurrentNodeId, currentNodeId))
-            {
-                context.CurrentNodeProperties = updated;
-            }
-        }
-    }
+    private RelGroupCatalogEntry? ResolveRelCatalogEntry(string tableName)
+        => _database.Catalog.GetTableCatalogEntry(null, tableName, useInternal: false) as RelGroupCatalogEntry;
 
     private static void BindNodeContext(
         string variableName,

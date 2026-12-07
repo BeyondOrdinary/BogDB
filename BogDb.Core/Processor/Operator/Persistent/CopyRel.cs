@@ -53,6 +53,7 @@ public sealed class CopyRel : PhysicalOperator
         if (!_database.RelTables.TryGetValue(_tableName, out var table))
         {
             table = new Main.RelTableData();
+            _database.BindTablePersistenceSurface(_tableName, table);
             _database.RelTables[_tableName] = table;
         }
 
@@ -120,6 +121,7 @@ public sealed class CopyRel : PhysicalOperator
                     table.Insert(context.Transaction, edgeKey, props);
                 else
                     table.Insert(edgeKey, props);
+                _database.GraphLog.AppendRelInsert(_tableName, fromId, toId, props);
             }
         }
         finally

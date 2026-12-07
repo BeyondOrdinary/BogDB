@@ -122,6 +122,44 @@ public class BinderScope
         return _nodeReplacement[name];
     }
 
+    /// <summary>A copy of the names and expressions currently in scope.</summary>
+    internal sealed class Snapshot
+    {
+        internal Snapshot(List<Expression> expressions, Dictionary<string, int> names,
+            Dictionary<string, NodeExpression> nodeReplacement)
+        {
+            Expressions = expressions;
+            Names = names;
+            NodeReplacement = nodeReplacement;
+        }
+
+        internal List<Expression> Expressions { get; }
+        internal Dictionary<string, int> Names { get; }
+        internal Dictionary<string, NodeExpression> NodeReplacement { get; }
+    }
+
+    /// <summary>
+    /// Captures the current scope so a nested query (CALL { ... }) can be bound against it
+    /// without its WITH/RETURN clauses reshaping the enclosing query's scope.
+    /// </summary>
+    internal Snapshot TakeSnapshot() => new(
+        new List<Expression>(_expressions),
+        new Dictionary<string, int>(_nameToExprIdx, StringComparer.OrdinalIgnoreCase),
+        new Dictionary<string, NodeExpression>(_nodeReplacement, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Restores a scope captured by <see cref="TakeSnapshot"/>. Memorized table entries are kept.</summary>
+    internal void Restore(Snapshot snapshot)
+    {
+        _expressions.Clear();
+        _expressions.AddRange(snapshot.Expressions);
+        _nameToExprIdx.Clear();
+        foreach (var (name, idx) in snapshot.Names)
+            _nameToExprIdx[name] = idx;
+        _nodeReplacement.Clear();
+        foreach (var (name, node) in snapshot.NodeReplacement)
+            _nodeReplacement[name] = node;
+    }
+
     public void Clear()
     {
         _expressions.Clear();

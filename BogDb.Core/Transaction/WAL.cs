@@ -26,7 +26,7 @@ public sealed class WAL : IDisposable
     private readonly string _walPath;
     private readonly bool _readOnly;
     private readonly bool _inMemory;
-    private readonly Guid _databaseId;
+    private Guid _databaseId;
     private bool _headerWritten;
 
     public WAL(string dbPath, bool readOnly, bool inMemory)
@@ -34,7 +34,7 @@ public sealed class WAL : IDisposable
         _walPath = Path.Combine(dbPath, "data.wal");
         _readOnly = readOnly;
         _inMemory = inMemory;
-        _databaseId = Guid.NewGuid();
+        _databaseId = !inMemory && !readOnly ? ReadGeneration(dbPath) ?? Guid.NewGuid() : Guid.NewGuid();
 
         if (!readOnly && !inMemory)
         {
@@ -46,6 +46,18 @@ public sealed class WAL : IDisposable
 
     public string WalPath => _walPath;
     public Guid DatabaseId => _databaseId;
+
+    internal static Guid? ReadGeneration(string dbPath)
+    {
+        var path = Path.Combine(dbPath, "data.wal");
+        if (!File.Exists(path))
+            return null;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (stream.Length < 17)
+            return null;
+        using var reader = new BinaryReader(stream);
+        return WALFileHeader.Deserialize(reader).DatabaseId;
+    }
 
     // ── Header ───────────────────────────────────────────────────────────────
 
@@ -258,6 +270,7 @@ public sealed class WAL : IDisposable
                 _walStream.SetLength(0);
                 _walStream.Flush(flushToDisk: true);
                 _headerWritten = false;
+                _databaseId = Guid.NewGuid();
             }
         }
     }
@@ -268,6 +281,9 @@ public sealed class WAL : IDisposable
         {
             if (_walStream == null) return;
             _walStream.SetLength(checked((long)length));
+            _headerWritten = length != 0;
+            if (!_headerWritten)
+                _databaseId = Guid.NewGuid();
             _walStream.Seek(0, SeekOrigin.End);
             _walStream.Flush(flushToDisk: true);
         }
