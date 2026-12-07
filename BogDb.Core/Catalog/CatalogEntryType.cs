@@ -35,6 +35,9 @@ public enum CatalogEntryType : byte
     // Index entries
     INDEX_ENTRY = 42,
 
+    // On-disk discriminator for a sequence carrying its definition and current value.
+    SEQUENCE_ENTRY_WITH_STATE = 43,
+
     // Dummy entry
     DUMMY_ENTRY = 100
 }

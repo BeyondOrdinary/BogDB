@@ -107,6 +107,8 @@ public abstract class CatalogEntry
             case CatalogEntryType.TYPE_ENTRY:
             case CatalogEntryType.DUMMY_ENTRY:
                 return GenericCatalogEntry.Deserialize(type, reader);
+            case CatalogEntryType.SEQUENCE_ENTRY_WITH_STATE:
+                return SequenceCatalogEntry.Deserialize(reader);
             case CatalogEntryType.INDEX_ENTRY:
                 return IndexCatalogEntry.Deserialize(reader);
             // BogDb natively supports hundreds of Table and Function types.

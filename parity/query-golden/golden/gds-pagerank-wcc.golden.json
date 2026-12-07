@@ -61,10 +61,16 @@
     {
       "name": "pagerank_scalar_after_call",
       "cypher": "CALL pagerank() YIELD * RETURN COUNT(*) AS primed",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 22: no viable alternative at input \u0027CALL pagerank() YIELD *\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "primed"
+      ],
+      "rows": [
+        [
+          "6"
+        ]
+      ]
     },
     {
       "name": "pagerank_score_non_negative",
@@ -153,10 +159,16 @@
     {
       "name": "wcc_scalar_after_call",
       "cypher": "CALL wcc() YIELD * RETURN COUNT(*) AS primed",
-      "isSuccess": false,
-      "errorMessage": "Syntax error at line 1, column 17: no viable alternative at input \u0027CALL wcc() YIELD *\u0027",
-      "columnNames": [],
-      "rows": []
+      "isSuccess": true,
+      "errorMessage": null,
+      "columnNames": [
+        "primed"
+      ],
+      "rows": [
+        [
+          "6"
+        ]
+      ]
     },
     {
       "name": "wcc_distinct_nodes",

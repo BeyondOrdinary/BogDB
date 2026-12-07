@@ -6,7 +6,10 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
-using BogDb.Core.Processor.Operator;
+#nullable enable
+
+using BogDb.Core.Binder;
+using BogDb.Core.Common;
 
 namespace BogDb.Core.Processor.Operator.Result;
 
@@ -17,12 +20,13 @@ namespace BogDb.Core.Processor.Operator.Result;
 /// </summary>
 public sealed class ResultCollector : PhysicalOperator
 {
+    internal bool HasPositionalRows { get; init; }
     public uint TuplesCollected { get; private set; }
     public List<object[]> Rows { get; }
     public double? ProfileMilliseconds { get; private set; }
 
     /// <summary>Output column alias names in projection order (parallel to row values).</summary>
-    public IReadOnlyList<string> ColumnNames { get; }
+    public IReadOnlyList<string> ColumnNames { get; private set; }
 
     public ResultCollector(PhysicalOperator child, uint id)
         : this(child, id, System.Array.Empty<string>()) { }
@@ -63,6 +67,19 @@ public sealed class ResultCollector : PhysicalOperator
 
         // Technically the ResultCollector is a Sink, it doesn't emit data further up.
         return false; 
+    }
+
+    internal LogicalTypeID[] ExpandYieldColumns(LogicalTypeID[] types, ExecutionContext context)
+    {
+        if (!ColumnNames.Any(DynamicYieldExpression.IsSlot)) return types;
+
+        foreach (var row in Rows)
+            YieldProjection.ObserveRow(ColumnNames, row, context);
+        var projection = new YieldProjection(ColumnNames, context);
+        for (var i = 0; i < Rows.Count; i++)
+            Rows[i] = projection.Expand(Rows[i]);
+        ColumnNames = projection.Columns.Select(column => column.Name).ToArray();
+        return projection.Columns.Select(column => column.FromWildcard ? LogicalTypeID.ANY : types[column.Slot]).ToArray();
     }
 
     public override bool IsSink() => true;

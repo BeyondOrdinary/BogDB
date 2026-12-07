@@ -506,7 +506,8 @@ oC_Query
         | kU_CallQuery ;
 
 kU_CallQuery
-    : kU_InQueryCall SP oC_Return ;
+    : kU_InQueryCall SP oC_Return
+        | CALL SP oC_FunctionInvocation SP? YIELD SP oC_YieldItems (SP? oC_Where)? ;
 
 oC_RegularQuery
     : oC_SingleQuery ( SP? oC_Union )*
@@ -559,10 +560,11 @@ oC_YieldItem
          :  ( oC_Variable SP AS SP )? oC_Variable ;
 
 oC_YieldItems
-          :  oC_YieldItem ( SP? ',' SP? oC_YieldItem )* ;
+          :  STAR | oC_YieldItem ( SP? ',' SP? oC_YieldItem )* ;
 
 kU_InQueryCall
-    : CALL SP oC_FunctionInvocation (SP? oC_Where)? ( SP? YIELD SP oC_YieldItems )? ;
+    : CALL SP oC_FunctionInvocation ( SP? YIELD SP oC_YieldItems (SP? oC_Where)?
+        | SP? oC_Where (SP? YIELD SP oC_YieldItems)? )? ;
 
 oC_Match
     : ( OPTIONAL SP )? MATCH SP? oC_Pattern ( SP oC_Where )? ( SP kU_Hint )? ;

@@ -159,6 +159,10 @@ public class ExpressionBinder
         if (_queryBinder.Scope.Contains(varName))
             return _queryBinder.Scope.GetExpression(varName);
 
+        var slots = _queryBinder.Scope.GetAllNames().Where(DynamicYieldExpression.IsSlot).ToArray();
+        if (slots.Length != 0)
+            return new DynamicYieldField(varName, slots);
+
         throw new InvalidOperationException($"Variable '{varName}' is not in scope. Available: {string.Join(", ", _queryBinder.Scope.GetAllExpressions().Select(x => x.Item1))}");
     }
 
@@ -196,13 +200,24 @@ public class ExpressionBinder
 
         // Value receivers (including WITH/UNWIND aliases) must read the bound expression.
         // A property lookup by variable name could instead find an out-of-scope graph entity.
+        var field = ResolveStructField(childExpr, parsedProperty.PropertyName);
         return new BoundFunctionExpression(
             "struct_extract",
             [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
             LogicalTypeID.ANY)
         {
-            FieldReceiver = parsedProperty.GetChildExpression().GetRawName()
+            FieldReceiver = parsedProperty.GetChildExpression().GetRawName(),
+            StructFields = field?.StructFields,
+            KnownListElement = field?.KnownListElement
         };
+    }
+
+    private Expression? ResolveStructField(Expression receiver, string name)
+    {
+        if (receiver.StructFields == null || _queryBinder.Database?.ScalarFunctionRegistry.Contains("struct_extract") == true)
+            return null;
+        return receiver.StructFields.TryGetValue(name, out var field)
+            ? field : throw Function.List.SubscriptFunctions.MissingField(name);
     }
 
     public Expression BindLiteralExpression(ParsedLiteralExpression literal)
@@ -297,7 +312,15 @@ SkipConstantFold:
                 }
             }
 
-            return new BoundFunctionExpression(func.FunctionName, args, resultType);
+            var alternatives = args.Where((_, i) => i > startIndex && (i - startIndex) % 2 == 1).ToList();
+            if ((args.Count - startIndex) % 2 == 1)
+                alternatives.Add(args[^1]);
+            var shape = Expression.CommonShape(alternatives.Where(value => value is not LiteralExpression { Value: null }));
+            return new BoundFunctionExpression(func.FunctionName, args, resultType)
+            {
+                StructFields = shape?.StructFields,
+                KnownListElement = shape?.KnownListElement
+            };
         }
 
         var returnType = name switch
@@ -365,10 +388,45 @@ SkipConstantFold:
         // Determine if this is an aggregate function
         var isAggregate = name is "count" or "count_star" or "sum" or "avg" or "min" or "max" or "collect" or "count_if";
 
+        var element = name switch
+        {
+            "list_literal" => Expression.CommonShape(args),
+            "collect" when args.Count == 1 => args[0],
+            _ => null
+        };
+        IReadOnlyDictionary<string, Expression>? fields = null;
+        if (name == "struct_literal")
+        {
+            var literalFields = new Dictionary<string, Expression>(StringComparer.OrdinalIgnoreCase);
+            fields = literalFields;
+            for (var i = 0; i + 1 < args.Count; i += 2)
+            {
+                if (args[i] is not LiteralExpression { Value: string fieldName })
+                {
+                    fields = null;
+                    break;
+                }
+                literalFields[fieldName] = args[i + 1];
+            }
+        }
+        else if (name == "struct_extract" && args.Count == 2 && args[1] is LiteralExpression { Value: string key })
+        {
+            var field = ResolveStructField(args[0], key);
+            fields = field?.StructFields;
+            element = field?.KnownListElement;
+        }
+        else if (name == Function.List.SubscriptFunctions.Subscript && args.Count == 2)
+        {
+            fields = args[0].KnownListElement?.StructFields;
+            element = args[0].KnownListElement?.KnownListElement;
+        }
+
         return new BoundFunctionExpression(func.FunctionName, args, returnType)
         {
             IsAggregate = isAggregate,
             IsDistinct = func.IsDistinct,
+            StructFields = fields,
+            KnownListElement = element,
         };
     }
 
@@ -684,7 +742,7 @@ SkipConstantFold:
             _queryBinder.Scope.RemoveExpression(quantifier.VariableName);
         }
 
-        _queryBinder.Scope.AddExpression(
+        _queryBinder.Scope.AddLocalExpression(
             quantifier.VariableName,
             new VariableExpression(quantifier.VariableName, LogicalTypeID.ANY));
 
@@ -702,7 +760,7 @@ SkipConstantFold:
         {
             _queryBinder.Scope.RemoveExpression(quantifier.VariableName);
             if (hadPriorExpression && priorExpression != null)
-                _queryBinder.Scope.AddExpression(quantifier.VariableName, priorExpression);
+                _queryBinder.Scope.AddLocalExpression(quantifier.VariableName, priorExpression);
         }
     }
 
@@ -710,7 +768,7 @@ SkipConstantFold:
     {
         // BogDb bindings enforce scoping parameters
         // Binding a subquery creates an independent compilation context natively over the AST.
-        var subqueryBinder = new Binder(_queryBinder.Catalog);
+        var subqueryBinder = new Binder(_queryBinder.Catalog, null, null, _queryBinder.Database);
         // Propagate the parent's scoped variables so the subquery can reference them
         foreach (var (key, expr) in _queryBinder.Scope.GetAllExpressions())
         {
@@ -795,7 +853,7 @@ SkipConstantFold:
             Expression? prior = had ? _queryBinder.Scope.GetExpression(paramName) : null;
             if (had) _queryBinder.Scope.RemoveExpression(paramName);
             priors.Add((paramName, prior, had));
-            _queryBinder.Scope.AddExpression(
+            _queryBinder.Scope.AddLocalExpression(
                 paramName, new VariableExpression(paramName, LogicalTypeID.ANY));
         }
 
@@ -810,7 +868,7 @@ SkipConstantFold:
             {
                 _queryBinder.Scope.RemoveExpression(name);
                 if (had && expr != null)
-                    _queryBinder.Scope.AddExpression(name, expr);
+                    _queryBinder.Scope.AddLocalExpression(name, expr);
             }
         }
     }

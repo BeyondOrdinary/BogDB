@@ -65,10 +65,32 @@ public class BinderScope
     public IEnumerable<string> GetAllNames() => _nameToExprIdx.Keys;
 
     public void AddExpression(string varName, Expression expression)
+        => AddExpression(varName, expression, reserveName: true);
+
+    internal void AddLocalExpression(string varName, Expression expression)
+        => AddExpression(varName, expression, reserveName: false);
+
+    private void AddExpression(string varName, Expression expression, bool reserveName)
     {
         if (_nameToExprIdx.ContainsKey(varName))
         {
             throw new InvalidOperationException($"Variable {varName} already exists in scope.");
+        }
+        // Inferred columns only become known when the function runs. Reserve the names
+        // of later bindings while the wildcard is in scope. ORDER BY aliases are temporary.
+        if (reserveName && expression is DynamicYieldExpression inferred)
+        {
+            foreach (var (name, existing) in GetAllExpressions())
+            {
+                inferred.ConflictingNames.Add(name);
+                if (existing is DynamicYieldExpression peer && peer != inferred)
+                    peer.ConflictingNames.Add(inferred.VariableName);
+            }
+        }
+        else if (reserveName && !DynamicYieldExpression.IsSlot(varName))
+        {
+            foreach (var (_, slot) in GetAllExpressions())
+                if (slot is DynamicYieldExpression wildcard) wildcard.ConflictingNames.Add(varName);
         }
         _expressions.Add(expression);
         _nameToExprIdx[varName] = _expressions.Count - 1;

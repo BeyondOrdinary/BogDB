@@ -12,6 +12,7 @@ namespace BogDb.Core.Processor.Operator.Scan;
 public sealed class PhysicalExpressionsScan : PhysicalOperator
 {
     private readonly IReadOnlyList<Expression> _expressions;
+    internal ExecutionState? Input { get; init; }
     private bool _emitted;
 
     public PhysicalExpressionsScan(IReadOnlyList<Expression> expressions, uint id)
@@ -24,6 +25,7 @@ public sealed class PhysicalExpressionsScan : PhysicalOperator
     {
         if (_emitted) return false;
         _emitted = true;
+        if (Input != null) context.RestoreState(Input);
 
         var values = new object?[_expressions.Count];
         for (int i = 0; i < _expressions.Count; i++)

@@ -1775,7 +1775,7 @@ public class BogDatabase : IDisposable
     /// <summary>Registry of scalar functions registered by loaded extensions.</summary>
     public Extension.ScalarFunctionRegistry ScalarFunctionRegistry { get; }
     /// <summary>This database's sequence counters (nextval/currval/setval, SHOW_SEQUENCES).</summary>
-    internal Function.Sequence.SequenceStore Sequences { get; } = new();
+    internal Function.Sequence.SequenceStore Sequences { get; }
     public Extension.ExtensionManager ExtensionManager { get; }
 
     private readonly bool _isInMemory;
@@ -2666,7 +2666,16 @@ public class BogDatabase : IDisposable
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
+        if (!_isInMemory) Catalog.OpenSequenceStore(path, preAcquiredLockManager);
+        Sequences = new(Catalog, IsReadOnly);
         Function.Sequence.SequenceFunctions.RegisterFor(ScalarFunctionRegistry, Sequences);
+    }
+
+    internal IReadOnlyList<string>? GetTableFunctionColumns(string name)
+    {
+        if (StandaloneTableFunctionRegistry.TryGet(name, out var function) || FunctionRegistry.TryGet(name, out function))
+            return function.Schema?.Select(column => column.Name).ToArray();
+        return GraphDataScience.GdsRegistry.GetOutputColumns(name);
     }
 
     /// <summary>
@@ -2687,6 +2696,31 @@ public class BogDatabase : IDisposable
         StandaloneTableFunctionRegistry.Register(new Function.ShowWarningsTableFunction());
     }
 
+    // Pin all components, including links in the target of another directory link.
+    // Later checkpoints must use the same directory as the database lock.
+    private static string ResolveDatabaseDirectory(string path, int linksFollowed = 0)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var current = root;
+        foreach (var component in path[root.Length..].Split(Path.DirectorySeparatorChar,
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (component == ".") continue;
+            if (component == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? root;
+                continue;
+            }
+            var parent = current;
+            current = Path.Combine(parent, component);
+            if (new DirectoryInfo(current).LinkTarget is not { } target) continue;
+            if (++linksFollowed > 64)
+                throw new IOException($"Too many directory links in database path '{path}'.");
+            current = ResolveDatabaseDirectory(Path.Combine(parent, target), linksFollowed);
+        }
+        return current;
+    }
+
     /// <summary>
     /// Opens or creates a BogDbDB instance at the specified path.
     /// </summary>
@@ -2699,6 +2733,10 @@ public class BogDatabase : IDisposable
             return new BogDatabase(path, effectiveOptions);
         }
 
+        var requestedPath = Path.GetFullPath(path);
+        // On Unix a symlink preceding ".." must be traversed before its parent.
+        path = ResolveDatabaseDirectory(OperatingSystem.IsWindows() ? requestedPath :
+            Path.Combine(Environment.CurrentDirectory, path));
         if (effectiveOptions.ReadOnly)
         {
             if (!Directory.Exists(path))
@@ -2731,7 +2769,7 @@ public class BogDatabase : IDisposable
         }
 
         Directory.CreateDirectory(path);
-        var lockManager = Storage.DatabaseLockManager.Acquire(path);
+        var lockManager = Storage.DatabaseLockManager.Acquire(path, requestedPath);
 
         try
         {
@@ -2866,7 +2904,18 @@ public class BogDatabase : IDisposable
 
     public void Dispose()
     {
-        PersistState();
+        try
+        {
+            PersistState();
+        }
+        finally
+        {
+            DisposeStorage();
+        }
+    }
+
+    private void DisposeStorage()
+    {
         ExtensionManager.Dispose();
         GraphLog.Dispose();
         // Dispose column factory before StorageManager — releases references
@@ -2912,6 +2961,7 @@ public class BogDatabase : IDisposable
 
     private void WriteSnapshot()
     {
+        StorageManager.EnsureDirectoryOwnership();
         Directory.CreateDirectory(DatabasePath);
 
         var catalogPath = Path.Combine(DatabasePath, CatalogFileName);

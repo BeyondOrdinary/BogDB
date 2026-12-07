@@ -6,6 +6,8 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
+#nullable enable
+
 using BogDb.Core.Common;
 
 namespace BogDb.Core.Binder;
@@ -17,6 +19,31 @@ namespace BogDb.Core.Binder;
 public abstract class Expression
 {
     public ExpressionType ExpressionType { get; }
+    // Known fields of a struct literal, carried through projections for bind-time validation.
+    internal IReadOnlyDictionary<string, Expression>? StructFields { get; init; }
+    internal Expression? KnownListElement { get; init; }
+
+    // Retain static shape information only when it applies to every possible value.
+    internal static Expression? CommonShape(IEnumerable<Expression?> values)
+    {
+        using var iterator = values.GetEnumerator();
+        if (!iterator.MoveNext()) return null;
+        var first = iterator.Current;
+        if (first?.StructFields == null && first?.KnownListElement == null) return null;
+        while (iterator.MoveNext())
+            if (!SameShape(first, iterator.Current)) return null;
+        return first;
+    }
+
+    private static bool SameShape(Expression? a, Expression? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null || !SameShape(a.KnownListElement, b.KnownListElement)) return false;
+        if (a.StructFields == null || b.StructFields == null) return a.StructFields == b.StructFields;
+        return a.StructFields.Count == b.StructFields.Count && a.StructFields.All(pair =>
+            b.StructFields.TryGetValue(pair.Key, out var field) && SameShape(pair.Value, field));
+    }
+
     internal virtual bool ContainsAggregate => false;
     
     // Core property ensuring semantic evaluation bounds at planner phase

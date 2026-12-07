@@ -38,45 +38,8 @@ public sealed class FilterPushDownRule : LogicalRule
             changed |= PushDownRecursive(current.GetChild(i), current, plan);
         }
 
-        // Optimization 1: if current is PROJECTION, and child is FILTER, swap them.
-        if (current.OperatorType == LogicalOperatorType.LOGICAL_PROJECTION && current.GetNumChildren() == 1)
-        {
-            var child = current.GetChild(0);
-            if (child.OperatorType == LogicalOperatorType.LOGICAL_FILTER)
-            {
-                var filter = (LogicalFilter)child;
-                
-                // Swap the pointers
-                var filterChild = filter.GetChild(0);
-                
-                // PROJECTION points to SCAN
-                current.Children[0] = filterChild;
-                
-                // FILTER points to PROJECTION
-                filter.SetChild(current);
-
-                // Update parent to point to FILTER instead of PROJECTION
-                if (parent != null)
-                {
-                    for (int i = 0; i < parent.Children.Count; i++)
-                    {
-                        if (parent.Children[i] == current)
-                        {
-                            parent.Children[i] = filter;
-                            break;
-                        }
-                    }
-                }
-                else if (plan.LastOperator == current)
-                {
-                    plan.LastOperator = filter;
-                }
-                
-                changed = true;
-            }
-        }
-
-        // Optimization 2: if current is FILTER and child is SCAN_NODE, push predicate into scan.
+        // Absorb adjacent scan predicates. Moving a filter above a projection would
+        // evaluate the projection on rejected rows and could overwrite predicate inputs.
         if (current.OperatorType == LogicalOperatorType.LOGICAL_FILTER && current.GetNumChildren() == 1)
         {
             var child = current.GetChild(0);

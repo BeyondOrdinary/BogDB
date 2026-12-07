@@ -57,6 +57,13 @@ public class BoundCreateRelTable : BoundCreateTableBase
     }
 }
 
+internal sealed class BoundCreateSequence(Function.Sequence.SequenceDefinition definition) : BoundStatement(StatementType.CREATE_SEQUENCE)
+{
+    public Function.Sequence.SequenceDefinition Definition { get; } = definition;
+}
+
+internal sealed class BoundDropSequence() : BoundStatement(StatementType.DROP);
+
 public class BoundDropTable : BoundStatement
 {
     public ulong TableId { get; }

@@ -11,6 +11,22 @@ namespace BogDb.Core.Function.Struct;
 /// </summary>
 internal static class StructFunctions
 {
+    internal static object? Extract(object?[] args, Catalog.Catalog? catalog)
+    {
+        if (args.Length < 2 || TypeCoercionHelper.ToBogDbString(args[1]) is not string key) return null;
+        // Graph rows store only supplied values. The table schema also includes nullable properties.
+        var owner = args[0] switch
+        {
+            Main.NodeProperties node => node.TableName,
+            Main.RelationshipValue rel => rel.Row.TableName,
+            _ => null
+        };
+        if (owner != null && args[0] is IDictionary<string, object> properties &&
+            !properties.ContainsKey(key) && catalog?.GetTableEntry(owner)?.ContainsProperty(key) == true)
+            return null;
+        return List.SubscriptFunctions.GetField(args[0], key);
+    }
+
     internal static void Register(IDictionary<string, Func<object?[], object?>> r)
     {
         r["struct_pack"] = a =>
@@ -39,12 +55,7 @@ internal static class StructFunctions
 
         // Kùzu parity: a field is found by name ignoring case (an exact match wins), in any
         // string-keyed dictionary: struct and map literals, parameter maps, nodes, relationships.
-        r["struct_extract"] = a =>
-        {
-            if (a.Length < 2) return null;
-            var key = TypeCoercionHelper.ToBogDbString(a[1]);
-            return key == null ? null : List.SubscriptFunctions.GetField(a[0], key);
-        };
+        r["struct_extract"] = a => Extract(a, null);
 
         r["keys"] = a =>
         {

@@ -26,13 +26,19 @@ public class Binder
     private readonly Dictionary<string, LogicalTypeID> _parameterExpectedTypes = new(StringComparer.OrdinalIgnoreCase);
     public Catalog.Catalog Catalog => _catalog;
     public IReadOnlyDictionary<string, LogicalTypeID> ParameterExpectedTypes => _parameterExpectedTypes;
+    internal Main.BogDatabase? Database { get; }
     private int _lastExpressionId;
 
     public Binder(
         Catalog.Catalog catalog,
         Func<string, List<string>>? csvHeaderReader = null,
         Func<string, Extension.ExtensionOption?>? extensionOptionResolver = null)
+        : this(catalog, csvHeaderReader, extensionOptionResolver, null) { }
+
+    public Binder(Catalog.Catalog catalog, Func<string, List<string>>? csvHeaderReader,
+        Func<string, Extension.ExtensionOption?>? extensionOptionResolver, Main.BogDatabase? database)
     {
+        Database = database;
         _catalog = catalog;
         _csvHeaderReader = csvHeaderReader;
         _extensionOptionResolver = extensionOptionResolver;
@@ -52,6 +58,8 @@ public class Binder
                 return BindCopyFrom((CopyFrom)statement);
             case StatementType.CREATE_TABLE:
                 return BindCreateTable((DdlStatement)statement);
+            case StatementType.DROP when statement is DropSequenceStatement:
+                return new BoundDropSequence();
             case StatementType.DROP:
                 return BindDropTable((DropTable)statement);
             case StatementType.ALTER:
@@ -73,8 +81,7 @@ public class Binder
             case StatementType.STANDALONE_CALL:
                 return BindStandaloneCall((StandaloneCall)statement);
             case StatementType.CREATE_SEQUENCE:
-                throw new NotSupportedException(
-                    "CREATE SEQUENCE is recognized by the parser but not yet implemented in the execution engine.");
+                return new BoundCreateSequence(Function.Sequence.SequenceDefinition.From((CreateSequenceStatement)statement));
             case StatementType.CREATE_TYPE:
                 throw new NotSupportedException(
                     "CREATE TYPE is recognized by the parser but not yet implemented in the execution engine.");
@@ -223,15 +230,19 @@ public class Binder
     public BoundRegularQuery BindQuery(RegularQuery query)
         => BindQuery(query, preserveInitialScope: false);
 
-    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope)
+    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope, bool requireImportingWith = false)
     {
         var bound = new BoundRegularQuery();
         bound.SetIsProfile(query.GetIsProfile());
+        var imports = preserveInitialScope ? Scope.TakeSnapshot() : null;
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
         {
-            if (i > 0 || !preserveInitialScope)
+            var single = query.GetSingleQuery(i);
+            if (imports != null && ((!requireImportingWith && i == 0) || single.Clauses.FirstOrDefault() is WithClause))
+                Scope.Restore(imports);
+            else
                 Scope.Clear();
-            var normalizedSingle = BindSingleQuery(query.GetSingleQuery(i));
+            var normalizedSingle = BindSingleQuery(single);
             bound.AddSingleQuery(normalizedSingle, i > 0 && query.GetIsUnionAll(i - 1));
         }
         return bound;
@@ -278,13 +289,31 @@ public class Binder
         var boundFuncExpr = ExpressionBinder.BindExpression(clause.FunctionExpression);
         
         var outVars = new List<Expression>();
-        foreach (var yieldVar in clause.YieldVariables)
+        var yields = clause.YieldVariables.Cast<ParsedVariableExpression>();
+        var functionName = clause.FunctionExpression.FunctionName;
+        var columns = Database == null
+            ? GraphDataScience.GdsRegistry.GetOutputColumns(functionName)
+            : Database.GetTableFunctionColumns(functionName);
+        var projectAll = clause.YieldAll || (clause.YieldVariables.Count == 0 && !Scope.GetAllNames().Any());
+        if (projectAll && columns != null)
+            yields = columns.Select(column => new ParsedVariableExpression(column, column));
+        else if (projectAll)
         {
-            // The yieldVar is stored as ParsedVariableExpression natively
-            var parsedVar = (ParsedVariableExpression)yieldVar;
-            var boundVar = new VariableExpression(parsedVar.VariableName, LogicalTypeID.ANY);
-            outVars.Add(boundVar);
-            Scope.AddExpression(parsedVar.VariableName, boundVar);
+            var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName));
+            outVars.Add(slot);
+            Scope.AddExpression(slot.VariableName, slot);
+        }
+
+        foreach (var variable in yields)
+        {
+            var name = variable.HasAlias() ? variable.GetAlias() : variable.VariableName;
+            var column = columns == null ? variable.VariableName :
+                columns.FirstOrDefault(c => c.Equals(variable.VariableName, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException($"Table function {functionName} has no output column '{variable.VariableName}'.");
+            var source = new VariableExpression(column, LogicalTypeID.ANY);
+            source.SetAlias(name);
+            outVars.Add(source);
+            Scope.AddExpression(name, new VariableExpression(name, LogicalTypeID.ANY));
         }
 
         Expression? wherePredicate = null;
@@ -312,12 +341,17 @@ public class Binder
             // `WITH n AS m RETURN m.age` still carries the underlying graph binding.
             var scopeExpr =
                 item.Expression is VariableExpression variableExpr &&
-                (variableExpr.QueryNode != null ||
+                (variableExpr is DynamicYieldExpression ||
+                 variableExpr.QueryNode != null ||
                  variableExpr.QueryRel != null ||
                  variableExpr.DataType == LogicalTypeID.NODE ||
                  variableExpr.DataType == LogicalTypeID.REL)
                     ? item.Expression
-                    : new VariableExpression(item.ColumnName, item.Expression.DataType);
+                    : new VariableExpression(item.ColumnName, item.Expression.DataType)
+                    {
+                        StructFields = item.Expression.StructFields,
+                        KnownListElement = item.Expression.KnownListElement
+                    };
             Scope.AddExpression(item.ColumnName, scopeExpr);
         }
 
@@ -336,7 +370,11 @@ public class Binder
         var expr = ExpressionBinder.BindExpression(unwindClause.Expression);
         // Register the alias as a scalar variable placeholder — PhysicalUnwind populates it
         // at runtime via context.CurrentScalarBindings[alias] = currentElement.
-        var aliasVar = new VariableExpression(unwindClause.Alias, Common.LogicalTypeID.ANY);
+        var aliasVar = new VariableExpression(unwindClause.Alias, Common.LogicalTypeID.ANY)
+        {
+            StructFields = expr.KnownListElement?.StructFields,
+            KnownListElement = expr.KnownListElement?.KnownListElement
+        };
         Scope.AddExpression(unwindClause.Alias, aliasVar);
         return new BoundUnwindClause(expr, unwindClause.Alias);
     }
@@ -346,29 +384,31 @@ public class Binder
         // Save the current outer scope so we can detect correlation
         var outerScopeNames = new HashSet<string>(Scope.GetAllNames(), StringComparer.OrdinalIgnoreCase);
 
-        // Detect correlated variables: if the inner query's first SingleQuery starts
-        // with a WITH clause that references outer-scope variables, those are correlations.
+        // Each UNION branch can import enclosing variables through its leading WITH.
         var correlatedVars = new List<string>();
         var correlatedVarInfos = new List<CorrelatedVarInfo>();
         var innerQuery = callSubquery.InnerQuery;
 
-        if (innerQuery.GetNumSingleQueries() > 0)
+        for (int branch = 0; branch < innerQuery.GetNumSingleQueries(); branch++)
         {
-            var firstSingle = innerQuery.GetSingleQuery(0);
-            if (firstSingle.Clauses.FirstOrDefault() is WithClause leadingWith)
+            var single = innerQuery.GetSingleQuery(branch);
+            if (single.Clauses.FirstOrDefault() is WithClause leadingWith)
             {
                 // The leading WITH clause imports outer variables
                 foreach (var expr in leadingWith.ProjectionBody.ProjectionExpressions)
                 {
-                    // Simple variable reference — the variable name is the correlation
-                    if (expr is ParsedVariableExpression pve &&
-                        outerScopeNames.Contains(pve.VariableName))
+                    IEnumerable<string> imports = expr switch
                     {
-                        correlatedVars.Add(pve.VariableName);
-
-                        // Resolve metadata: node label and primary key property name
-                        var varInfo = ResolveCorrelatedVarInfo(pve.VariableName);
-                        correlatedVarInfos.Add(varInfo);
+                        ParsedStarExpression => outerScopeNames,
+                        ParsedVariableExpression variable when outerScopeNames.Contains(variable.VariableName) ||
+                            outerScopeNames.Any(DynamicYieldExpression.IsSlot) => [variable.VariableName],
+                        _ => []
+                    };
+                    foreach (var name in imports)
+                    {
+                        if (correlatedVars.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+                        correlatedVars.Add(name);
+                        correlatedVarInfos.Add(ResolveCorrelatedVarInfo(name));
                     }
                 }
             }
@@ -381,7 +421,7 @@ public class Binder
         BoundRegularQuery boundInner;
         try
         {
-            boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true, requireImportingWith: true);
         }
         finally
         {
@@ -397,10 +437,17 @@ public class Binder
             {
                 foreach (var item in sq.ReturnClause!.Items)
                 {
+                    var ordinal = outputColumnNames.Count;
+                    var shape = Expression.CommonShape(Enumerable.Range(0, boundInner.GetNumSingleQueries())
+                        .Select(i => boundInner.GetSingleQuery(i).ReturnClause?.Items.ElementAtOrDefault(ordinal)?.Expression));
                     outputColumnNames.Add(item.ColumnName);
                     // Register output columns in the outer scope for downstream clauses
-                    var outVar = new VariableExpression(item.ColumnName, item.Expression.DataType);
-                    Scope.AddExpression(item.ColumnName, outVar);
+                    var outVar = new VariableExpression(item.ColumnName, item.Expression.DataType)
+                    {
+                        StructFields = shape?.StructFields,
+                        KnownListElement = shape?.KnownListElement
+                    };
+                    Scope.AddExpression(item.ColumnName, item.Expression is DynamicYieldExpression slot ? slot : outVar);
                 }
             }
         }
@@ -449,7 +496,11 @@ public class Binder
         }
 
         // Fallback: unknown label/PK — will need heuristic at execution time
-        return new CorrelatedVarInfo(varName, "", "id");
+        return new CorrelatedVarInfo(varName, "", "id")
+        {
+            InferredField = Scope.Contains(varName) ? null :
+                new DynamicYieldField(varName, Scope.GetAllNames().Where(DynamicYieldExpression.IsSlot).ToArray())
+        };
     }
 
 
@@ -899,7 +950,7 @@ public class Binder
             prior = Scope.GetExpression(name);
             Scope.RemoveExpression(name);
         }
-        Scope.AddExpression(name, expression);
+        Scope.AddLocalExpression(name, expression);
         return prior;
     }
 
@@ -907,7 +958,7 @@ public class Binder
     {
         Scope.RemoveExpression(name);
         if (prior != null)
-            Scope.AddExpression(name, prior);
+            Scope.AddLocalExpression(name, prior);
     }
 
     private List<QueryRelConnection> BuildAllowedConnections(
@@ -1063,6 +1114,8 @@ public class Binder
                     var variable = item.Expression as VariableExpression;
                     var projected = new ProjectedColumnExpression(name, item.Expression.DataType, i)
                     {
+                        StructFields = item.Expression.StructFields,
+                        KnownListElement = item.Expression.KnownListElement,
                         QueryNode = variable?.QueryNode,
                         QueryRel = variable?.QueryRel
                     };
@@ -1074,7 +1127,7 @@ public class Binder
                     else
                     {
                         priorBindings.Add(name, null);
-                        Scope.AddExpression(name, projected);
+                        Scope.AddLocalExpression(name, projected);
                     }
                 }
 
