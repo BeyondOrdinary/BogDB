@@ -283,6 +283,11 @@ internal static class ExpressionExecutionHelper
         // ── Eager argument evaluation for all remaining functions ──────────────
         var args = func.Arguments.Select(a => TypeCoercionHelper.Normalize(Evaluate(a, context))).ToArray();
 
+        // receiver.key: Kùzu checks the receiver's type when binding (ExpressionUtil::validateDataType);
+        // BogDB does not type values when binding, so the check is made on the value.
+        if (func.FieldReceiver != null && args.Length > 0)
+            Function.List.SubscriptFunctions.ValidateFieldReceiver(func.FieldReceiver, args[0]);
+
         // ── Delegate to the central function registry ──────────────────────────
         if (context.Database?.ScalarFunctionRegistry.TryGetContextAware(name, out var contextAwareScalar) == true)
             return contextAwareScalar(func, args, context);

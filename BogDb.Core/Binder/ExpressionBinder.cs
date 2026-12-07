@@ -199,7 +199,10 @@ public class ExpressionBinder
         return new BoundFunctionExpression(
             "struct_extract",
             [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
-            LogicalTypeID.ANY);
+            LogicalTypeID.ANY)
+        {
+            FieldReceiver = parsedProperty.GetChildExpression().GetRawName()
+        };
     }
 
     public Expression BindLiteralExpression(ParsedLiteralExpression literal)

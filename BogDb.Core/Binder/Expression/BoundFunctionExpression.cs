@@ -13,6 +13,12 @@ public sealed class BoundFunctionExpression : Expression
     public IReadOnlyList<Expression> Arguments { get; }
     public bool IsAggregate { get; init; }
     public bool IsDistinct { get; init; }
+
+    /// <summary>
+    /// For <c>receiver.key</c> bound to <c>struct_extract</c>: the receiver's source text, for
+    /// Kùzu's error when the receiver is not a map, node or relationship.
+    /// </summary>
+    internal string? FieldReceiver { get; init; }
     internal override bool ContainsAggregate => IsAggregate || Arguments.Any(arg => arg.ContainsAggregate);
 
     public BoundFunctionExpression(string functionName, IReadOnlyList<Expression> arguments, LogicalTypeID returnType)
