@@ -33,7 +33,8 @@ internal static class ListFunctions
         // ── Predicates ─────────────────────────────────────────────────────────
         r["list_contains"] = a =>
         {
-            var list = AsList(a, 0); if (list == null || a.Length < 2) return null;
+            // Kùzu parity: a null list or a null element gives null (null IN [1, 2] is null).
+            var list = AsList(a, 0); if (list == null || a.Length < 2 || a[1] == null) return null;
             var val = a[1];
             return (object?)list.Any(x => StructuralEquals(x, val));
         };
