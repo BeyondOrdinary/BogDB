@@ -1631,7 +1631,9 @@ public class Transformer
         if (ctx.EscapedSymbolicName() != null)
         {
             var escaped = ctx.EscapedSymbolicName().GetText();
-            return escaped.Substring(1, escaped.Length - 2).Replace("``", "`");
+            // Kùzu parity (Transformer::transformSymbolicName): strip the outer backticks only.
+            // A doubled backtick inside stays doubled: `a``b` names "a``b".
+            return escaped.Substring(1, escaped.Length - 2);
         }
         return ctx.GetText();
     }

@@ -43,6 +43,21 @@ internal static class SubscriptFunctions
     private static readonly string[] ExtractSignatures =
         ["(LIST,INT64) -> ANY", "(STRING,INT64) -> STRING", "(ARRAY,INT64) -> ANY"];
 
+    private static readonly string[] StructExtractSignatures =
+        ["(STRUCT,STRING) -> ANY", "(NODE,STRING) -> ANY", "(REL,STRING) -> ANY"];
+
+    /// <summary>
+    /// Kùzu parity: <c>receiver.key</c> needs a node, relationship or struct (a map here).
+    /// Same message as Kùzu's ExpressionUtil::validateDataType.
+    /// </summary>
+    internal static void ValidateFieldReceiver(string receiver, object? value)
+    {
+        value = TypeCoercionHelper.Normalize(value);
+        if (value != null && value is not IDictionary)
+            throw new InvalidOperationException(
+                $"{receiver} has data type {TypeName(value)} but (NODE,REL,STRUCT,ANY) was expected.");
+    }
+
     private static readonly string[] SliceSignatures =
         ["(LIST,INT64,INT64) -> LIST", "(ARRAY,INT64,INT64) -> LIST", "(STRING,INT64,INT64) -> STRING"];
 
@@ -163,7 +178,7 @@ internal static class SubscriptFunctions
             case null:
                 return null;
             default:
-                throw new InvalidOperationException($"Cannot read field '{name}' from a value of type {TypeName(container)}.");
+                throw Mismatch("STRUCT_EXTRACT", StructExtractSignatures, container, name);
         }
     }
 

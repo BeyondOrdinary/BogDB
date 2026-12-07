@@ -460,7 +460,8 @@ public sealed class Planner
             case BoundFunctionExpression function:
                 return new BoundFunctionExpression(function.FunctionName, function.Arguments.Select(Lift).ToList(), function.DataType)
                 {
-                    IsDistinct = function.IsDistinct
+                    IsDistinct = function.IsDistinct,
+                    FieldReceiver = function.FieldReceiver
                 };
             case BoundComparisonExpression comparison:
                 return new BoundComparisonExpression(comparison.ExpressionType, Lift(comparison.Left), Lift(comparison.Right));
@@ -2606,6 +2607,14 @@ public sealed class Planner
 
         if (string.Equals(function.FunctionName, "case", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(function.FunctionName, "case_simple", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // receiver.key on something that is not a map is an error, raised (with the receiver's
+        // text) when evaluated; leave it to run time.
+        if (function.FieldReceiver != null && args.Length > 0 &&
+            args[0] != null && args[0] is not System.Collections.IDictionary)
         {
             return false;
         }

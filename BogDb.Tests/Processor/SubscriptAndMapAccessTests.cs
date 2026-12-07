@@ -423,11 +423,38 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
         Assert.Contains("INT64", Error("UNWIND [{name:1},12] AS n RETURN n.name"));
     }
 
+    [Fact]
+    public void FieldAccessOnANonMap_FailsWithKuzusMessages()
+    {
+        // receiver.key: Kùzu's ExpressionUtil::validateDataType.
+        Assert.Equal("x has data type INT64 but (NODE,REL,STRUCT,ANY) was expected.",
+            Error("WITH 5 AS x RETURN x.a"));
+        Assert.Equal("m.a has data type INT64[] but (NODE,REL,STRUCT,ANY) was expected.",
+            Error("WITH {a: [1, 2]} AS m RETURN m.a.b"));
+        Assert.Equal("null", Single("WITH null AS x RETURN x.a"));
+
+        // struct_extract() called directly: Kùzu's function match failure.
+        Assert.Equal("Function STRUCT_EXTRACT did not receive correct arguments:\n" +
+                     "Actual:   (INT64,STRING)\n" +
+                     "Expected: (STRUCT,STRING) -> ANY\n" +
+                     "          (NODE,STRING) -> ANY\n" +
+                     "          (REL,STRING) -> ANY",
+            Error("RETURN struct_extract(5, 'a')"));
+    }
+
     [Theory]
     [InlineData("UNWIND [{name:3}] AS `some map` RETURN `some map`.name")]
     [InlineData("WITH {`some key`:3} AS m RETURN m.`some key`")]
-    [InlineData("WITH {`some``key`:3} AS m RETURN struct_extract(m,'some`key')")]
+    [InlineData("WITH {`some``key`:3} AS m RETURN struct_extract(m,'some``key')")]
+    [InlineData("WITH {`some``key`:3} AS m RETURN m.`some``key`")]
     public void EscapedMapNames_UseDecodedIdentifiers(string query) => Assert.Equal("3", Single(query));
+
+    [Fact]
+    public void EscapedNames_KeepDoubledBackticks_AsInKuzu()
+    {
+        // Kùzu strips only the outer backticks (Transformer::transformSymbolicName).
+        Assert.Equal("['some``key'] | null", Single("WITH {`some``key`: 3} AS m RETURN keys(m), struct_extract(m, 'some`key')"));
+    }
 
     [Fact]
     public void SubscriptAndSlice_ConsumeTheCompletedAggregate()
