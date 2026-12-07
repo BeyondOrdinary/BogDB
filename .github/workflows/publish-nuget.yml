@@ -10,6 +10,10 @@ on:
         description: "Package version, for example 0.1.0-alpha.1"
         required: true
         type: string
+      ref:
+        description: "Tag or commit to build, for example v1.5.0. Leave empty to build the branch the run starts from."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -18,10 +22,17 @@ jobs:
   publish:
     name: Pack and Publish
     runs-on: ubuntu-latest
+    # id-token lets NuGet/login exchange this run's GitHub OIDC token for a
+    # short-lived NuGet.org API key (trusted publishing).
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       # Both SDKs: libraries and tests target net9.0 and net10.0, and the test
       # step runs the suite once per framework, which needs both runtimes.
@@ -67,14 +78,17 @@ jobs:
             dotnet pack "$project" --configuration Release --no-build --output artifacts/nuget /p:PackageVersion=${{ steps.version.outputs.version }}
           done < eng/package-projects.txt
 
+      # Trusted publishing: nuget.org has a policy for this repository and this
+      # workflow file, owned by the nuget.org account below. The key it returns
+      # lasts about an hour, so log in just before pushing.
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: bojake
+
       - name: Publish to NuGet.org
         shell: bash
-        run: |
-          if [[ -z "$NUGET_API_KEY" ]]; then
-            echo "Missing NUGET_API_KEY repository secret." >&2
-            exit 1
-          fi
-
-          dotnet nuget push artifacts/nuget/*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+        run: dotnet nuget push artifacts/nuget/*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
