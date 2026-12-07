@@ -220,8 +220,8 @@ internal sealed class ShowSequencesTableFunction : ITableFunction
         var db = TableFunctionRuntimeContext.CurrentDatabase;
         if (db == null) yield break;
 
-        // Emit in-memory auto-created sequences from SequenceFunctions
-        foreach (var (name, currentValue) in Sequence.SequenceFunctions.GetActiveSequences().OrderBy(s => s.name))
+        // Emit this database's auto-created sequences
+        foreach (var (name, _) in db.Sequences.Snapshot())
         {
             yield return new Dictionary<string, object?>
             {

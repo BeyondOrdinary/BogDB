@@ -1728,6 +1728,8 @@ public class BogDatabase : IDisposable
     public Extension.StandaloneTableFunctionRegistry StandaloneTableFunctionRegistry { get; }
     /// <summary>Registry of scalar functions registered by loaded extensions.</summary>
     public Extension.ScalarFunctionRegistry ScalarFunctionRegistry { get; }
+    /// <summary>This database's sequence counters (nextval/currval/setval, SHOW_SEQUENCES).</summary>
+    internal Function.Sequence.SequenceStore Sequences { get; } = new();
     public Extension.ExtensionManager ExtensionManager { get; }
 
     private readonly bool _isInMemory;
@@ -2618,6 +2620,7 @@ public class BogDatabase : IDisposable
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
+        Function.Sequence.SequenceFunctions.RegisterFor(ScalarFunctionRegistry, Sequences);
     }
 
     /// <summary>

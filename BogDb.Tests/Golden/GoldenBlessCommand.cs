@@ -13,7 +13,6 @@ using Xunit.Abstractions;
 namespace BogDb.Tests.Golden;
 
 [Trait("Category", "GoldenBless")]
-[Collection(SequenceStateCollection.Name)]
 public class GoldenBlessCommand(ITestOutputHelper output)
 {
     private static readonly string RepoRoot = FindRepoRoot();

@@ -121,6 +121,15 @@ public sealed class CopyNode : PhysicalOperator
                     props[_propertyNames[c]] = cell != null ? ParseCell(cell, type) : string.Empty;
                 }
 
+                // A key may appear once, in the file and in the table (as Kùzu requires). Upsert
+                // used to keep the last row silently. Earlier rows of this COPY are visible to the
+                // lookup, and the statement's transaction rolls them back when this throws.
+                var exists = context.Transaction.IsWriteTransaction()
+                    ? table.TryGetProperties(context.Transaction, id, out _)
+                    : table.TryGetProperties(id, out _);
+                if (exists)
+                    throw new InvalidOperationException(Update.PrimaryKeyHelper.DuplicateKeyMessage(id));
+
                 if (context.Transaction.IsWriteTransaction())
                     table.Upsert(context.Transaction, id, props);
                 else

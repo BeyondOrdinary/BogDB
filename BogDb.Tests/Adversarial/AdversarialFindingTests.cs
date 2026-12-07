@@ -369,8 +369,11 @@ public class AdversarialFindingTests
         using var conn = Mem(out var db); using (db)
         {
             Ok(conn.Query("CREATE NODE TABLE N(id INT64 PRIMARY KEY, name STRING)"));
-            foreach (var n in new[] { "Alice", "Bob", "Carol" })
-                Ok(conn.Query($"CREATE (:N {{id:{n.Length}, name:'{n}'}})"));
+            // Distinct keys: keying on n.Length gave Alice and Carol the same id, which only
+            // passed while CREATE silently overwrote an existing node.
+            var names = new[] { "Alice", "Bob", "Carol" };
+            for (var i = 0; i < names.Length; i++)
+                Ok(conn.Query($"CREATE (:N {{id:{i + 1}, name:'{names[i]}'}})"));
 
             var r = conn.Query("MATCH (n:N) RETURN max(n.name) AS m");
             Assert.True(r.IsSuccess, "max() over STRING failed: " + r.ErrorMessage);
