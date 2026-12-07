@@ -10,7 +10,7 @@ RETURN list_element(list_concat([1, 2], [3, 4]), 3) AS fourth,
        list_contains([1, 2, 3, 4], 2) AS has_two;
 
 -- QUERY: map_extract_scalar
-RETURN list_element(map_extract(map(['name', 'age'], ['alice', 30]), 'age'), 0) AS age;
+RETURN list_element(map_extract(map(['name', 'age'], ['alice', 30]), 'age'), 1) AS age;
 
 -- QUERY: struct_extract_scalar
 RETURN struct_extract(struct_pack('name', 'alice', 'age', 30), 'name') AS name,
@@ -26,13 +26,13 @@ RETURN struct_extract(s, 'name') AS name, struct_extract(s, 'score') AS score OR
 
 -- QUERY: unwind_list_of_maps
 UNWIND [map(['id', 'name'], [1, 'a']), map(['id', 'name'], [2, 'b'])] AS m
-RETURN list_element(map_extract(m, 'id'), 0) AS id,
-       list_element(map_extract(m, 'name'), 0) AS name
+RETURN list_element(map_extract(m, 'id'), 1) AS id,
+       list_element(map_extract(m, 'name'), 1) AS name
 ORDER BY id;
 
 -- QUERY: nested_map_list_access
 WITH map(['tags'], [[ 'red', 'blue' ]]) AS m
-RETURN list_element(list_element(map_extract(m, 'tags'), 0), 1) AS second_tag;
+RETURN list_element(list_element(map_extract(m, 'tags'), 1), 1) AS second_tag;
 
 -- QUERY: struct_literal_extract
 RETURN struct_extract({name:'alice', age:30}, 'name') AS name,

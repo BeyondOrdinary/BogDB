@@ -29,7 +29,7 @@ internal static class SubscriptFunctions
 
     internal static void Register(IDictionary<string, Func<object?[], object?>> r)
     {
-        r[Subscript] = a => a.Length < 2 ? null : Extract(a[0], a[1]);
+        r[Subscript] = a => Extract(a, "LIST_EXTRACT");
         r[Slice] = a => a.Length < 3 ? null : SliceOf(a[0], a[1], a[2]);
     }
 
@@ -41,20 +41,31 @@ internal static class SubscriptFunctions
         ["(LIST,INT64,INT64) -> LIST", "(ARRAY,INT64,INT64) -> LIST", "(STRING,INT64,INT64) -> STRING"];
 
     /// <summary>
+    /// <paramref name="arguments"/> as passed to <paramref name="function"/> (LIST_EXTRACT or its
+    /// alias LIST_ELEMENT, named as Kùzu names it in errors): exactly a container and a position.
+    /// </summary>
+    internal static object? Extract(object?[] arguments, string function)
+    {
+        if (arguments.Length != 2)
+            throw Mismatch(function, ExtractSignatures, arguments);
+        return Extract(arguments[0], arguments[1], function);
+    }
+
+    /// <summary>
     /// Kùzu parity: LIST_EXTRACT (src/include/function/list/functions/list_extract_function.h).
     /// Lists: a 1-based position, negative from the end; 0 and positions past either end fail.
     /// Strings: the character at the position; 0 or past the end gives '', and a negative position
     /// past the start gives the first character. Anything else, or a non-integer position, fails.
     /// A null list or position gives null.
     /// </summary>
-    internal static object? Extract(object? container, object? position)
+    internal static object? Extract(object? container, object? position, string function = "LIST_EXTRACT")
     {
         container = TypeCoercionHelper.Normalize(container);
         position = TypeCoercionHelper.Normalize(position);
         if ((container != null && container is not string && !IsList(container)) ||
             (position != null && position is not long))
         {
-            throw Mismatch("LIST_EXTRACT", ExtractSignatures, container, position);
+            throw Mismatch(function, ExtractSignatures, container, position);
         }
 
         if (container == null || position == null) return null;

@@ -25,8 +25,12 @@ Behavior-affecting — review before upgrading:
     result of `IN` and fails; write `x IN (list[2..3])`.
 
   Subscripts used to be ignored (see Fixed), so queries ported from Neo4j that index from 0
-  should be checked. The `list_extract`/`list_element` functions are unchanged: position 0
-  still returns the first element, and an out-of-range position returns null.
+  should be checked.
+- **`list_extract()` and `list_element()` are Kùzu's `LIST_EXTRACT`**, the same function as
+  `x[i]`, with the same errors. Position 0 used to return the first element and is now an error,
+  and an out-of-range position used to return null and is now an error. A string now gives a
+  character (it gave null), and anything else but a list fails. Queries that used 0 for the first
+  element should use 1.
 - **Cypher `CREATE` adds a relationship on every execution.** Repeating it for the same
   type and endpoints now produces parallel edges, each with its own properties. A traversal
   returns one match per edge, and `SET` or `DELETE` on a matched edge affects that edge alone.

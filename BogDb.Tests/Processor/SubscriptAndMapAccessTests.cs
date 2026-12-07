@@ -215,6 +215,23 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     }
 
     [Fact]
+    public void ListExtractAndListElement_AreTheSubscript()
+    {
+        // Kùzu test/test_files/function/list.test: LIST_ELEMENT is an alias of LIST_EXTRACT, the
+        // function x[i] parses to. Errors name the function as it was called.
+        Assert.Equal("8 | 2 | 5 | 'h'", Single("RETURN list_extract([5, 2, 8], -1), list_element([5, 2, 8], 2), list_extract([5, 2, 8], -3), list_element('hello', 1)"));
+        Assert.Equal("List extract takes 1-based position.", Error("RETURN list_extract([5, 2, 8], 0)"));
+        Assert.Equal("List extract takes 1-based position.", Error("RETURN list_element([5, 2, 8], 0)"));
+        Assert.Equal("list_extract(list, index): index=4 is out of range.", Error("RETURN list_element([5, 2, 8], 4)"));
+        Assert.Equal("list_extract(list, index): index=-4 is out of range.", Error("RETURN list_extract([5, 2, 8], -4)"));
+        Assert.StartsWith("Function LIST_ELEMENT did not receive correct arguments:\nActual:   (BOOL,INT64)\n",
+            Error("RETURN list_element(true, 1)"));
+        Assert.StartsWith("Function LIST_EXTRACT did not receive correct arguments:\nActual:   (INT64[])\n",
+            Error("RETURN list_extract([5, 2, 8])"));
+        Assert.Equal("null | null", Single("RETURN list_extract(null, 1), list_element([1, 2], null)"));
+    }
+
+    [Fact]
     public void Subscript_WithANonIntegerPosition_Fails()
     {
         // Kùzu test/test_files/tck/expressions/list/List1.test, Scenario8.
