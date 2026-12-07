@@ -11,6 +11,7 @@ public sealed class BoundSubqueryExpression : Expression
 {
     public SubqueryType SubqueryType { get; }
     public BoundRegularQuery BoundQuery { get; }
+    internal IReadOnlySet<string> OuterScope { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
     public BoundSubqueryExpression(SubqueryType type, BoundRegularQuery boundQuery, string rawName)
         : base(ExpressionType.SUBQUERY, type == SubqueryType.EXISTS ? LogicalTypeID.BOOL : LogicalTypeID.INT64)

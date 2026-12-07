@@ -43,6 +43,20 @@ public sealed class PhysicalInsert : PhysicalOperator
         }
     }
 
+    private static object? ResolveEndpoint(
+        QueryNode? node, Dictionary<QueryNode, object> createdNodeIds, ExecutionContext context)
+    {
+        if (node == null)
+            return null;
+        if (createdNodeIds.TryGetValue(node, out var created))
+            return created;
+        if (!string.IsNullOrEmpty(node.VariableName) &&
+            context.CurrentVariableIds != null &&
+            context.CurrentVariableIds.TryGetValue(node.VariableName, out var bound))
+            return bound;
+        return null;
+    }
+
     public override bool GetNextTuple(ExecutionContext context)
     {
         // CREATE runs one row at a time. When there is an upstream source (e.g. MATCH ... CREATE) the
@@ -66,6 +80,10 @@ public sealed class PhysicalInsert : PhysicalOperator
         {
             return false;
         }
+
+        // Nodes created for this row, by pattern node. An unnamed node such as the target of
+        // CREATE (a)-[:R]->(:N {id: 1}) has no variable to look up its id by.
+        var createdNodeIds = new Dictionary<QueryNode, object>(ReferenceEqualityComparer.Instance);
 
         foreach (var node in _nodes)
         {
@@ -127,6 +145,8 @@ public sealed class PhysicalInsert : PhysicalOperator
             // Populate any registered property indexes via the canonical db method.
             _database.UpdateNodeIndexes(tableName, context.Transaction, idValue, properties, table);
 
+            createdNodeIds[node] = idValue;
+
             // Bind variable to context so downstream operators see it
             if (!string.IsNullOrEmpty(node.VariableName))
             {
@@ -151,22 +171,18 @@ public sealed class PhysicalInsert : PhysicalOperator
                 }
             }
 
-             // Note: we'd normally extract src/dst IDs from the bound rel.
-             // For now, generating a surrogate relationship ID.
-            object fromId = Guid.NewGuid().ToString();
-            object toId = Guid.NewGuid().ToString();
+            // Endpoints are nodes created above for this row, or nodes bound by earlier clauses.
+            // There used to be a random-GUID fallback, which stored an edge to a node that does
+            // not exist: invisible to every pattern, and silently lost.
+            var fromId = ResolveEndpoint(rel.SrcNode, createdNodeIds, context)
+                ?? throw new InvalidOperationException(
+                    $"Cannot create relationship in table '{tableName}': its source node is not bound.");
+            var toId = ResolveEndpoint(rel.DstNode, createdNodeIds, context)
+                ?? throw new InvalidOperationException(
+                    $"Cannot create relationship in table '{tableName}': its target node is not bound.");
 
-            // Because UpsertRelationship does MATCH (a) MATCH (b) MERGE (a)-[r:KNOWS]->(b)
-            // We should pull IDs from context.
-            if (rel.SrcNode != null && !string.IsNullOrEmpty(rel.SrcNode.VariableName) && context.CurrentVariableIds != null)
-            {
-                if (context.CurrentVariableIds.TryGetValue(rel.SrcNode.VariableName, out var val)) fromId = val;
-            }
-            if (rel.DstNode != null && !string.IsNullOrEmpty(rel.DstNode.VariableName) && context.CurrentVariableIds != null)
-            {
-                if (context.CurrentVariableIds.TryGetValue(rel.DstNode.VariableName, out var val)) toId = val;
-            }
-
+            if (rel.Direction == Parser.ArrowDirection.LEFT)
+                (fromId, toId) = (toId, fromId);
             var relId = new Main.EdgeKey(fromId, toId);
 
             // Track inline properties

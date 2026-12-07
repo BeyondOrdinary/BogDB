@@ -140,7 +140,8 @@ internal sealed class ShowFunctionsTableFunction : ITableFunction
         if (db == null) yield break;
 
         // Emit built-in scalar functions
-        foreach (var name in FunctionDispatcher.GetRegisteredNames().OrderBy(n => n))
+        foreach (var name in FunctionDispatcher.GetRegisteredNames()
+                     .Where(n => !List.SubscriptFunctions.IsInternal(n)).OrderBy(n => n))
         {
             yield return new Dictionary<string, object?>
             {

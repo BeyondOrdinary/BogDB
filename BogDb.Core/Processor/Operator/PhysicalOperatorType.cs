@@ -73,5 +73,6 @@ public enum PhysicalOperatorType : byte
     TRANSACTION,
     UNION_ALL_SCAN,
     UNWIND,
-    CALL_SUBQUERY
+    CALL_SUBQUERY,
+    APPLY
 }

@@ -595,20 +595,21 @@ public sealed class SqlToCypherGraphService
             -- PageRank requires iterative computation that SQL is not designed for.
             """,
             """
-            CALL pagerank('ACTED_IN') YIELD node, rank
-            RETURN node.name AS person, rank
+            CALL pagerank() YIELD node, rank
+            RETURN node, rank
             ORDER BY rank DESC
             LIMIT 10;
             """,
             [
                 "CALL invokes a built-in graph algorithm procedure",
                 "YIELD selects which output columns the algorithm returns",
-                "pagerank('REL_TYPE') ranks nodes by structural importance",
-                "wcc('REL_TYPE') assigns each node to a connected component",
+                "pagerank() ranks every node in the graph by structural importance",
+                "node is an internal node id (table:offset); pagerank_score(node) reads its rank back",
+                "wcc() assigns each node to a connected component",
             ],
-            "Try CALL wcc('ACTED_IN') YIELD node, componentId instead",
-            ExpectedRowCount: 0,
-            ExpectedColumns: ["person", "rank"]),
+            "Try CALL wcc() YIELD node, component_id RETURN component_id, count(*) AS size instead",
+            ExpectedRowCount: 10,
+            ExpectedColumns: ["node", "rank"]),
 
         // ── SQL Concepts in Cypher ──────────────────────────────────────────
         new(21, "SQL Concept",

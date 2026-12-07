@@ -67,6 +67,6 @@ public sealed class LogicalAggregate : LogicalOperator
         var keys = _keyItems.Count > 0
             ? $"GROUP BY [{string.Join(", ", _keyItems.Select(k => k.ColumnName))}] "
             : string.Empty;
-        return keys + string.Join(", ", AggregateItems.Select(a => a.ColumnName));
+        return keys + string.Join(", ", AggregateItems.Select(a => a.ColumnName.Length > 0 ? a.ColumnName : a.Expression.ToString()));
     }
 }

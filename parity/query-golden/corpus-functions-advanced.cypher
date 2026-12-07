@@ -2,8 +2,8 @@
 -- Deterministic collection/date-arithmetic scalar coverage.
 
 -- QUERY: list_sort_edges
-RETURN list_element(list_sort(list_creation(10, 2, 9)), 0) AS smallest,
-       list_element(list_reverse_sort(list_creation(10, 2, 9)), 0) AS largest;
+RETURN list_element(list_sort(list_creation(10, 2, 9)), 1) AS smallest,
+       list_element(list_reverse_sort(list_creation(10, 2, 9)), 1) AS largest;
 
 -- QUERY: list_unique_length
 RETURN list_len(list_unique(list_creation(1, 2, 2, 3, 3, 3))) AS len;
@@ -19,7 +19,7 @@ RETURN list_element(list_concat(list_creation('a', 'b'), list_creation('c', 'd')
 RETURN list_element(list_transform(list_creation('alice', 'bob'), 'upper'), 1) AS second_upper;
 
 -- QUERY: map_lookup_and_contains
-RETURN list_element(map_extract(map(list_creation('a', 'b'), list_creation(10, 20)), 'b'), 0) AS value_b,
+RETURN list_element(map_extract(map(list_creation('a', 'b'), list_creation(10, 20)), 'b'), 1) AS value_b,
        map_contains(map(list_creation('a', 'b'), list_creation(10, 20)), 'a') AS has_a;
 
 -- QUERY: struct_extract_and_key_count

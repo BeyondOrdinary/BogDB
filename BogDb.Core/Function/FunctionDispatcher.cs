@@ -33,6 +33,7 @@ internal static class FunctionDispatcher
             String.StringFunctions.Register(_funcs);
             Date.DateFunctions.Register(_funcs);
             List.ListFunctions.Register(_funcs);
+            List.SubscriptFunctions.Register(_funcs);
             Cast.CastFunctions.Register(_funcs);
             Utility.UtilityFunctions.Register(_funcs);
             Blob.BlobFunctions.Register(_funcs);

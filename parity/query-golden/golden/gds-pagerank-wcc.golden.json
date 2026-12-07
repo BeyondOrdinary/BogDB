@@ -12,7 +12,7 @@
       ],
       "rows": [
         [
-          "0"
+          "6"
         ]
       ]
     },
@@ -24,7 +24,11 @@
       "columnNames": [
         "all_positive"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "pagerank_sums_approx_one",
@@ -34,7 +38,11 @@
       "columnNames": [
         "approx_sum"
       ],
-      "rows": []
+      "rows": [
+        [
+          "1"
+        ]
+      ]
     },
     {
       "name": "pagerank_alias",
@@ -46,7 +54,7 @@
       ],
       "rows": [
         [
-          "0"
+          "6"
         ]
       ]
     },
@@ -66,7 +74,11 @@
       "columnNames": [
         "ok"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "pagerank_distinct_nodes",
@@ -78,7 +90,7 @@
       ],
       "rows": [
         [
-          "0"
+          "6"
         ]
       ]
     },
@@ -92,7 +104,7 @@
       ],
       "rows": [
         [
-          "0"
+          "6"
         ]
       ]
     },
@@ -104,7 +116,11 @@
       "columnNames": [
         "ok"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "wcc_alias_weakly_connected",
@@ -116,7 +132,7 @@
       ],
       "rows": [
         [
-          "0"
+          "6"
         ]
       ]
     },
@@ -128,7 +144,11 @@
       "columnNames": [
         "multi_component"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "wcc_scalar_after_call",
@@ -148,7 +168,7 @@
       ],
       "rows": [
         [
-          "0"
+          "6"
         ]
       ]
     }

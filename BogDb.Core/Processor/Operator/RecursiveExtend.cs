@@ -58,7 +58,8 @@ public sealed class RecursiveExtend : PhysicalOperator
                 
                 if (!hasSrc || boundSrcId == null)
                 {
-                    continue; 
+                    _inputState = null;
+                    continue;
                 }
 
                 if (!TryResolveNode(boundSrcId, _queryRel.SrcNode.TableNames,
@@ -105,6 +106,12 @@ public sealed class RecursiveExtend : PhysicalOperator
                 if (!string.IsNullOrEmpty(_queryRel.VariableName))
                 {
                     context.CurrentVariableIds[_queryRel.VariableName] = edges; // Store as List<EdgeKey>
+                }
+
+                if (!InlinePropertyMatcher.Matches(_queryRel.DstNode.InlineProperties, _queryRel.DstNode.InlinePropertyBag, dstProps, context, dstId))
+                {
+                    context.RestoreState(_inputState);
+                    continue;
                 }
 
                 if (!string.IsNullOrEmpty(_queryRel.VariableName) || !string.IsNullOrEmpty(_queryRel.PathVariableName))
@@ -224,6 +231,11 @@ public sealed class RecursiveExtend : PhysicalOperator
             {
                 continue;
             }
+
+            if ((_queryRel.InlineProperties.Count > 0 || _queryRel.InlinePropertyBag != null) &&
+                !InlinePropertyMatcher.Matches(_queryRel.InlineProperties, _queryRel.InlinePropertyBag,
+                    _database.NormalizeRelPropertiesForRead(relTableName, kvp.Value), context))
+                continue;
 
             // Per-hop comprehension filter: prune this edge if it fails the predicate. Because pruning
             // happens before the edge is yielded/expanded, a path through a failing hop never continues.

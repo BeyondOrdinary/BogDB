@@ -20,7 +20,7 @@ public class VariableExpression : Expression
     }
 }
 
-/// <summary>A sort-key reference to a column of the row produced by the preceding projection.</summary>
+/// <summary>A reference to a column of the row produced by a projection or aggregation.</summary>
 internal sealed class ProjectedColumnExpression(string name, LogicalTypeID type, int index)
     : VariableExpression(name, type)
 {
