@@ -11,11 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Behavior-affecting — review before upgrading:
 
-- **List and string subscripts are 1-based**, as in Kùzu and BogDB's `list_extract` and
-  `list_slice`, not 0-based as in Neo4j: `[10, 20, 30][1]` is `10`, `[10, 20, 30][-1]` is `30`,
-  and `[10, 20, 30][0]` is null. A slice includes its end: `[1, 2, 3, 4][2..3]` is `[2, 3]`.
+- **Subscripts and slices follow Kùzu.** `x[i]` is Kùzu's `LIST_EXTRACT` and `x[a..b]` its
+  `LIST_SLICE`, so positions are 1-based, not 0-based as in Neo4j: `[10, 20, 30][1]` is `10` and
+  `[10, 20, 30][-1]` is `30`. As in Kùzu:
+  - `[10, 20, 30][0]` fails with "List extract takes 1-based position.", and `[10, 20, 30][4]`
+    with "list_extract(list, index): index=4 is out of range.".
+  - A subscript or slice of anything but a list or string, or with a non-integer position, fails
+    with "Function LIST_EXTRACT (or LIST_SLICE) did not receive correct arguments". That includes
+    maps: Kùzu has no `m['key']`; read a map with `m.key`.
+  - A string subscript counts characters (grapheme clusters); 0 or past the end gives `''`.
+  - A slice includes its end and clamps its bounds: `[1, 2, 3, 4][2..3]` is `[2, 3]`.
+  - `IN`, subscripts and slices apply strictly left to right: `x IN list[2..3]` slices the
+    result of `IN` and fails; write `x IN (list[2..3])`.
+
   Subscripts used to be ignored (see Fixed), so queries ported from Neo4j that index from 0
-  should be checked.
+  should be checked. The `list_extract`/`list_element` functions are unchanged: position 0
+  still returns the first element, and an out-of-range position returns null.
 - **Cypher `CREATE` adds a relationship on every execution.** Repeating it for the same
   type and endpoints now produces parallel edges, each with its own properties. A traversal
   returns one match per edge, and `SET` or `DELETE` on a matched edge affects that edge alone.
@@ -53,14 +64,14 @@ Behavior-affecting — review before upgrading:
 - **Property access on a map returned null.** `row.src` on an `UNWIND`/`WITH` map, nested
   `row.a.b`, `$param.key` and `{a: 1}.a` all evaluated to null, so a bulk load written as
   `UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R]->(b)` matched
-  nothing. A missing key is null. Properties of nodes collected into a list
+  nothing. As in Kùzu's `STRUCT_EXTRACT`, a key is matched ignoring case (an exact match wins);
+  `struct_extract()` now does the same. A missing key is null (Kùzu rejects it when binding,
+  against the map's type). Properties of nodes collected into a list
   (`WITH collect(p) AS ps UNWIND ps AS q RETURN q.name`) also read correctly now, and `m.name` no
   longer returns an unrelated variable that happens to be called `name`.
-- **Subscripts and slices were ignored.** `list[2]`, `map['key']`, `'text'[1]` and `list[2..3]`
-  (or `list[2:3]`) returned the whole value. They now evaluate; see the 1-based note under
-  Changed. A missing key or out-of-range position gives null, a slice's bounds are clamped,
-  and subscripts chain (`m.a[2]['b']`). As in Kùzu, `IN`, subscripts and slices apply strictly
-  left to right: `x IN list[2..3]` slices the result of `IN`, so write `x IN (list[2..3])`.
+- **Subscripts and slices were ignored.** `list[2]`, `'text'[1]` and `list[2..3]` (or
+  `list[2:3]`) returned the whole value. They now evaluate as in Kùzu; see "Subscripts and slices
+  follow Kùzu" under Changed.
 - **`size()` of a list returned the length of its text form**: `size([1, 2])` was 5. It now
   counts the elements. `size()` of a string is unchanged.
 - **A constant condition next to an indexed equality could be dropped.** With an index on

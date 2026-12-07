@@ -10,12 +10,13 @@ using Xunit;
 namespace BogDb.Tests.Processor;
 
 /// <summary>
-/// Property access on map values (<c>row.key</c>, <c>row.a.b</c>, <c>$p.key</c>) and the list,
-/// map and string subscript and slice operators (<c>x[i]</c>, <c>m['k']</c>, <c>x[a..b]</c>).
+/// Property access on map values (<c>row.key</c>, <c>row.a.b</c>, <c>$p.key</c>) and the list and
+/// string subscript and slice operators (<c>x[i]</c>, <c>x[a..b]</c>).
 /// Regression: <c>row.key</c> on an UNWIND or WITH map evaluated to null, and the parser dropped
 /// every subscript and slice, so <c>x[1]</c> returned <c>x</c> itself.
-/// Positions are 1-based, as in <c>list_extract</c> and <c>list_slice</c>; negative positions
-/// count from the end, and a slice includes its end.
+/// Parsing and semantics follow Kùzu: list operators apply left to right; <c>x[i]</c> is
+/// LIST_EXTRACT (1-based, negative from the end; 0 or out of range fails), <c>x[a..b]</c> is
+/// LIST_SLICE (inclusive, clamped) and <c>m.key</c> is STRUCT_EXTRACT (case-insensitive).
 /// </summary>
 public sealed class SubscriptAndMapAccessTests : IDisposable
 {
@@ -58,6 +59,13 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     private string Single(string query, IReadOnlyDictionary<string, object?>? parameters = null)
         => Assert.Single(Rows(query, parameters));
 
+    private string Error(string query, IReadOnlyDictionary<string, object?>? parameters = null)
+    {
+        var result = _conn.Query(query, parameters);
+        Assert.False(result.IsSuccess, $"{query} should fail");
+        return result.ErrorMessage!;
+    }
+
     private static string Show(object? value) => value switch
     {
         null or DBNull => "null",
@@ -88,7 +96,20 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     [Fact]
     public void MapsFromWith_ExposeTheirKeys_AndMissingKeysAreNull()
     {
+        // Kùzu rejects m.missing when binding, against the struct's type. BogDB does not type
+        // maps when binding (an UNWIND row can have any keys), so a missing key reads as null.
         Assert.Equal("1 | 'x' | null", Single("WITH {a: 1, b: 'x'} AS m RETURN m.a, m.b, m.missing"));
+    }
+
+    [Fact]
+    public void FieldNames_IgnoreCase_AsInKuzu()
+    {
+        // Kùzu test/test_files/tck/expressions/map/Map1.test, Scenario4.
+        Assert.Equal("'Mats' | 'Mats'", Single("WITH {name: 'Mats', nome: 'Pontus'} AS map RETURN map.name, map.nAMe"));
+
+        // A parameter map is often case-sensitive; an exact match still wins.
+        var p = new Dictionary<string, object?>(StringComparer.Ordinal) { ["name"] = "exact", ["NAME"] = "upper", ["Other"] = 1L };
+        Assert.Equal("'exact' | 'upper' | 1", Single("RETURN $p.name, $p.NAME, $p.other", Params("p", p)));
     }
 
     [Fact]
@@ -175,39 +196,77 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
             Rows("MATCH (p:P) WITH collect(p) AS ps UNWIND ps AS q RETURN q.name ORDER BY q.name"));
     }
 
-    // ── Subscripts ────────────────────────────────────────────────────────────
+    // ── Subscripts: Kùzu's LIST_EXTRACT ────────────────────────────────────────
 
     [Fact]
-    public void ListSubscript_IsOneBased_NegativeFromTheEnd_OutOfRangeIsNull()
+    public void ListSubscript_IsOneBased_NegativeFromTheEnd()
     {
-        Assert.Equal("10 | 30 | 30 | 20 | null | null | null",
-            Single("WITH [10, 20, 30] AS l RETURN l[1], l[3], l[-1], l[-2], l[4], l[0], l[-4]"));
+        // Kùzu test/test_files/function/list.test, ListExtractNegativeIdx and ListExtractPositiveIdx.
+        Assert.Equal("5 | 2 | 8 | 8 | 2 | 5", Single("WITH [5, 2, 8] AS l RETURN l[1], l[2], l[3], l[-1], l[-2], l[-3]"));
     }
 
     [Fact]
-    public void MapSubscript_ByLiteralAndComputedKey()
+    public void ListSubscript_ZeroOrOutOfRange_Fails()
     {
-        Assert.Equal("1 | 2 | null", Single("WITH {a: 1, b: 2} AS m, 'b' AS k RETURN m['a'], m[k], m['zz']"));
+        // Kùzu test/test_files/function/list.test, ListExtractZeroIdx and the out-of-range cases.
+        Assert.Equal("List extract takes 1-based position.", Error("WITH [5, 2, 8] AS l RETURN l[0]"));
+        Assert.Equal("list_extract(list, index): index=4 is out of range.", Error("WITH [5, 2, 8] AS l RETURN l[4]"));
+        Assert.Equal("list_extract(list, index): index=-4 is out of range.", Error("WITH [5, 2, 8] AS l RETURN l[-4]"));
     }
 
     [Fact]
-    public void StringSubscript_ReturnsACharacter()
+    public void Subscript_WithANonIntegerPosition_Fails()
     {
-        Assert.Equal("'h' | 'o' | null", Single("RETURN 'hello'[1], 'hello'[-1], 'hello'[9]"));
+        // Kùzu test/test_files/tck/expressions/list/List1.test, Scenario8.
+        const string expected = "(LIST,INT64) -> ANY\n          (STRING,INT64) -> STRING\n          (ARRAY,INT64) -> ANY";
+        foreach (var (idx, type) in new[] { ("true", "BOOL"), ("4.7", "DOUBLE"), ("'1'", "STRING"), ("[1]", "INT64[]"), ("{x: 3}", "STRUCT(x INT64)") })
+        {
+            Assert.Equal($"Function LIST_EXTRACT did not receive correct arguments:\nActual:   (INT64[],{type})\nExpected: {expected}",
+                Error($"WITH [1, 2, 3, 4, 5] AS list, {idx} AS idx RETURN list[idx]"));
+        }
+    }
+
+    [Fact]
+    public void Subscript_OnAMapOrOtherNonList_Fails()
+    {
+        // Kùzu has no dynamic map access (its TCK Map2 scenarios are skipped): read a map with m.key.
+        Assert.StartsWith("Function LIST_EXTRACT did not receive correct arguments:\nActual:   (BOOL,INT64)\n",
+            Error("WITH true AS b RETURN b[1]"));
+        Assert.StartsWith("Function LIST_EXTRACT did not receive correct arguments:\nActual:   (STRUCT(a INT64),STRING)\n",
+            Error("WITH {a: 1} AS m RETURN m['a']"));
+        Run("CREATE (:P {id: 1, name: 'Ann'})");
+        Assert.StartsWith("Function LIST_EXTRACT did not receive correct arguments:", Error("MATCH (p:P) RETURN p['name']"));
+    }
+
+    [Fact]
+    public void StringSubscript_ReturnsACharacter_OrEmptyPastTheEnd()
+    {
+        // Kùzu ListExtract on STRING: 0 or past the end gives '', and a negative position past the
+        // start gives the first character.
+        Assert.Equal("'h' | 'o' | '' | '' | 'h'", Single("RETURN 'hello'[1], 'hello'[-1], 'hello'[9], 'hello'[0], 'hello'[-9]"));
+    }
+
+    [Fact]
+    public void StringSubscriptsAndSlices_CountGraphemes()
+    {
+        // 'a', then 'é' written as e + a combining accent, then 'b': three characters, as in Kùzu.
+        Assert.Equal("'é' | 'éb'", Single("RETURN $s[2], $s[2..]", Params("s", "aéb")));
     }
 
     [Fact]
     public void ParameterSubscripts()
     {
-        var p = new Dictionary<string, object?> { ["l"] = new List<object?> { "a", "b" }, ["m"] = Map(("k", 7L)) };
-        Assert.Equal("'b' | 7", Single("RETURN $l[2], $m['k']", p));
+        Assert.Equal("'b'", Single("RETURN $l[2]", Params("l", new List<object?> { "a", "b" })));
     }
 
     [Fact]
-    public void ChainedSubscriptsAndPropertyAccess()
+    public void ChainedSubscriptsAndFieldAccess()
     {
         Assert.Equal("3", Single("RETURN [[1, 2], [3, 4]][2][1]"));
-        Assert.Equal("'x'", Single("WITH {a: [1, {b: 'x'}]} AS m RETURN m.a[2]['b']"));
+        // Kùzu test/test_files/tck/expressions/map/Map1.test, Scenario3.
+        Assert.Equal("null | 42", Single(
+            "WITH [{existing: 42, notMissing: null}, {existing: 42, notMissing: null}] AS list " +
+            "RETURN (list[1]).notMissing, (list[1]).existing"));
     }
 
     [Fact]
@@ -223,14 +282,7 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
             Rows("UNWIND [[1, 2], [3, 4], [5, 6]] AS p WITH p WHERE p[1] > 1 RETURN p[2] ORDER BY p[-1]"));
     }
 
-    [Fact]
-    public void NodeProperty_BySubscript()
-    {
-        Run("CREATE (:P {id: 1, name: 'Ann'})");
-        Assert.Equal("'Ann'", Single("MATCH (p:P) RETURN p['name']"));
-    }
-
-    // ── Slices ────────────────────────────────────────────────────────────────
+    // ── Slices: Kùzu's LIST_SLICE ──────────────────────────────────────────────
 
     [Fact]
     public void ListSlices()
@@ -252,12 +304,24 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     }
 
     [Fact]
+    public void Slice_OfANonListOrWithANonIntegerBound_Fails()
+    {
+        const string expected = "(LIST,INT64,INT64) -> LIST\n          (ARRAY,INT64,INT64) -> LIST\n          (STRING,INT64,INT64) -> STRING";
+        Assert.Equal($"Function LIST_SLICE did not receive correct arguments:\nActual:   (STRUCT(a INT64),INT64,INT64)\nExpected: {expected}",
+            Error("WITH {a: 1} AS m RETURN m[1..2]"));
+        Assert.Equal($"Function LIST_SLICE did not receive correct arguments:\nActual:   (INT64[],INT64,STRING)\nExpected: {expected}",
+            Error("RETURN [1, 2, 3][1..'2']"));
+    }
+
+    [Fact]
     public void ListOperators_ApplyLeftToRight_AsInKuzu()
     {
-        // `[1, 2][2] IN [2, 3]` subscripts first; `x IN l[2..3]` would slice the result of IN,
-        // so the slice of the list has to be parenthesized.
+        // `[1, 2][2] IN [2, 3]` subscripts first. `x IN l[2..3]` slices the result of IN, which
+        // fails as it does in Kùzu, so the slice of the list has to be parenthesized.
         Assert.Equal("true | true | false",
             Single("RETURN [1, 2][2] IN [2, 3], 2 IN ([1, 2, 3][2..3]), 1 IN ([1, 2, 3][2..3])"));
+        Assert.StartsWith("Function LIST_SLICE did not receive correct arguments:\nActual:   (BOOL,INT64,INT64)\n",
+            Error("RETURN 2 IN [1, 2, 3][2..3]"));
     }
 
     [Fact]

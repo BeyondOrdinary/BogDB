@@ -202,10 +202,10 @@ public class ExpressionBinder
                 parsedProperty.GetChildExpression().GetRawName(), LogicalTypeID.ANY);
         }
 
-        // Any other expression (row.a.b, $param.key, {a: 1}.a, a projected column): look the key
-        // up in the value it produces.
+        // Any other expression (row.a.b, $param.key, {a: 1}.a, a projected column) reads a field
+        // of the value it produces. Kùzu parity: bindStructPropertyExpression → STRUCT_EXTRACT.
         return new BoundFunctionExpression(
-            Function.List.SubscriptFunctions.Subscript,
+            "struct_extract",
             [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
             LogicalTypeID.ANY);
     }

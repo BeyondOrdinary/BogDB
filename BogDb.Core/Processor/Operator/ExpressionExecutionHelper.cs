@@ -51,8 +51,8 @@ internal static class ExpressionExecutionHelper
             context.CurrentScalarBindings.TryGetValue(property.NodeVariableName, out var container))
         {
             if (container == null) return null;
-            if (Function.List.SubscriptFunctions.IsMap(container))
-                return Function.List.SubscriptFunctions.LookUp(container, property.PropertyName);
+            if (Function.List.SubscriptFunctions.IsStruct(container))
+                return Function.List.SubscriptFunctions.GetField(container, property.PropertyName);
         }
 
         // Fallback: after a WITH aggregation the node variable goes out of scope; the property
