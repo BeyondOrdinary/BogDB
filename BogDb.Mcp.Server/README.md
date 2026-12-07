@@ -197,7 +197,7 @@ Generic handoff index contract:
 Run locally:
 
 ```bash
-dotnet run --project /Users/demouser/core/gitroot/BogDB/BogDb.Mcp.Server/BogDb.Mcp.Server.csproj
+dotnet run --framework net10.0 --project BogDb.Mcp.Server/BogDb.Mcp.Server.csproj
 ```
 
 The transport contract is intentionally thin so BO and future agent tooling can treat this as the database-native MCP entry point without coupling to samples or extension internals.

@@ -135,4 +135,39 @@ public sealed class SourcelessWithTests : IDisposable
         Assert.Equal(1L, Single("WITH nextval('s') AS id RETURN id", "id"));
         Assert.Equal(2L, Single("WITH nextval('s') AS id RETURN id", "id"));
     }
+
+    [Theory]
+    [InlineData("WHERE false")]
+    [InlineData("LIMIT 0")]
+    public void FilteringAfterCreate_PreservesTheWrite(string modifier)
+    {
+        Rows("CREATE NODE TABLE Item (id INT64, PRIMARY KEY(id))");
+        Assert.Empty(Rows($"CREATE (:Item {{id:4}}) WITH 1 AS x {modifier} RETURN x"));
+        Assert.Equal(4L, Single("MATCH (i:Item) RETURN i.id AS id", "id"));
+    }
+
+    [Fact]
+    public void LimitBetweenWrites_AppliesOnlyToTheLaterWrite()
+    {
+        Rows("CREATE NODE TABLE Item (id INT64, PRIMARY KEY(id))");
+        Rows("CREATE NODE TABLE Kept (id INT64, PRIMARY KEY(id))");
+        Rows("UNWIND [1,2,3] AS id CREATE (i:Item {id:id}) WITH i.id AS keptId LIMIT 1 CREATE (:Kept {id:keptId})");
+        Assert.Equal(3L, Single("MATCH (i:Item) RETURN count(*) AS n", "n"));
+        Assert.Equal(1L, Single("MATCH (k:Kept) RETURN k.id AS id", "id"));
+    }
+
+    [Fact]
+    public void LaterMatch_SeesCreatedRowsAndWithBindings()
+    {
+        Rows("CREATE NODE TABLE Item (id INT64, PRIMARY KEY(id))");
+        Assert.Equal(4L, Single("CREATE (i:Item {id:4}) WITH i.id AS target " +
+            "MATCH (j:Item) WHERE j.id = target RETURN j.id AS id", "id"));
+    }
+
+    [Fact]
+    public void FinalCount_AggregatesTheRowsAfterWith()
+    {
+        Assert.Equal(3L, Single("WITH count(*) AS c UNWIND [1,2,3] AS i RETURN count(*) AS total", "total"));
+        Assert.Equal(0L, Single("WITH count(*) AS c WHERE c = 0 RETURN count(*) AS total", "total"));
+    }
 }

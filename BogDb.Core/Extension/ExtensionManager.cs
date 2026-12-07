@@ -72,16 +72,19 @@ public sealed class ExtensionManager : IDisposable
             ? knownAssembly
             : $"BogDb.Extensions.{extensionName}";
         
-        // Build-output folders are named for the target framework (net9.0, net10.0, ...);
-        // probe the one matching the runtime we are executing on.
-        var targetFrameworkFolder = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
-        var probingPaths = new[]
+        var assemblyFile = $"{standardName}.dll";
+        var probingPaths = new List<string>
         {
-            Path.Combine(AppContext.BaseDirectory, $"{standardName}.dll"),
-            Path.Combine(Environment.CurrentDirectory, $"{standardName}.dll"),
-            Path.Combine(Environment.CurrentDirectory, "bin", "Debug", targetFrameworkFolder, $"{standardName}.dll"),
-            Path.Combine(Environment.CurrentDirectory, "bin", "Release", targetFrameworkFolder, $"{standardName}.dll")
+            Path.Combine(AppContext.BaseDirectory, assemblyFile),
+            Path.Combine(Environment.CurrentDirectory, assemblyFile)
         };
+        // Prefer the newest compatible BogDB target, including when a host rolls forward.
+        for (var major = Environment.Version.Major; major >= 9; major--)
+        {
+            var framework = $"net{major}.0";
+            probingPaths.Add(Path.Combine(Environment.CurrentDirectory, "bin", "Debug", framework, assemblyFile));
+            probingPaths.Add(Path.Combine(Environment.CurrentDirectory, "bin", "Release", framework, assemblyFile));
+        }
 
         var resolvedPath = probingPaths.FirstOrDefault(File.Exists);
 

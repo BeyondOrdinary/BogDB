@@ -27,22 +27,20 @@ public sealed class PhysicalAccumulate : PhysicalOperator
         Children.Add(child);
     }
 
+    internal void Materialize(ExecutionContext context)
+    {
+        if (_initialized) return;
+        while (_child.GetNextTuple(context))
+            _buffer.Add(context.CaptureState());
+
+        if (_accumulateType == AccumulateType.OPTIONAL && _buffer.Count == 0)
+            _buffer.Add(new ExecutionState());
+        _initialized = true;
+    }
+
     public override bool GetNextTuple(ExecutionContext context)
     {
-        if (!_initialized)
-        {
-            _initialized = true;
-            while (_child.GetNextTuple(context))
-            {
-                _buffer.Add(context.CaptureState());
-            }
-
-            if (_accumulateType == AccumulateType.OPTIONAL && _buffer.Count == 0)
-            {
-                _buffer.Add(new ExecutionState());
-            }
-        }
-
+        Materialize(context);
         if (_index >= _buffer.Count)
             return false;
 

@@ -86,10 +86,10 @@ These require a **pre-defined graph schema** with nodes for repos, packages, mod
 
 ```bash
 # In-memory database (default)
-dotnet run --project BogDb.Mcp.Codegen.Server/BogDb.Mcp.Codegen.Server.csproj
+dotnet run --framework net10.0 --project BogDb.Mcp.Codegen.Server/BogDb.Mcp.Codegen.Server.csproj
 
 # Persistent database
-CODEGEN_DB_PATH=/path/to/codegen.bogdb dotnet run --project BogDb.Mcp.Codegen.Server/BogDb.Mcp.Codegen.Server.csproj
+CODEGEN_DB_PATH=/path/to/codegen.bogdb dotnet run --framework net10.0 --project BogDb.Mcp.Codegen.Server/BogDb.Mcp.Codegen.Server.csproj
 ```
 
 ## MCP Client Configuration
@@ -101,7 +101,7 @@ CODEGEN_DB_PATH=/path/to/codegen.bogdb dotnet run --project BogDb.Mcp.Codegen.Se
   "mcpServers": {
     "bogdb-codegen": {
       "command": "dotnet",
-      "args": ["run", "--project", "/path/to/BogDb.Mcp.Codegen.Server/BogDb.Mcp.Codegen.Server.csproj"],
+      "args": ["run", "--framework", "net10.0", "--project", "/path/to/BogDb.Mcp.Codegen.Server/BogDb.Mcp.Codegen.Server.csproj"],
       "env": {
         "CODEGEN_DB_PATH": "/path/to/codegen.bogdb"
       }
