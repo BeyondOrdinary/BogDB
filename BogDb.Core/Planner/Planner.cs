@@ -424,7 +424,10 @@ public sealed class Planner
         // Evaluate grouping keys and aggregate calls first. The final projection reads their
         // result slots, so wrapping collect() in a scalar expression still aggregates all rows.
         var slots = new List<BoundProjectionItem>(keys);
-        var keyColumns = new Dictionary<Expression, ProjectedColumnExpression>();
+        // Match keys by structure: a key repeated inside an aggregate expression (r.d in
+        // `r.d + toString(count(*))`) is a separately bound copy, and must read the key's slot.
+        // Matched by identity, it was evaluated after grouping, where r is unbound, as null.
+        var keyColumns = new Dictionary<Expression, ProjectedColumnExpression>(StructuralExpressionComparer.Instance);
         for (var i = 0; i < keys.Count; i++)
         {
             var key = keys[i];
