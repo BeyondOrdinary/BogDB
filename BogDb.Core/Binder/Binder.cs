@@ -584,6 +584,7 @@ public class Binder
                 if (comp.Left is PropertyExpression property)
                 {
                     ExpressionBinder.ValidateExpectedDataType(comp.Right, property.DataType);
+                    RejectPrimaryKeyAssignment(property);
                 }
                 else if (comp.Left is VariableExpression variable &&
                     (variable.QueryNode != null || variable.QueryRel != null ||
@@ -599,6 +600,28 @@ public class Binder
             items.Add(boundItem);
         }
         return new BoundSetClause(items);
+    }
+
+    /// <summary>
+    /// A node's primary key is its identity: SET on it changed the property but not the key the
+    /// node is stored under, and could give two nodes the same key. Kùzu rejects it the same way.
+    /// </summary>
+    private void RejectPrimaryKeyAssignment(PropertyExpression property)
+    {
+        if (!Scope.Contains(property.NodeVariableName) ||
+            Scope.GetExpression(property.NodeVariableName) is not VariableExpression { QueryNode: { } node })
+            return;
+
+        foreach (var tableName in node.TableNames)
+        {
+            if (_catalog.GetTableEntry(tableName) is Catalog.NodeTableCatalogEntry entry &&
+                string.Equals(entry.GetPrimaryKeyName(), property.PropertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot set property {property.PropertyName} in table {tableName} because it is used as primary key. " +
+                    "Delete the node and create it again with the new key.");
+            }
+        }
     }
 
     private QueryNode BindQueryNode(NodePattern nodePattern, QueryGraph graph)

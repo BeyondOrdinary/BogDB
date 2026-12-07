@@ -634,6 +634,10 @@ public sealed class BogConnection : IDisposable
             case StatementType.DETACH_DATABASE:
             case StatementType.USE_DATABASE:
             case StatementType.EXTENSION:
+            // COPY ... FROM loads rows. Under a read-only transaction it wrote them outside any
+            // transaction, so a COPY that failed part-way (e.g. on a duplicate key) kept the rows
+            // loaded before the failure.
+            case StatementType.COPY_FROM:
                 return true;
         }
 
