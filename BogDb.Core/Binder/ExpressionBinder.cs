@@ -229,6 +229,10 @@ public class ExpressionBinder
         {
             if (args[0] is LiteralExpression litL && args[1] is LiteralExpression litR)
             {
+                // Null propagates at run time ('a' + null is null), so leave it unfolded.
+                if (litL.Value == null || litR.Value == null)
+                    goto SkipConstantFold;
+
                 if (func.FunctionName == "+" &&
                     (litL.DataType == LogicalTypeID.STRING || litR.DataType == LogicalTypeID.STRING))
                 {

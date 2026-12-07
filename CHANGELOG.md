@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Behavior-affecting — review before upgrading:
 
+- **Null follows Kùzu's three-valued logic.** A comparison with a null operand is null, not
+  true or false: `null > 0`, `null <= 1`, `null = null` and `x <> 1` for a null `x` are all null.
+  AND is false if either side is false, OR is true if either side is true, and otherwise a null
+  side makes them null; XOR and NOT of null are null. A `WHERE` keeps a row only when its
+  predicate is true, so:
+  - `WHERE x <= 5` no longer returns rows where `x` is null (`null <= 5` was true), and
+    `WHERE NOT x > 5`, `WHERE NOT x IN [...]` and `WHERE NOT name STARTS WITH 'A'` no longer
+    return them either (NOT turned the unknown into true).
+  - Arithmetic and math functions return null when an argument is null: `null * 10`,
+    `round(null)` and `date + null` were 0, 0 and the date; `'a' + null` was `'a'`.
+  - `null IN [1, 2]` is null (it was false).
+
+  Queries that relied on null rows passing a negated or range filter should test
+  `IS NULL` explicitly.
 - **Subscripts and slices follow Kùzu.** `x[i]` is Kùzu's `LIST_EXTRACT` and `x[a..b]` its
   `LIST_SLICE`, so positions are 1-based, not 0-based as in Neo4j: `[10, 20, 30][1]` is `10` and
   `[10, 20, 30][-1]` is `30`. As in Kùzu:
@@ -78,6 +92,17 @@ Behavior-affecting — review before upgrading:
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
 
 ### Fixed
+- **Graph algorithm CALLs in Cypher returned no rows.** `CALL pagerank() YIELD node, rank
+  RETURN ...` (and wcc, k_hop, variable_length_path, sssp, delta_stepping and their aliases) ran
+  mock computations on empty input and returned nothing; only the `CALL algo() YIELD *` shortcut
+  reached the real algorithms. They now run, with named arguments such as `maxHops := 2`
+  (`maxIterations`, `dampingFactor`, `source`, `weightProperty`, `direction`, `concurrency`) or
+  the shortcut's positional order (source, max iterations, damping factor, weight property,
+  direction). `page_rank` is accepted as Kùzu's name for `pagerank`.
+- **Parallel graph algorithms could fail or miss paths**: threads read the graph's adjacency
+  while another was still building it ("Collection was modified", or too few paths).
+- An unknown function in `CALL` now fails with "function NAME does not exist." (as in Kùzu)
+  instead of returning no rows.
 - **Property access on a map returned null.** `row.src` on an `UNWIND`/`WITH` map, nested
   `row.a.b`, `$param.key` and `{a: 1}.a` all evaluated to null, so a bulk load written as
   `UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R]->(b)` matched

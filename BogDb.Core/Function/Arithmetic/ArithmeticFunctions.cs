@@ -15,6 +15,21 @@ internal static class ArithmeticFunctions
 {
     internal static void Register(IDictionary<string, Func<object?[], object?>> r)
     {
+        var existing = new HashSet<string>(r.Keys, StringComparer.OrdinalIgnoreCase);
+        RegisterFunctions(r);
+
+        // Kùzu parity: arithmetic and math functions return null when any argument is null
+        // (null * 10, round(null), 'a' + null). They used to treat null as 0 or as ''.
+        foreach (var name in new List<string>(r.Keys))
+        {
+            if (existing.Contains(name)) continue;
+            var function = r[name];
+            r[name] = a => global::System.Array.Exists(a, ThreeValuedLogic.IsNull) ? null : function(a);
+        }
+    }
+
+    private static void RegisterFunctions(IDictionary<string, Func<object?[], object?>> r)
+    {
         // ── Binary arithmetic ──────────────────────────────────────────────────
         r["+"]       = a => Add(a);
         r["-"]       = a => a.Length == 1 ? UnaryNegate(a[0]) : Subtract(a);

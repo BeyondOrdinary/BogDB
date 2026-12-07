@@ -2502,6 +2502,10 @@ public sealed class Planner
             return false;
         }
 
+        // Kùzu parity: a comparison with a null operand is null, as at run time.
+        if (ThreeValuedLogic.IsNull(left) || ThreeValuedLogic.IsNull(right))
+            return true;
+
         var result = comparison.ExpressionType switch
         {
             ExpressionType.EQUALS => StructuralValueComparer.AreEqual(left, right),
@@ -2529,37 +2533,35 @@ public sealed class Planner
         if (!TryEvaluateConstantExpression(booleanExpression.Left, out var left))
             return false;
 
-        bool result;
+        // Three-valued logic, as at run time (ExpressionExecutionHelper.EvaluateBoolean).
+        bool? result;
         switch (booleanExpression.ExpressionType)
         {
             case ExpressionType.NOT:
-                if (left is not bool leftBool)
-                    return false;
-                result = !leftBool;
+                result = ThreeValuedLogic.Not(ThreeValuedLogic.Truth(left));
                 break;
             case ExpressionType.IS_NULL:
-                result = left == null;
+                result = ThreeValuedLogic.IsNull(left);
                 break;
             case ExpressionType.IS_NOT_NULL:
-                result = left != null;
+                result = !ThreeValuedLogic.IsNull(left);
                 break;
             case ExpressionType.AND:
             case ExpressionType.OR:
             case ExpressionType.XOR:
                 if (booleanExpression.Right == null ||
-                    left is not bool leftBinaryBool ||
-                    !TryEvaluateConstantExpression(booleanExpression.Right, out var right) ||
-                    right is not bool rightBinaryBool)
+                    !TryEvaluateConstantExpression(booleanExpression.Right, out var right))
                 {
                     return false;
                 }
 
+                var leftTruth = ThreeValuedLogic.Truth(left);
+                var rightTruth = ThreeValuedLogic.Truth(right);
                 result = booleanExpression.ExpressionType switch
                 {
-                    ExpressionType.AND => leftBinaryBool && rightBinaryBool,
-                    ExpressionType.OR => leftBinaryBool || rightBinaryBool,
-                    ExpressionType.XOR => leftBinaryBool ^ rightBinaryBool,
-                    _ => false
+                    ExpressionType.AND => ThreeValuedLogic.And(leftTruth, rightTruth),
+                    ExpressionType.OR => ThreeValuedLogic.Or(leftTruth, rightTruth),
+                    _ => ThreeValuedLogic.Xor(leftTruth, rightTruth),
                 };
                 break;
             default:
