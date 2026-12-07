@@ -1,7 +1,9 @@
 using System;
-using System.Diagnostics;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace BogDb.Core.Storage
 {
@@ -11,7 +13,7 @@ namespace BogDb.Core.Storage
     /// the file handle on process crash, so the lock is crash-safe.
     ///
     /// Two files are used:
-    ///   .lock      — held open with FileShare.None for exclusivity (empty sentinel)
+    ///   .lock      — held by the exclusive writer and contains its ownership token
     ///   .lock.info — readable metadata (PID, timestamp) written after acquiring the lock
     /// </summary>
     public sealed class DatabaseLockManager : IDisposable
@@ -24,6 +26,28 @@ namespace BogDb.Core.Storage
         private readonly string _lockInfoFilePath;
         private readonly string _databasePath;
         private bool _disposed;
+        private readonly object _gate = new();
+        private readonly byte[] _ownership = Guid.NewGuid().ToByteArray();
+        private DirectoryStream? _directory;
+
+        // POSIX renameat resolves both names relative to this open directory,
+        // even if another process renames or replaces its original pathname.
+        private sealed class DirectoryStream : SafeHandleZeroOrMinusOneIsInvalid
+        {
+            public DirectoryStream() : base(true) { }
+            protected override bool ReleaseHandle() => closedir(handle) == 0;
+        }
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern DirectoryStream opendir(string name);
+        [DllImport("libc")]
+        private static extern int closedir(IntPtr handle);
+        [DllImport("libc")]
+        private static extern int dirfd(DirectoryStream directory);
+        [DllImport("libc", SetLastError = true)]
+        private static extern SafeFileHandle openat(int directory, string name, int flags);
+        [DllImport("libc", SetLastError = true)]
+        private static extern int renameat(int fromDirectory, string from, int toDirectory, string to);
 
         /// <summary>Whether this instance currently holds the write lock.</summary>
         public bool IsLockHeld => _lockStream != null && !_disposed;
@@ -47,7 +71,7 @@ namespace BogDb.Core.Storage
             if (string.Equals(databasePath, ":memory:", StringComparison.OrdinalIgnoreCase))
                 return null;
 
-            var manager = new DatabaseLockManager(databasePath);
+            var manager = new DatabaseLockManager(Path.GetFullPath(databasePath));
             manager.AcquireInternal(requestedPath);
             return manager;
         }
@@ -58,14 +82,13 @@ namespace BogDb.Core.Storage
 
             try
             {
-                // FileShare.None ensures only one process can hold this file open.
-                // This is the SINGLE exclusive-lock point for the entire database.
-                // On macOS/Unix this works cross-process via flock semantics.
+                // Unix needs an exclusive flock. Windows can share reads of the token
+                // while denying write and delete access to all other handles.
                 _lockStream = new FileStream(
                     _lockFilePath,
                     FileMode.OpenOrCreate,
                     FileAccess.ReadWrite,
-                    FileShare.None,
+                    OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None,
                     bufferSize: 4,
                     FileOptions.None);
             }
@@ -76,8 +99,29 @@ namespace BogDb.Core.Storage
                 throw new DatabaseBusyException(requestedPath, ownerPid, ownerTimestamp, ex);
             }
 
-            // Write diagnostic metadata to a separate, readable info file
-            WriteLockInfo();
+            try
+            {
+                _lockStream.Write(_ownership);
+                _lockStream.Flush();
+                if (!OperatingSystem.IsWindows())
+                {
+                    _directory = opendir(_databasePath);
+                    if (_directory.IsInvalid)
+                        throw new IOException("Cannot pin the database directory.", new Win32Exception(Marshal.GetLastPInvokeError()));
+                    // Verify that the directory opened above contains the file we
+                    // actually locked, including when the path changes during Open.
+                    if (!HasOwnershipToken(LockFileName))
+                        throw new IOException("The database directory changed during open.");
+                }
+                EnsureDirectoryOwnership();
+                WriteLockInfo();
+            }
+            catch
+            {
+                _directory?.Dispose();
+                _lockStream.Dispose();
+                throw;
+            }
         }
 
         private void WriteLockInfo()
@@ -88,9 +132,55 @@ namespace BogDb.Core.Storage
                     Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "\n" +
                     DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) + "\n");
             }
-            catch
+            catch (IOException) { } // Owner diagnostics are best effort.
+            catch (UnauthorizedAccessException) { }
+        }
+
+        internal void EnsureDirectoryOwnership()
+        {
+            lock (_gate)
             {
-                // Info file is best-effort diagnostics
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (!OwnsDirectoryPath())
+                    throw new IOException("The database directory has been moved or replaced.");
+            }
+        }
+
+        private bool OwnsDirectoryPath()
+        {
+            try { return HasOwnershipToken(_lockFilePath); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private bool HasOwnershipToken(string path)
+        {
+            // A native read-only open does not take another flock on Unix. With a
+            // relative name openat checks the pinned directory, with an absolute
+            // name it checks where subsequent pathname-based I/O would go.
+            using var file = _directory == null
+                ? File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+                : openat(dirfd(_directory), path, 0);
+            if (file.IsInvalid) return false;
+            Span<byte> token = stackalloc byte[16];
+            return RandomAccess.Read(file, token, 0) == token.Length && token.SequenceEqual(_ownership);
+        }
+
+        internal void PublishSequenceCheckpoint(string temp, string destination)
+        {
+            lock (_gate)
+            {
+                EnsureDirectoryOwnership();
+                if (_directory == null)
+                {
+                    // Windows denies renaming the database while its exclusive lock file is open.
+                    File.Move(temp, destination, overwrite: true);
+                    return;
+                }
+                int fd = dirfd(_directory);
+                if (renameat(fd, Path.GetFileName(temp), fd, Path.GetFileName(destination)) != 0)
+                    throw new IOException("Cannot publish the sequence checkpoint in the locked database directory.",
+                        new Win32Exception(Marshal.GetLastPInvokeError()));
             }
         }
 
@@ -127,15 +217,19 @@ namespace BogDb.Core.Storage
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
 
-            _lockStream?.Dispose();
-            _lockStream = null;
-
-            // Best-effort cleanup of lock files
-            TryDeleteFile(_lockFilePath);
-            TryDeleteFile(_lockInfoFilePath);
+                bool ownsPath = OwnsDirectoryPath();
+                if (ownsPath) TryDeleteFile(_lockInfoFilePath);
+                _lockStream?.Dispose();
+                _lockStream = null;
+                _directory?.Dispose();
+                // Keep the lock file: deleting it after releasing its handle could
+                // unlink a new writer's lock, allowing a third writer into the database.
+            }
         }
 
         private static void TryDeleteFile(string path)

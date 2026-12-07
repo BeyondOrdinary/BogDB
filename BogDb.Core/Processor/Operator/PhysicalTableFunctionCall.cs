@@ -65,7 +65,10 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         if (_explicitColumns != null && !_explicitColumnsChecked)
         {
             var requested = _outVariables.OfType<VariableExpression>().Select(v => v.VariableName).ToArray();
-            ReadAhead(context, () => requested.All(_explicitColumns.Contains));
+            while (!requested.All(_explicitColumns.Contains) && BufferNext(context))
+            {
+                // Buffer until all explicit columns have appeared or the source ends.
+            }
             var absent = requested.FirstOrDefault(name => !_explicitColumns.Contains(name));
             if (absent != null)
                 throw new InvalidOperationException($"Table function {((BoundFunctionExpression)_functionExpression).FunctionName} has no output column '{absent}'.");
@@ -74,14 +77,14 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         return true;
     }
 
-    private void ReadAhead(ExecutionContext context, Func<bool> resolved)
+    private bool BufferNext(ExecutionContext context)
     {
-        if (_exhausted || resolved()) return;
         var current = context.CaptureState();
         try
         {
-            while (!resolved() && ReadNext(context))
-                _buffered.Enqueue(context.CaptureState());
+            if (!ReadNext(context)) return false;
+            _buffered.Enqueue(context.CaptureState());
+            return true;
         }
         finally { context.RestoreState(current); }
     }
@@ -101,15 +104,14 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             if (Children.Count == 0 ? _rows != null : !Children[0].GetNextTuple(context))
             {
                 _exhausted = true;
-                if (schemaSlot != null) context.CompleteYieldSources.Remove(schemaSlot.VariableName);
+                if (schemaSlot != null) context.AdvanceYieldSources.Remove(schemaSlot.VariableName);
                 context.CurrentProjectionRow = null;
                 return false;
             }
             if (Children.Count != 0)
                 _outerRow = context.CaptureState();
             if (_rows == null && schemaSlot != null && Children.Count != 0)
-                context.CompleteYieldSources[schemaSlot.VariableName] = field => ReadAhead(context, () =>
-                    context.YieldColumns.TryGetValue(schemaSlot.VariableName, out var fields) && fields.Contains(field));
+                context.AdvanceYieldSources[schemaSlot.VariableName] = () => BufferNext(context);
             _rows = InvokeFunction(boundFunc, context);
             if (_rows.Count > 0 && schemaSlot != null)
                 context.RegisterYieldColumns(schemaSlot, _rows.SelectMany(row => row.Keys));

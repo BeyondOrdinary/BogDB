@@ -230,15 +230,19 @@ public class Binder
     public BoundRegularQuery BindQuery(RegularQuery query)
         => BindQuery(query, preserveInitialScope: false);
 
-    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope)
+    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope, bool requireImportingWith = false)
     {
         var bound = new BoundRegularQuery();
         bound.SetIsProfile(query.GetIsProfile());
+        var imports = preserveInitialScope ? Scope.TakeSnapshot() : null;
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
         {
-            if (i > 0 || !preserveInitialScope)
+            var single = query.GetSingleQuery(i);
+            if (imports != null && ((!requireImportingWith && i == 0) || single.Clauses.FirstOrDefault() is WithClause))
+                Scope.Restore(imports);
+            else
                 Scope.Clear();
-            var normalizedSingle = BindSingleQuery(query.GetSingleQuery(i));
+            var normalizedSingle = BindSingleQuery(single);
             bound.AddSingleQuery(normalizedSingle, i > 0 && query.GetIsUnionAll(i - 1));
         }
         return bound;
@@ -250,14 +254,7 @@ public class Binder
 
         foreach (var clause in singleQuery.Clauses)
         {
-            // An implicit CALL row projected by RETURN * needs the same positional
-            // schema as YIELD *, including when it becomes a branch of a UNION.
-            if (clause is InQueryCallClause call && call.YieldVariables.Count == 0 &&
-                !Scope.GetAllNames().Any() && clause == singleQuery.Clauses.Last() &&
-                singleQuery.HasReturnClause() &&
-                singleQuery.GetReturnClause().ProjectionBody.ProjectionExpressions.Any(expr => expr is ParsedStarExpression))
-                normalized.AddReadingClause(BindInQueryCall(call, projectAll: true));
-            else if (clause is ReadingClause reading)
+            if (clause is ReadingClause reading)
                 normalized.AddReadingClause(BindReadingClause(reading));
             else if (clause is UpdatingClause updating)
                 normalized.AddUpdatingClause(BindUpdatingClause(updating));
@@ -287,7 +284,7 @@ public class Binder
         };
     }
 
-    private BoundInQueryCall BindInQueryCall(InQueryCallClause clause, bool projectAll = false)
+    private BoundInQueryCall BindInQueryCall(InQueryCallClause clause)
     {
         var boundFuncExpr = ExpressionBinder.BindExpression(clause.FunctionExpression);
         
@@ -297,9 +294,10 @@ public class Binder
         var columns = Database == null
             ? GraphDataScience.GdsRegistry.GetOutputColumns(functionName)
             : Database.GetTableFunctionColumns(functionName);
-        if ((clause.YieldAll || projectAll) && columns != null)
+        var projectAll = clause.YieldAll || (clause.YieldVariables.Count == 0 && !Scope.GetAllNames().Any());
+        if (projectAll && columns != null)
             yields = columns.Select(column => new ParsedVariableExpression(column, column));
-        else if (clause.YieldAll || projectAll)
+        else if (projectAll)
         {
             var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName));
             outVars.Add(slot);
@@ -386,16 +384,15 @@ public class Binder
         // Save the current outer scope so we can detect correlation
         var outerScopeNames = new HashSet<string>(Scope.GetAllNames(), StringComparer.OrdinalIgnoreCase);
 
-        // Detect correlated variables: if the inner query's first SingleQuery starts
-        // with a WITH clause that references outer-scope variables, those are correlations.
+        // Each UNION branch can import enclosing variables through its leading WITH.
         var correlatedVars = new List<string>();
         var correlatedVarInfos = new List<CorrelatedVarInfo>();
         var innerQuery = callSubquery.InnerQuery;
 
-        if (innerQuery.GetNumSingleQueries() > 0)
+        for (int branch = 0; branch < innerQuery.GetNumSingleQueries(); branch++)
         {
-            var firstSingle = innerQuery.GetSingleQuery(0);
-            if (firstSingle.Clauses.FirstOrDefault() is WithClause leadingWith)
+            var single = innerQuery.GetSingleQuery(branch);
+            if (single.Clauses.FirstOrDefault() is WithClause leadingWith)
             {
                 // The leading WITH clause imports outer variables
                 foreach (var expr in leadingWith.ProjectionBody.ProjectionExpressions)
@@ -424,7 +421,7 @@ public class Binder
         BoundRegularQuery boundInner;
         try
         {
-            boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true, requireImportingWith: true);
         }
         finally
         {

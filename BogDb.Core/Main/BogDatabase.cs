@@ -2666,7 +2666,7 @@ public class BogDatabase : IDisposable
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
-        if (!_isInMemory) Catalog.OpenSequenceStore(path);
+        if (!_isInMemory) Catalog.OpenSequenceStore(path, preAcquiredLockManager);
         Sequences = new(Catalog, IsReadOnly);
         Function.Sequence.SequenceFunctions.RegisterFor(ScalarFunctionRegistry, Sequences);
     }
@@ -2705,12 +2705,18 @@ public class BogDatabase : IDisposable
         foreach (var component in path[root.Length..].Split(Path.DirectorySeparatorChar,
                      StringSplitOptions.RemoveEmptyEntries))
         {
+            if (component == ".") continue;
+            if (component == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? root;
+                continue;
+            }
             var parent = current;
             current = Path.Combine(parent, component);
             if (new DirectoryInfo(current).LinkTarget is not { } target) continue;
             if (++linksFollowed > 64)
                 throw new IOException($"Too many directory links in database path '{path}'.");
-            current = ResolveDatabaseDirectory(Path.GetFullPath(target, parent), linksFollowed);
+            current = ResolveDatabaseDirectory(Path.Combine(parent, target), linksFollowed);
         }
         return current;
     }
@@ -2728,7 +2734,9 @@ public class BogDatabase : IDisposable
         }
 
         var requestedPath = Path.GetFullPath(path);
-        path = ResolveDatabaseDirectory(requestedPath);
+        // On Unix a symlink preceding ".." must be traversed before its parent.
+        path = ResolveDatabaseDirectory(OperatingSystem.IsWindows() ? requestedPath :
+            Path.Combine(Environment.CurrentDirectory, path));
         if (effectiveOptions.ReadOnly)
         {
             if (!Directory.Exists(path))
@@ -2896,7 +2904,18 @@ public class BogDatabase : IDisposable
 
     public void Dispose()
     {
-        PersistState();
+        try
+        {
+            PersistState();
+        }
+        finally
+        {
+            DisposeStorage();
+        }
+    }
+
+    private void DisposeStorage()
+    {
         ExtensionManager.Dispose();
         GraphLog.Dispose();
         // Dispose column factory before StorageManager — releases references
@@ -2942,6 +2961,7 @@ public class BogDatabase : IDisposable
 
     private void WriteSnapshot()
     {
+        StorageManager.EnsureDirectoryOwnership();
         Directory.CreateDirectory(DatabasePath);
 
         var catalogPath = Path.Combine(DatabasePath, CatalogFileName);

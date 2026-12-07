@@ -37,6 +37,8 @@ public sealed class PlanMapper
     private uint _physicalOperatorIdCounter;
     private List<PhysicalAccumulate>? _writeStages;
     private ExecutionState? _applyOuterState;
+    private ExecutionState? _callInput;
+
     private readonly Main.BogDatabase _database;
 
     public PlanMapper(Main.BogDatabase database = null)
@@ -127,7 +129,7 @@ public sealed class PlanMapper
             case LogicalOperatorType.LOGICAL_DELETE_REL:
                 return MapLogicalDeleteRelToPhysical((LogicalDeleteRel)logicalOperator);
             case LogicalOperatorType.LOGICAL_SINGLE_ROW:
-                return new BogDb.Core.Processor.Operator.Scan.SingleRowPhysicalOperator(GetNextOperatorID());
+                return new BogDb.Core.Processor.Operator.Scan.SingleRowPhysicalOperator(GetNextOperatorID()) { Input = _callInput };
             case LogicalOperatorType.LOGICAL_UNWIND:
                 return MapLogicalUnwindToPhysical((LogicalUnwind)logicalOperator);
             case LogicalOperatorType.LOGICAL_AGGREGATE:
@@ -149,7 +151,7 @@ public sealed class PlanMapper
             case LogicalOperatorType.LOGICAL_STANDALONE_CALL:
                 return MapLogicalStandaloneCallToPhysical((LogicalStandaloneCall)logicalOperator);
             case LogicalOperatorType.LOGICAL_IN_QUERY_CALL:
-                return new BogDb.Core.Processor.Operator.Scan.SingleRowPhysicalOperator(GetNextOperatorID());
+                return new BogDb.Core.Processor.Operator.Scan.SingleRowPhysicalOperator(GetNextOperatorID()) { Input = _callInput };
             case LogicalOperatorType.LOGICAL_INDEX_SCAN_NODE:
                 return MapLogicalIndexScanNodeToPhysical((BogDb.Core.Planner.LogicalIndexScanNode)logicalOperator);
             case LogicalOperatorType.LOGICAL_EXTERNAL_INDEX_SCAN_NODE:
@@ -313,6 +315,12 @@ public sealed class PlanMapper
             logicalOperator,
             _database,
             GetNextOperatorID());
+
+    internal PhysicalOperator MapCallInner(LogicalOperator plan, ExecutionState input)
+    {
+        _callInput = input;
+        return MapPipeline(plan);
+    }
 
     /// <summary>
     /// Builds a fresh physical plan for an apply's inner pattern, for one outer row. Its node
@@ -541,7 +549,7 @@ public sealed class PlanMapper
     {
         return new PhysicalExpressionsScan(
             ((LogicalExpressionsScan)logicalOperator).Expressions,
-            GetNextOperatorID());
+            GetNextOperatorID()) { Input = _callInput };
     }
 
     private PhysicalOperator MapLogicalAccumulateToPhysical(Planner.Operator.LogicalAccumulate logicalOperator)
@@ -601,7 +609,7 @@ public sealed class PlanMapper
         PhysicalOperator innerPhysical;
         if (logicalOperator.InnerPlan != null)
         {
-            innerPhysical = MapLogicalPlanToPhysical(logicalOperator.InnerPlan).LastOperator;
+            innerPhysical = new PlanMapper(_database).MapLogicalPlanToPhysical(logicalOperator.InnerPlan).LastOperator;
         }
         else
         {
@@ -620,8 +628,9 @@ public sealed class PlanMapper
             GetNextOperatorID(),
             writes)
         {
-            WildcardImportPlan = logicalOperator.CorrelatedVariables.Any(DynamicYieldExpression.IsSlot)
-                ? logicalOperator.InnerPlan?.LastOperator : null
+            CorrelatedPlan = logicalOperator.IsCorrelated ? logicalOperator.InnerPlan?.LastOperator : null,
+            ExportedWildcards = logicalOperator.InnerQuery.GetSingleQuery(0).ReturnClause?.Items
+                .Select(item => item.Expression).OfType<DynamicYieldExpression>().ToArray() ?? []
         };
     }
 

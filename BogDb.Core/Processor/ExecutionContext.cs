@@ -25,11 +25,34 @@ public class ExecutionContext
     public MemoryManager MemoryManager { get; }
     internal QueryMetricsContext? QueryMetrics { get; set; }
     internal Dictionary<string, HashSet<string>> YieldColumns { get; } = new();
-    internal Dictionary<string, Action<string>> CompleteYieldSources { get; } = new();
+    internal Dictionary<string, Func<bool>> AdvanceYieldSources { get; } = new();
+    internal Dictionary<IReadOnlyList<Binder.BoundProjectionItem>, int> UnionMinimumWidths { get; } = new();
 
-    internal void DiscoverYieldColumns(string slot, string field)
+    internal bool DiscoverYieldColumn(string[] slots, string field)
     {
-        if (CompleteYieldSources.TryGetValue(slot, out var discover)) discover(field);
+        bool Found() => slots.Any(slot => YieldColumns.TryGetValue(slot, out var columns) && columns.Contains(field));
+        // Pull the downstream source first. Each such pull can reveal columns on
+        // any upstream source too, without evaluating the same outer row twice.
+        foreach (var slot in slots.Reverse())
+        {
+            if (Found()) return true;
+            if (AdvanceYieldSources.TryGetValue(slot, out var advance))
+                while (advance())
+                    if (Found()) return true;
+        }
+        return Found();
+    }
+
+    internal ExecutionContext CreateSubqueryContext(ExecutionState input)
+    {
+        var child = new ExecutionContext(Transaction, BufferManager, Database) { QueryMetrics = QueryMetrics };
+        foreach (var slot in input.CurrentScalarBindings?.Keys.Where(Binder.DynamicYieldExpression.IsSlot) ?? [])
+        {
+            if (YieldColumns.TryGetValue(slot, out var fields)) child.YieldColumns[slot] = fields;
+            if (AdvanceYieldSources.TryGetValue(slot, out var advance)) child.AdvanceYieldSources[slot] = advance;
+        }
+        child.RestoreState(input);
+        return child;
     }
 
     internal void RegisterYieldColumns(Binder.DynamicYieldExpression slot, IEnumerable<string> names)

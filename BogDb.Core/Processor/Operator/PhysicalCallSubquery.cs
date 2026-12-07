@@ -14,18 +14,15 @@ namespace BogDb.Core.Processor.Operator;
 ///   Materializes the inner plan results once (on first call), then for each
 ///   outer-side row, emits cross-product rows (outer × inner).
 ///
-/// For correlated subqueries, and for any subquery that writes:
-///   For each outer-side row, runs the inner query text as a fresh pipeline.
-///   Correlated variables are imported through a prefix in front of the
-///   unchanged inner text: node variables are re-matched by primary key, and
-///   other values are passed as query parameters
-///   (<c>MATCH (a:Person {id: $p0}) WITH a, $p1 AS x</c> + inner text).
-///   A writing subquery therefore runs its writes once per outer row, as Cypher
-///   specifies, rather than once for the whole query.
+/// Correlated subqueries run a fresh physical plan per outer row. Each branch's
+/// importing WITH reads the captured row. Writing subqueries also run once per row.
 /// </summary>
 public sealed class PhysicalCallSubquery : PhysicalOperator
 {
-    internal Planner.Operator.LogicalOperator? WildcardImportPlan { get; init; }
+    internal Planner.Operator.LogicalOperator? CorrelatedPlan { get; init; }
+    internal DynamicYieldExpression[] ExportedWildcards { get; init; } = [];
+    private readonly Queue<ExecutionState> _buffered = new();
+    private bool _discoveryRegistered;
 
     private readonly PhysicalOperator _outerChild;
     private readonly PhysicalOperator _innerRoot;
@@ -73,7 +70,20 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     public override bool GetNextTuple(ExecutionContext context)
     {
         if (_runPerOuterRow)
+        {
+            if (_buffered.TryDequeue(out var next))
+            {
+                context.RestoreState(next);
+                return true;
+            }
+            if (!_discoveryRegistered)
+            {
+                foreach (var slot in ExportedWildcards)
+                    context.AdvanceYieldSources[slot.VariableName] = () => BufferNext(context);
+                _discoveryRegistered = true;
+            }
             return GetNextPerOuterRow(context);
+        }
         return GetNextNonCorrelated(context);
     }
 
@@ -136,13 +146,31 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
 
             if (_currentOuterState != null)
                 context.RestoreState(_currentOuterState);
+            if (_outerExhausted) return false;
             if (!_outerChild.GetNextTuple(context))
+            {
+                _outerExhausted = true;
+                foreach (var slot in ExportedWildcards)
+                    context.AdvanceYieldSources.Remove(slot.VariableName);
                 return false;
+            }
 
             _currentOuterState = context.CaptureState();
             _correlatedInnerResults = ExecuteInnerForOuterRow(context, _currentOuterState);
             _currentInnerIdx = 0;
         }
+    }
+
+    private bool BufferNext(ExecutionContext context)
+    {
+        var current = context.CaptureState();
+        try
+        {
+            if (!GetNextPerOuterRow(context)) return false;
+            _buffered.Enqueue(context.CaptureState());
+            return true;
+        }
+        finally { context.RestoreState(current); }
     }
 
     private void PublishResult(ExecutionContext context, ExecutionState outer, ExecutionState inner)
@@ -168,18 +196,26 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     private List<ExecutionState> ExecuteInnerForOuterRow(
         ExecutionContext context, ExecutionState outerState)
     {
-        // WITH * imports the outer slots themselves. A fresh operator tree keeps
-        // their row values and lazy schema discovery available to the inner plan.
-        if (WildcardImportPlan != null)
+        if (CorrelatedPlan != null)
         {
-            var inner = new PlanMapper(_database).MapApplyInner(WildcardImportPlan, outerState);
+            // Bindings enter through the importing WITH in each branch. Build-side
+            // scans and earlier UNION branches must never replace that input row.
+            var inner = new PlanMapper(_database).MapCallInner(CorrelatedPlan, outerState);
+            var child = context.CreateSubqueryContext(outerState);
             var rows = new List<ExecutionState>();
             try
             {
-                while (inner.GetNextTuple(context))
-                    rows.Add(context.CaptureState());
+                while (inner.GetNextTuple(child))
+                    rows.Add(child.CaptureState());
             }
-            finally { context.RestoreState(outerState); }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"CALL subquery failed: {ex.Message}", ex);
+            }
+
+            foreach (var slot in ExportedWildcards)
+                if (child.YieldColumns.TryGetValue(slot.VariableName, out var columns))
+                    context.RegisterYieldColumns(slot, columns);
             return rows;
         }
         if (_database == null || string.IsNullOrEmpty(_innerQueryText))

@@ -23,6 +23,7 @@ public sealed class Catalog : IDisposable
     private CatalogSet _sequences;
     private readonly object _sequenceLock = new();
     private string? _sequencePath;
+    private Storage.DatabaseLockManager? _sequenceOwner;
     private readonly CatalogSet _functions;
     private readonly CatalogSet _types;
     private readonly CatalogSet _indexes;
@@ -146,8 +147,10 @@ public sealed class Catalog : IDisposable
 
     // Sequence values are issued independently of graph transactions. Checkpointing the
     // sequence set alone avoids publishing an unrelated writer's uncommitted graph changes.
-    internal void OpenSequenceStore(string path)
+    internal void OpenSequenceStore(string path, Storage.DatabaseLockManager? owner)
     {
+        owner?.EnsureDirectoryOwnership();
+        _sequenceOwner = owner;
         _sequencePath = Path.Combine(path, "sequences.bin");
         if (!File.Exists(_sequencePath)) return;
         using var stream = File.Open(_sequencePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
@@ -194,26 +197,30 @@ public sealed class Catalog : IDisposable
             _sequences.Serialize(writer);
             copy.Position = 0;
             using var reader = new BinaryReader(copy);
+            var owner = _sequenceOwner ?? throw new InvalidOperationException("Sequence store is read-only.");
+            owner.EnsureDirectoryOwnership();
             var staged = new CatalogSet();
-            var temp = _sequencePath + ".tmp";
+            var temp = _sequencePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            bool published = false;
             try
             {
                 staged.Deserialize(reader);
                 change(staged);
-                using (var stream = File.Create(temp))
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var disk = new BinaryWriter(stream))
                 {
                     staged.Serialize(disk);
                     disk.Flush();
                     stream.Flush(true);
                 }
-                File.Move(temp, _sequencePath, overwrite: true);
+                owner.PublishSequenceCheckpoint(temp, _sequencePath);
+                published = true;
                 (_sequences, staged) = (staged, _sequences);
             }
             finally
             {
                 staged.Dispose();
-                File.Delete(temp);
+                if (!published && File.Exists(temp)) File.Delete(temp);
             }
         }
     }

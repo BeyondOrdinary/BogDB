@@ -39,7 +39,9 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
             // can supply names to an earlier branch or reveal an arity mismatch.
             if (branch == 1 && source.IsResolved) InferEmptyLeftSchema(source, context);
             var target = branch == 0 ? source : new YieldProjection(_leftColumns, context);
-            if (target.IsResolved && (source.Columns.Count > target.Columns.Count ||
+            int minimumWidth = Math.Max(source.Columns.Count, context.UnionMinimumWidths.GetValueOrDefault(_leftItems));
+            context.UnionMinimumWidths[_leftItems] = minimumWidth;
+            if (target.IsResolved && (minimumWidth > target.Columns.Count ||
                 ((hasRow || source.IsResolved) && source.Columns.Count != target.Columns.Count)))
                 throw new InvalidOperationException("UNION branches must return the same number of columns.");
             while (hasRow)

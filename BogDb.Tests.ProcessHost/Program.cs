@@ -11,6 +11,7 @@ try
 {
     switch (args[0])
     {
+        case "replace-sequence-directory-and-exit":
         case "advance-sequence-and-exit":
         {
             var path = args[1];
@@ -25,6 +26,22 @@ try
             var pending = writer.Query("CREATE (:Pending {id:1})");
             if (!pending.IsSuccess) throw new InvalidOperationException(pending.ErrorMessage);
             if (args.Length == 4) Environment.CurrentDirectory = args[3];
+            if (args[0] == "replace-sequence-directory-and-exit")
+            {
+                try { Directory.Move(path, args[3]); }
+                catch (IOException) when (OperatingSystem.IsWindows())
+                {
+                    // Windows can pin the directory via the open lock file.
+                    Console.WriteLine("rename denied");
+                    return 0;
+                }
+                Directory.CreateSymbolicLink(path, args[4]);
+                var failed = new BogConnection(db).Query(args[2]);
+                if (failed.IsSuccess || !failed.ErrorMessage.Contains("moved or replaced"))
+                    throw new InvalidOperationException($"Unexpected sequence result: {failed.ErrorMessage}");
+                Console.WriteLine("advance rejected");
+                Environment.Exit(0);
+            }
             if (args.Length == 5)
             {
                 Directory.Delete(args[3]);

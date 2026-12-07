@@ -307,6 +307,114 @@ public sealed class CypherBindingRegressionTests : IDisposable
     }
 
     [Fact]
+    public void CorrelatedWildcardMatchUpdatesOnlyItsImportedNode()
+    {
+        Run("CREATE NODE TABLE P(id INT64, tag INT64, PRIMARY KEY(id))");
+        Run("UNWIND [1,2,3] AS k CREATE (:P {id:k, tag:0})");
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        var result = Run("MATCH (p:P) CALL one() YIELD * CALL { WITH * MATCH (p:P) " +
+            "SET p.tag=p.tag+1 RETURN p.id AS w } RETURN p.id,w ORDER BY p.id");
+        Assert.Equal(new object[] { 1L, 2L, 3L }, result.Select(r => r.GetValue(1)));
+        Assert.Equal(new object[] { 1L, 1L, 1L }, Run("MATCH (p:P) RETURN p.tag").Select(r => r.GetValue(0)));
+
+        var counts = Run("MATCH (p:P) CALL one() YIELD * CALL { WITH * MATCH (q:P) RETURN count(*) AS n } RETURN n");
+        Assert.Equal(new object[] { 3L, 3L, 3L }, counts.Select(r => r.GetValue(0)));
+    }
+
+    [Theory]
+    [InlineData("WITH * RETURN v AS w", "WITH * RETURN v+1 AS w", 1, 2)]
+    [InlineData("RETURN 3 AS w", "WITH v RETURN v AS w", 3, 1)]
+    public void EachCorrelatedUnionArmCanImportOuterFields(string left, string right, long first, long second)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        var rows = Run($"CALL one() YIELD * CALL {{ {left} UNION ALL {right} }} RETURN w");
+        Assert.Equal(new object[] { first, second }, rows.Select(r => r.GetValue(0)));
+        var missingImport = _conn.Query("CALL one() YIELD * CALL { RETURN v AS w UNION ALL WITH * RETURN v AS w } RETURN w");
+        Assert.Contains("not in scope", missingImport.ErrorMessage);
+    }
+
+    [Fact]
+    public void WithStarImportsRelationshipAlongsideExplicitYield()
+    {
+        Run("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
+        Run("CREATE REL TABLE R(FROM P TO P, weight INT64)");
+        Run("CREATE (:P {id:1})");
+        Run("MATCH (p:P) CREATE (p)-[:R {weight:71}]->(p)");
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        var rows = Run("MATCH ()-[r:R]->() CALL one() YIELD v CALL { WITH * RETURN r.weight+v AS w } RETURN w");
+        Assert.Equal(72L, Assert.Single(rows).GetValue(0));
+    }
+
+    [Fact]
+    public void EmptyUnionFallbackIsLocalToItsCorrelatedInvocation()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 8L }));
+        _db.FunctionRegistry.Register(new FunctionRows("outer_row", _ => new() { ["tag"] = 1L }));
+        // On k=1 the call is never invoked. On k=2 it supplies a differently named field.
+        var rows = Run("UNWIND [1,2] AS k CALL outer_row() YIELD * CALL { WITH * " +
+            "WITH k AS arg WHERE arg=2 CALL one() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS n, 99 AS filler } RETURN k,arg");
+        Assert.Equal(new object[] { 1L, 2L, 2L }, rows.Select(r => r.GetValue(0)));
+        Assert.Equal(new object[] { 42L, 2L, 42L }, rows.Select(r => r.GetValue(1)));
+    }
+
+    [Theory]
+    [InlineData("a", 1L, null)]
+    [InlineData("b", null, 2L)]
+    public void CorrelatedCallExportsSparseFieldsForNamedProjection(string field, long? first, long? second)
+    {
+        var sparse = new FunctionRows("sparse", args => new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] });
+        _db.FunctionRegistry.Register(sparse);
+        var rows = Run($"UNWIND [1,2] AS k CALL {{ WITH k AS arg CALL sparse(arg) YIELD * RETURN * }} RETURN {field}");
+        Assert.Equal(new object?[] { first, second }, rows.Select(r => r.GetValue(0)));
+        Assert.Equal(2, sparse.Invocations);
+    }
+
+    [Fact]
+    public void CorrelatedCallExportReservesItsInferredColumnNames()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        _db.FunctionRegistry.Register(new FunctionRows("other", _ => new() { ["y"] = 3L }));
+        var result = _conn.Query("UNWIND [1,2] AS k CALL { WITH k AS arg CALL one() YIELD * RETURN * } " +
+            "CALL other() YIELD y AS v RETURN v");
+        Assert.Contains("Variable v already exists in scope", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void ImplicitColumnsSurviveWithStarInUnion()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 5L }));
+        var rows = Run("CALL one() WITH * RETURN * UNION ALL CALL one() YIELD * RETURN *");
+        Assert.Equal(new[] { "v" }, rows.ColumnNames);
+        Assert.Equal(new object[] { 5L, 5L }, rows.Select(r => r.GetValue(0)));
+    }
+
+    [Fact]
+    public void ChainedUnionRetainsTheMinimumWidthOfAnEmptyBranch()
+    {
+        _db.FunctionRegistry.Register(new NoRows());
+        const string chain = "CALL no_rows() YIELD * RETURN * UNION ALL " +
+            "WITH 2 AS a,3 AS b CALL no_rows() YIELD * RETURN * UNION ALL ";
+        Assert.Contains("same number of columns", _conn.Query(chain + "RETURN 7 AS z").ErrorMessage);
+        Assert.Single(Run(chain + "RETURN 7 AS z, 8 AS w"));
+    }
+
+    [Fact]
+    public void LookaheadChecksAllWildcardSourcesAfterEachPull()
+    {
+        var one = new FunctionRows("one", _ => new() { ["v"] = 1L });
+        var sparse = new FunctionRows("sparse", args => new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] });
+        _db.FunctionRegistry.Register(one);
+        _db.FunctionRegistry.Register(sparse);
+        Run("CREATE SEQUENCE quota MAXVALUE 2");
+        var rows = Run("UNWIND [1,2,3] AS k CALL one(nextval('quota')) YIELD * " +
+            "CALL sparse(k) YIELD * RETURN b LIMIT 1");
+        Assert.Null(Assert.Single(rows).GetValue(0));
+        Assert.Equal(2, one.Invocations);
+        Assert.Equal(2, sparse.Invocations);
+    }
+
+    [Fact]
     public void PreparedOrdinalsStopAtFirstInferredWildcard()
     {
         var function = new DynamicRows();
