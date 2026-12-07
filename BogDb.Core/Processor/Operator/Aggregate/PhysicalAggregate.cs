@@ -108,7 +108,8 @@ public sealed class PhysicalAggregate : PhysicalOperator
             for (int i = 0; i < _items.Count; i++)
             {
                 // Alias binding — enables variable lookups like `WHERE cnt > 5`
-                context.CurrentScalarBindings[_items[i].ColumnName] = row[i];
+                if (_items[i].ColumnName.Length > 0)
+                    context.CurrentScalarBindings[_items[i].ColumnName] = row[i];
 
                 // Aggregate key binding — enables ORDER BY count(n) via AggregateValues cache
                 if (_items[i].Expression is BoundFunctionExpression bfe && bfe.IsAggregate)

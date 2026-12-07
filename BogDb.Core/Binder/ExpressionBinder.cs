@@ -194,9 +194,15 @@ public class ExpressionBinder
                 $"(tables: {string.Join(",", rel.TableNames)}).");
         }
 
-        // Fallback - return an untyped property expression
-        return new PropertyExpression(parsedProperty.PropertyName,
-            parsedProperty.GetChildExpression().GetRawName(), LogicalTypeID.ANY);
+        // Value receivers (including WITH/UNWIND aliases) must read the bound expression.
+        // A property lookup by variable name could instead find an out-of-scope graph entity.
+        return new BoundFunctionExpression(
+            "struct_extract",
+            [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
+            LogicalTypeID.ANY)
+        {
+            FieldReceiver = parsedProperty.GetChildExpression().GetRawName()
+        };
     }
 
     public Expression BindLiteralExpression(ParsedLiteralExpression literal)
@@ -223,6 +229,10 @@ public class ExpressionBinder
         {
             if (args[0] is LiteralExpression litL && args[1] is LiteralExpression litR)
             {
+                // Null propagates at run time ('a' + null is null), so leave it unfolded.
+                if (litL.Value == null || litR.Value == null)
+                    goto SkipConstantFold;
+
                 if (func.FunctionName == "+" &&
                     (litL.DataType == LogicalTypeID.STRING || litR.DataType == LogicalTypeID.STRING))
                 {
@@ -811,6 +821,8 @@ public class BoundBooleanExpression : Expression
     public Expression Left { get; }
     public Expression? Right { get; }
 
+    internal override bool ContainsAggregate => Left.ContainsAggregate || Right?.ContainsAggregate == true;
+
     public BoundBooleanExpression(ExpressionType type, Expression child)
         : base(type, LogicalTypeID.BOOL) { Left = child; Right = null; }
 
@@ -824,6 +836,8 @@ public sealed class BoundQuantifierExpression : Expression
     public string VariableName { get; }
     public Expression CollectionExpression { get; }
     public Expression PredicateExpression { get; }
+
+    internal override bool ContainsAggregate => CollectionExpression.ContainsAggregate || PredicateExpression.ContainsAggregate;
 
     public BoundQuantifierExpression(
         string quantifierName,
@@ -860,6 +874,8 @@ public sealed class BoundLambdaExpression : Expression
     public List<string> ParameterNames { get; }
     public Expression Body { get; }
 
+    internal override bool ContainsAggregate => Body.ContainsAggregate;
+
     public BoundLambdaExpression(List<string> parameterNames, Expression body)
         : base(ExpressionType.LAMBDA, LogicalTypeID.ANY)
     {
@@ -872,6 +888,8 @@ public class BoundComparisonExpression : Expression
 {
     public Expression Left { get; }
     public Expression Right { get; }
+
+    internal override bool ContainsAggregate => Left.ContainsAggregate || Right.ContainsAggregate;
 
     public BoundComparisonExpression(ExpressionType type, Expression left, Expression right)
         : base(type, LogicalTypeID.BOOL) { Left = left; Right = right; }

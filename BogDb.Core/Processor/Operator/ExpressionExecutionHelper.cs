@@ -29,6 +29,7 @@ internal static class ExpressionExecutionHelper
         };
     }
 
+    /// <summary>True only when the predicate is true: a null (unknown) predicate fails, as in Kùzu.</summary>
     public static bool EvaluatePredicate(Expression expression, ExecutionContext context)
     {
         var value = Evaluate(expression, context);
@@ -45,6 +46,7 @@ internal static class ExpressionExecutionHelper
                 : null;
         }
 
+        // An entity an OPTIONAL MATCH left unbound: its properties are null.
         if (context.CurrentVariableIds?.TryGetValue(property.NodeVariableName, out var id) == true && id == null)
             return null;
 
@@ -71,10 +73,13 @@ internal static class ExpressionExecutionHelper
             : null;
     }
 
-    private static bool EvaluateComparison(BoundComparisonExpression comparison, ExecutionContext context)
+    /// <summary>A boolean, or null when either operand is null (Kùzu parity).</summary>
+    private static object? EvaluateComparison(BoundComparisonExpression comparison, ExecutionContext context)
     {
         var left = Evaluate(comparison.Left, context);
         var right = Evaluate(comparison.Right, context);
+        if (ThreeValuedLogic.IsNull(left) || ThreeValuedLogic.IsNull(right))
+            return null;
         if (comparison.ExpressionType is ExpressionType.EQUALS or ExpressionType.NOT_EQUALS)
         {
             var equals = AreStructurallyEqual(left, right);
@@ -93,21 +98,40 @@ internal static class ExpressionExecutionHelper
         };
     }
 
-    private static bool EvaluateBoolean(BoundBooleanExpression booleanExpression, ExecutionContext context)
+    /// <summary>
+    /// Three-valued logic, as in Kùzu: NOT null is null; AND is false if either side is false,
+    /// OR is true if either side is true, and otherwise a null side makes the result null.
+    /// The right side is skipped when the left side already decides the result.
+    /// </summary>
+    private static object? EvaluateBoolean(BoundBooleanExpression booleanExpression, ExecutionContext context)
     {
-        return booleanExpression.ExpressionType switch
+        bool? Side(Expression side) => ThreeValuedLogic.Truth(Evaluate(side, context));
+
+        switch (booleanExpression.ExpressionType)
         {
-            ExpressionType.NOT => !EvaluatePredicate(booleanExpression.Left, context),
-            ExpressionType.AND => EvaluatePredicate(booleanExpression.Left, context) &&
-                EvaluatePredicate(booleanExpression.Right!, context),
-            ExpressionType.OR => EvaluatePredicate(booleanExpression.Left, context) ||
-                EvaluatePredicate(booleanExpression.Right!, context),
-            ExpressionType.XOR => EvaluatePredicate(booleanExpression.Left, context) ^
-                EvaluatePredicate(booleanExpression.Right!, context),
-            ExpressionType.IS_NULL => Evaluate(booleanExpression.Left, context) == null,
-            ExpressionType.IS_NOT_NULL => Evaluate(booleanExpression.Left, context) != null,
-            _ => throw new NotSupportedException($"Boolean expression {booleanExpression.ExpressionType} is not supported.")
-        };
+            case ExpressionType.NOT:
+                return ThreeValuedLogic.Box(ThreeValuedLogic.Not(Side(booleanExpression.Left)));
+            case ExpressionType.AND:
+            {
+                var left = Side(booleanExpression.Left);
+                return left == false ? false
+                    : ThreeValuedLogic.Box(ThreeValuedLogic.And(left, Side(booleanExpression.Right!)));
+            }
+            case ExpressionType.OR:
+            {
+                var left = Side(booleanExpression.Left);
+                return left == true ? true
+                    : ThreeValuedLogic.Box(ThreeValuedLogic.Or(left, Side(booleanExpression.Right!)));
+            }
+            case ExpressionType.XOR:
+                return ThreeValuedLogic.Box(ThreeValuedLogic.Xor(Side(booleanExpression.Left), Side(booleanExpression.Right!)));
+            case ExpressionType.IS_NULL:
+                return ThreeValuedLogic.IsNull(Evaluate(booleanExpression.Left, context));
+            case ExpressionType.IS_NOT_NULL:
+                return !ThreeValuedLogic.IsNull(Evaluate(booleanExpression.Left, context));
+            default:
+                throw new NotSupportedException($"Boolean expression {booleanExpression.ExpressionType} is not supported.");
+        }
     }
 
     private static bool EvaluateQuantifier(BoundQuantifierExpression quantifier, ExecutionContext context)
@@ -281,6 +305,11 @@ internal static class ExpressionExecutionHelper
 
         // ── Eager argument evaluation for all remaining functions ──────────────
         var args = func.Arguments.Select(a => TypeCoercionHelper.Normalize(Evaluate(a, context))).ToArray();
+
+        // receiver.key: Kùzu checks the receiver's type when binding (ExpressionUtil::validateDataType);
+        // BogDB does not type values when binding, so the check is made on the value.
+        if (func.FieldReceiver != null && args.Length > 0)
+            Function.List.SubscriptFunctions.ValidateFieldReceiver(func.FieldReceiver, args[0]);
 
         // ── Delegate to the central function registry ──────────────────────────
         if (context.Database?.ScalarFunctionRegistry.TryGetContextAware(name, out var contextAwareScalar) == true)

@@ -394,10 +394,7 @@ public sealed class Planner
         var items = body.ProjectionItems;
         if (items.Count > 0)
         {
-            var aggregates = items.Where(i => i.Expression is BoundFunctionExpression { IsAggregate: true }).ToList();
-            current = aggregates.Count > 0
-                ? new Operator.LogicalAggregate(items, items.Except(aggregates).ToList(), aggregates, current)
-                : new Operator.LogicalProjection(items.ToList(), current);
+            current = PlanProjectionItems(items, current);
             if (body.IsDistinct)
                 current = new Operator.LogicalDistinct(current);
         }
@@ -412,6 +409,74 @@ public sealed class Planner
         if (body.LimitExpression != null)
             current = new Operator.LogicalLimit(body.LimitExpression, current);
         return current;
+    }
+
+    private static Operator.LogicalOperator PlanProjectionItems(
+        IReadOnlyList<BoundProjectionItem> items, Operator.LogicalOperator input)
+    {
+        var keys = items.Where(item => !item.Expression.ContainsAggregate).ToList();
+        if (keys.Count == items.Count)
+            return new Operator.LogicalProjection(items.ToList(), input);
+        var aggregates = items.Except(keys).ToList();
+        if (aggregates.All(item => item.Expression is BoundFunctionExpression { IsAggregate: true }))
+            return new Operator.LogicalAggregate(items, keys, aggregates, input);
+
+        // Evaluate grouping keys and aggregate calls first. The final projection reads their
+        // result slots, so wrapping collect() in a scalar expression still aggregates all rows.
+        var slots = new List<BoundProjectionItem>(keys);
+        // Match keys by structure: a key repeated inside an aggregate expression (r.d in
+        // `r.d + toString(count(*))`) is a separately bound copy, and must read the key's slot.
+        // Matched by identity, it was evaluated after grouping, where r is unbound, as null.
+        var keyColumns = new Dictionary<Expression, ProjectedColumnExpression>(StructuralExpressionComparer.Instance);
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var key = keys[i];
+            keyColumns.TryAdd(key.Expression, new ProjectedColumnExpression(key.ColumnName, key.Expression.DataType, i));
+        }
+        var output = new List<BoundProjectionItem>(items.Count);
+        foreach (var item in items)
+        {
+            var expression = ProjectAggregateResult(item.Expression, slots, keyColumns);
+            output.Add(new BoundProjectionItem(expression, item.ColumnName));
+        }
+
+        var aggregate = new Operator.LogicalAggregate(slots, keys, slots.Skip(keys.Count).ToList(), input);
+        return new Operator.LogicalProjection(output, aggregate);
+    }
+
+    private static Expression ProjectAggregateResult(Expression expression, List<BoundProjectionItem> slots,
+        IReadOnlyDictionary<Expression, ProjectedColumnExpression> keyColumns)
+    {
+        if (keyColumns.TryGetValue(expression, out var column))
+            return column;
+
+        Expression Lift(Expression child) => ProjectAggregateResult(child, slots, keyColumns);
+        switch (expression)
+        {
+            case BoundFunctionExpression { IsAggregate: true } aggregate:
+                var index = slots.Count;
+                slots.Add(new BoundProjectionItem(aggregate, string.Empty));
+                return new ProjectedColumnExpression(string.Empty, aggregate.DataType, index);
+            case BoundFunctionExpression function:
+                return new BoundFunctionExpression(function.FunctionName, function.Arguments.Select(Lift).ToList(), function.DataType)
+                {
+                    IsDistinct = function.IsDistinct,
+                    FieldReceiver = function.FieldReceiver
+                };
+            case BoundComparisonExpression comparison:
+                return new BoundComparisonExpression(comparison.ExpressionType, Lift(comparison.Left), Lift(comparison.Right));
+            case BoundBooleanExpression boolean:
+                return boolean.Right == null
+                    ? new BoundBooleanExpression(boolean.ExpressionType, Lift(boolean.Left))
+                    : new BoundBooleanExpression(boolean.ExpressionType, Lift(boolean.Left), Lift(boolean.Right));
+            case BoundLambdaExpression lambda:
+                return new BoundLambdaExpression(lambda.ParameterNames, Lift(lambda.Body));
+            case BoundQuantifierExpression quantifier:
+                return new BoundQuantifierExpression(quantifier.QuantifierName, quantifier.VariableName,
+                    Lift(quantifier.CollectionExpression), Lift(quantifier.PredicateExpression));
+            default:
+                return expression;
+        }
     }
 
     private Operator.LogicalOperator BuildPatternPartPlan(
@@ -2308,7 +2373,7 @@ public sealed class Planner
             : new BoundBooleanExpression(ExpressionType.AND, residualPredicate, predicate);
     }
 
-    private static bool TryEvaluateConstantBooleanPredicate(Expression expression, out bool value)
+    private bool TryEvaluateConstantBooleanPredicate(Expression expression, out bool value)
     {
         value = false;
         if (!TryEvaluateConstantExpression(expression, out var rawValue) || rawValue is not bool boolValue)
@@ -2318,7 +2383,7 @@ public sealed class Planner
         return true;
     }
 
-    private static bool TrySimplifyPredicateBooleanNoise(Expression predicate, out Expression simplifiedPredicate)
+    private bool TrySimplifyPredicateBooleanNoise(Expression predicate, out Expression simplifiedPredicate)
     {
         simplifiedPredicate = predicate;
 
@@ -2405,7 +2470,7 @@ public sealed class Planner
             : new BoundBooleanExpression(expression.ExpressionType, left, right);
     }
 
-    private static bool TryEvaluateConstantExpression(Expression expression, out object? value)
+    private bool TryEvaluateConstantExpression(Expression expression, out object? value)
     {
         value = null;
 
@@ -2425,7 +2490,7 @@ public sealed class Planner
         }
     }
 
-    private static bool TryEvaluateConstantComparison(
+    private bool TryEvaluateConstantComparison(
         BoundComparisonExpression comparison,
         out object? value)
     {
@@ -2436,6 +2501,10 @@ public sealed class Planner
         {
             return false;
         }
+
+        // Kùzu parity: a comparison with a null operand is null, as at run time.
+        if (ThreeValuedLogic.IsNull(left) || ThreeValuedLogic.IsNull(right))
+            return true;
 
         var result = comparison.ExpressionType switch
         {
@@ -2455,7 +2524,7 @@ public sealed class Planner
         return true;
     }
 
-    private static bool TryEvaluateConstantBoolean(
+    private bool TryEvaluateConstantBoolean(
         BoundBooleanExpression booleanExpression,
         out object? value)
     {
@@ -2464,37 +2533,35 @@ public sealed class Planner
         if (!TryEvaluateConstantExpression(booleanExpression.Left, out var left))
             return false;
 
-        bool result;
+        // Three-valued logic, as at run time (ExpressionExecutionHelper.EvaluateBoolean).
+        bool? result;
         switch (booleanExpression.ExpressionType)
         {
             case ExpressionType.NOT:
-                if (left is not bool leftBool)
-                    return false;
-                result = !leftBool;
+                result = ThreeValuedLogic.Not(ThreeValuedLogic.Truth(left));
                 break;
             case ExpressionType.IS_NULL:
-                result = left == null;
+                result = ThreeValuedLogic.IsNull(left);
                 break;
             case ExpressionType.IS_NOT_NULL:
-                result = left != null;
+                result = !ThreeValuedLogic.IsNull(left);
                 break;
             case ExpressionType.AND:
             case ExpressionType.OR:
             case ExpressionType.XOR:
                 if (booleanExpression.Right == null ||
-                    left is not bool leftBinaryBool ||
-                    !TryEvaluateConstantExpression(booleanExpression.Right, out var right) ||
-                    right is not bool rightBinaryBool)
+                    !TryEvaluateConstantExpression(booleanExpression.Right, out var right))
                 {
                     return false;
                 }
 
+                var leftTruth = ThreeValuedLogic.Truth(left);
+                var rightTruth = ThreeValuedLogic.Truth(right);
                 result = booleanExpression.ExpressionType switch
                 {
-                    ExpressionType.AND => leftBinaryBool && rightBinaryBool,
-                    ExpressionType.OR => leftBinaryBool || rightBinaryBool,
-                    ExpressionType.XOR => leftBinaryBool ^ rightBinaryBool,
-                    _ => false
+                    ExpressionType.AND => ThreeValuedLogic.And(leftTruth, rightTruth),
+                    ExpressionType.OR => ThreeValuedLogic.Or(leftTruth, rightTruth),
+                    _ => ThreeValuedLogic.Xor(leftTruth, rightTruth),
                 };
                 break;
             default:
@@ -2513,13 +2580,13 @@ public sealed class Planner
     /// </summary>
     private static Operator.LogicalOperator CreateOneRowSource(IReadOnlyList<BoundProjectionItem> items)
     {
-        bool hasAggregate = items.Any(item => item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
+        bool hasAggregate = items.Any(item => item.Expression.ContainsAggregate);
         return hasAggregate
             ? new Operator.LogicalSingleRow()
             : new Operator.LogicalExpressionsScan(System.Array.Empty<Expression>());
     }
 
-    private static bool TryEvaluateConstantFunction(
+    private bool TryEvaluateConstantFunction(
         BoundFunctionExpression function,
         out object? value)
     {
@@ -2543,6 +2610,37 @@ public sealed class Planner
         {
             return false;
         }
+
+        // receiver.key on something that is not a map is an error, raised (with the receiver's
+        // text) when evaluated; leave it to run time.
+        if (function.FieldReceiver != null && args.Length > 0 &&
+            args[0] != null && args[0] is not System.Collections.IDictionary)
+        {
+            return false;
+        }
+
+        // List and map literals are built by the executor, not the dispatcher, which would
+        // return null for them: [1, 2][1] = 1 would then fold to false.
+        if (string.Equals(function.FunctionName, "list_literal", StringComparison.OrdinalIgnoreCase))
+        {
+            value = args.Select(TypeCoercionHelper.Normalize).ToList();
+            return true;
+        }
+
+        if (string.Equals(function.FunctionName, "struct_literal", StringComparison.OrdinalIgnoreCase))
+        {
+            var map = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i + 1 < args.Length; i += 2)
+                map[args[i]?.ToString() ?? string.Empty] = TypeCoercionHelper.Normalize(args[i + 1]);
+            value = map;
+            return true;
+        }
+
+        // A name the dispatcher does not know (a database-registered function, for one) can only
+        // be evaluated at run time.
+        if (_database?.ScalarFunctionRegistry.Contains(function.FunctionName) == true ||
+            !FunctionDispatcher.IsKnown(function.FunctionName))
+            return false;
 
         value = TypeCoercionHelper.Normalize(FunctionDispatcher.Invoke(function.FunctionName, args));
         return true;
@@ -2622,6 +2720,7 @@ public sealed class Planner
         if (_database == null ||
             predicate is not BoundFunctionExpression funcExpr ||
             !string.Equals(funcExpr.FunctionName, "list_contains", StringComparison.OrdinalIgnoreCase) ||
+            _database.ScalarFunctionRegistry.Contains(funcExpr.FunctionName) ||
             funcExpr.Arguments.Count != 2)
         {
             return false;
@@ -2750,6 +2849,7 @@ public sealed class Planner
         if (_database == null ||
             predicate is not BoundFunctionExpression funcExpr ||
             !string.Equals(funcExpr.FunctionName, "starts_with", StringComparison.OrdinalIgnoreCase) ||
+            _database.ScalarFunctionRegistry.Contains(funcExpr.FunctionName) ||
             funcExpr.Arguments.Count != 2)
         {
             return false;

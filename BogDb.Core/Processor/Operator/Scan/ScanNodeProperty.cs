@@ -222,10 +222,19 @@ public sealed class ScanNodeProperty : PhysicalOperator
     }
 
     // Unknown functions (including UDFs and sequence access) can change between candidates.
-    private static bool IsStableLookupKey(Expression expression) => expression switch
+    // Arithmetic, field access (row.a.b, $p.key), subscripts, slices and list/map literals are
+    // pure, unless the database registers its own function under the name.
+    private static readonly HashSet<string> PureFunctions = new(System.StringComparer.OrdinalIgnoreCase)
+    {
+        "+", "-", "*", "/", "%", "struct_extract", "list_literal", "struct_literal",
+        Function.List.SubscriptFunctions.Subscript, Function.List.SubscriptFunctions.Slice,
+    };
+
+    private bool IsStableLookupKey(Expression expression) => expression switch
     {
         LiteralExpression or BoundParameterExpression or VariableExpression or PropertyExpression => true,
-        BoundFunctionExpression function when function.FunctionName is "+" or "-" or "*" or "/" or "%" =>
+        BoundFunctionExpression function when PureFunctions.Contains(function.FunctionName) &&
+                                              !_database.ScalarFunctionRegistry.Contains(function.FunctionName) =>
             function.Arguments.All(IsStableLookupKey),
         _ => false
     };

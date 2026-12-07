@@ -4,7 +4,7 @@
   "queries": [
     {
       "name": "list_sort_edges",
-      "cypher": "RETURN list_element(list_sort(list_creation(10, 2, 9)), 0) AS smallest, list_element(list_reverse_sort(list_creation(10, 2, 9)), 0) AS largest",
+      "cypher": "RETURN list_element(list_sort(list_creation(10, 2, 9)), 1) AS smallest, list_element(list_reverse_sort(list_creation(10, 2, 9)), 1) AS largest",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -78,7 +78,7 @@
     },
     {
       "name": "map_lookup_and_contains",
-      "cypher": "RETURN list_element(map_extract(map(list_creation(\u0027a\u0027, \u0027b\u0027), list_creation(10, 20)), \u0027b\u0027), 0) AS value_b, map_contains(map(list_creation(\u0027a\u0027, \u0027b\u0027), list_creation(10, 20)), \u0027a\u0027) AS has_a",
+      "cypher": "RETURN list_element(map_extract(map(list_creation(\u0027a\u0027, \u0027b\u0027), list_creation(10, 20)), \u0027b\u0027), 1) AS value_b, map_contains(map(list_creation(\u0027a\u0027, \u0027b\u0027), list_creation(10, 20)), \u0027a\u0027) AS has_a",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [

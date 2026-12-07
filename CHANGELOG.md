@@ -11,6 +11,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Behavior-affecting — review before upgrading:
 
+- **Null follows Kùzu's three-valued logic.** A comparison with a null operand is null, not
+  true or false: `null > 0`, `null <= 1`, `null = null` and `x <> 1` for a null `x` are all null.
+  AND is false if either side is false, OR is true if either side is true, and otherwise a null
+  side makes them null; XOR and NOT of null are null. A `WHERE` keeps a row only when its
+  predicate is true, so:
+  - `WHERE x <= 5` no longer returns rows where `x` is null (`null <= 5` was true), and
+    `WHERE NOT x > 5`, `WHERE NOT x IN [...]` and `WHERE NOT name STARTS WITH 'A'` no longer
+    return them either (NOT turned the unknown into true).
+  - Arithmetic and math functions return null when an argument is null: `null * 10`,
+    `round(null)` and `date + null` were 0, 0 and the date; `'a' + null` was `'a'`.
+  - `null IN [1, 2]` is null (it was false).
+
+  Queries that relied on null rows passing a negated or range filter should test
+  `IS NULL` explicitly.
+- **Subscripts and slices follow Kùzu.** `x[i]` is Kùzu's `LIST_EXTRACT` and `x[a..b]` its
+  `LIST_SLICE`, so positions are 1-based, not 0-based as in Neo4j: `[10, 20, 30][1]` is `10` and
+  `[10, 20, 30][-1]` is `30`. As in Kùzu:
+  - `[10, 20, 30][0]` fails with "List extract takes 1-based position.", and `[10, 20, 30][4]`
+    with "list_extract(list, index): index=4 is out of range.".
+  - A subscript or slice of anything but a list or string, or with a non-integer position, fails
+    with "Function LIST_EXTRACT (or LIST_SLICE) did not receive correct arguments". That includes
+    maps: Kùzu has no `m['key']`; read a map with `m.key`.
+  - A string subscript counts characters (grapheme clusters); 0 or past the end gives `''`.
+  - A slice includes its end and clamps its bounds: `[1, 2, 3, 4][2..3]` is `[2, 3]`.
+  - `IN`, subscripts and slices apply strictly left to right: `x IN list[2..3]` slices the
+    result of `IN` and fails; write `x IN (list[2..3])`.
+
+  Subscripts used to be ignored (see Fixed), so queries ported from Neo4j that index from 0
+  should be checked.
+- **`list_slice()` and `array_slice()` are Kùzu's `LIST_SLICE`**, the same function as
+  `x[a..b]`. Negative bounds now count from the end (they were clamped to the start, so
+  `list_slice([1, 2, 3, 4], -2, 4)` was the whole list and is now `[3, 4]`), a string is sliced by
+  character, and a call without exactly a list or string and two integer bounds fails with
+  Kùzu's "did not receive correct arguments" message (it returned null).
+- **`size()` follows Kùzu.** It counts a list's elements and a map's entries, and a string's
+  characters as grapheme clusters: `size('é')` is 1 even when `é` is written as `e` plus an
+  accent, and `size('😀')` is 1 (both were 2). `size(null)` is null (it was 0).
+- **`x.key` on a value that is not a map, node or relationship fails**, as in Kùzu; it returned
+  null. `WITH 5 AS x RETURN x.key` fails with Kùzu's "x has data type INT64 but
+  (NODE,REL,STRUCT,ANY) was expected.", and `struct_extract(5, 'key')` with its "Function
+  STRUCT_EXTRACT did not receive correct arguments" message. (Kùzu raises both when binding; BogDB
+  raises them when the value is read.) `null.key` is still null.
+- **`list_extract()` and `list_element()` are Kùzu's `LIST_EXTRACT`**, the same function as
+  `x[i]`, with the same errors. Position 0 used to return the first element and is now an error,
+  and an out-of-range position used to return null and is now an error. A string now gives a
+  character (it gave null), and anything else but a list fails. Queries that used 0 for the first
+  element should use 1.
 - **Cypher `CREATE` adds a relationship on every execution.** Repeating it for the same
   type and endpoints now produces parallel edges, each with its own properties. A traversal
   returns one match per edge, and `SET` or `DELETE` on a matched edge affects that edge alone.
@@ -45,6 +92,59 @@ Behavior-affecting — review before upgrading:
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
 
 ### Fixed
+- **Graph algorithm CALLs in Cypher returned no rows.** `CALL pagerank() YIELD node, rank
+  RETURN ...` (and wcc, k_hop, variable_length_path, sssp, delta_stepping and their aliases) ran
+  mock computations on empty input and returned nothing; only the `CALL algo() YIELD *` shortcut
+  reached the real algorithms. They now run, with named arguments such as `maxHops := 2`
+  (`maxIterations`, `dampingFactor`, `source`, `weightProperty`, `direction`, `concurrency`) or
+  the shortcut's positional order (source, max iterations, damping factor, weight property,
+  direction). `page_rank` is accepted as Kùzu's name for `pagerank`.
+- **Parallel graph algorithms could fail or miss paths**: threads read the graph's adjacency
+  while another was still building it ("Collection was modified", or too few paths).
+- An unknown function in `CALL` now fails with "function NAME does not exist." (as in Kùzu)
+  instead of returning no rows.
+- **Property access on a map returned null.** `row.src` on an `UNWIND`/`WITH` map, nested
+  `row.a.b`, `$param.key` and `{a: 1}.a` all evaluated to null, so a bulk load written as
+  `UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R]->(b)` matched
+  nothing. As in Kùzu's `STRUCT_EXTRACT`, a key is matched ignoring case (an exact match wins);
+  `struct_extract()` now does the same. A missing key is null (Kùzu rejects it when binding,
+  against the map's type). Properties of nodes collected into a list
+  (`WITH collect(p) AS ps UNWIND ps AS q RETURN q.name`) also read correctly now, and `m.name` no
+  longer returns an unrelated variable that happens to be called `name`. A `WITH`/`UNWIND`
+  variable is always read from its own value. When it reused the name of a node from earlier in
+  the query, the property read that node instead: in
+  `MATCH (n:P {id: 1}) WITH {id: 2} AS n MATCH (t:P {id: n.id}) SET t.name = 'x'`, `n.id` was 1
+  and the wrong node was updated.
+- **Subscripts and slices were ignored.** `list[2]`, `'text'[1]` and `list[2..3]` (or
+  `list[2:3]`) returned the whole value. They now evaluate as in Kùzu; see "Subscripts and slices
+  follow Kùzu" under Changed. A `UINT16` value can be a position or bound, and
+  `CAST(x AS UINT16)` works (it returned null).
+- **An aggregate inside an expression was evaluated row by row.** `RETURN size(collect(x))`,
+  `count(*) + 1`, `collect(x)[1]` and `CASE WHEN ... THEN count(*) END` treated the aggregate as
+  a per-row value, so `UNWIND [1, 2, 3] AS x RETURN size(collect(x))` returned one row per input
+  instead of `3`, and over no input rows such an expression returned no rows instead of one
+  (`... RETURN count(*) > 0` gave nothing). Aggregates are now computed first and the expression
+  is evaluated from each group's results. A grouping key used again inside it reads the group's
+  key: `RETURN r.d AS d, r.d + toString(count(*))` gives `'a2'`, and `RETURN x % 2, (x % 2) *
+  100 + count(*)` uses each group's `x % 2`.
+- **Expressions in one `RETURN`/`WITH` could read aliases defined beside them.** In
+  `WITH {id: 2} AS m, m.id AS prior`, `prior` read the new `m` (2) instead of the incoming one.
+  Every item now reads the clause's input.
+- **Escaped names as map keys kept their backticks**: ``{`a b`: 1}`` had the key `` `a b` ``,
+  so ``m.`a b` `` found nothing. As in Kùzu, only the outer backticks are removed (a doubled
+  backtick inside stays doubled).
+- **A function registered on the database under a built-in's name** (`list_contains`,
+  `starts_with`, ...) was bypassed by index planning and constant folding, which used the
+  built-in; queries could give different results with and without an index. Overridden names
+  are now left to run time.
+- **`size()` of a list returned the length of its text form**: `size([1, 2])` was 5. It now
+  counts the elements; see "`size()` follows Kùzu" under Changed.
+- **A constant condition next to an indexed equality could be dropped.** With an index on
+  `p.name`, the planner folds `WHERE p.name = 'Ann' AND <constant>` and drops a constant that is
+  true. It evaluated list and map literals and functions registered on the database
+  (`ScalarFunctionRegistry`) as null, so conditions such as `size([1, 2]) <> 2` or
+  `plus_one(1) <> 2` counted as true and were dropped. Literals are now built properly, and
+  functions the planner does not know are left to run time.
 - **MATCH patterns that read variables from earlier clauses returned wrong rows, and
   relationships created from them landed on the wrong nodes.** In
   `UNWIND [1, 2, 3] AS i MATCH (a:N {id: i}), (b:N {id: i + 1}) CREATE (a)-[:R]->(b)` every

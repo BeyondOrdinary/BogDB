@@ -18,17 +18,11 @@ internal static class ListFunctions
         r["array_value"]   = r["list_creation"];
 
         // ── Access ─────────────────────────────────────────────────────────────
-        r["list_element"] = a =>
-        {
-            var list = AsList(a, 0); if (list == null || a.Length < 2) return null;
-            var idx = (int)TypeCoercionHelper.ToInt64(a[1]);
-            // BogDb uses 1-based indexing; support negative (from end)
-            if (idx > 0) idx -= 1;
-            else if (idx < 0) idx = list.Count + idx;
-            return idx >= 0 && idx < list.Count ? list[idx] : null;
-        };
-        r["list_extract"] = r["list_element"];
-        r["array_extract"] = r["list_element"];
+        // Kùzu parity: LIST_EXTRACT, with LIST_ELEMENT as its alias, is the function x[i] parses
+        // to. 1-based, negative from the end; 0 and out-of-range positions fail, as does anything
+        // but a list or string. (array_extract is registered by ArrayFunctions.)
+        r["list_extract"] = a => SubscriptFunctions.Extract(a, "LIST_EXTRACT");
+        r["list_element"] = a => SubscriptFunctions.Extract(a, "LIST_ELEMENT");
 
         // ── Size ───────────────────────────────────────────────────────────────
         r["list_len"]     = a => Len(a);
@@ -39,7 +33,8 @@ internal static class ListFunctions
         // ── Predicates ─────────────────────────────────────────────────────────
         r["list_contains"] = a =>
         {
-            var list = AsList(a, 0); if (list == null || a.Length < 2) return null;
+            // Kùzu parity: a null list or a null element gives null (null IN [1, 2] is null).
+            var list = AsList(a, 0); if (list == null || a.Length < 2 || a[1] == null) return null;
             var val = a[1];
             return (object?)list.Any(x => StructuralEquals(x, val));
         };
@@ -56,15 +51,7 @@ internal static class ListFunctions
         r["list_indexof"] = r["list_position"];
 
         // ── Slice ──────────────────────────────────────────────────────────────
-        r["list_slice"] = a =>
-        {
-            var list = AsList(a, 0); if (list == null || a.Length < 3) return null;
-            var start = (int)TypeCoercionHelper.ToInt64(a[1]) - 1; // 1-based
-            var end   = (int)TypeCoercionHelper.ToInt64(a[2]);
-            start = System.Math.Max(0, start);
-            end   = System.Math.Min(list.Count, end);
-            return (object?)list.Skip(start).Take(end - start).ToList();
-        };
+        r["list_slice"] = SubscriptFunctions.SliceArguments;
         r["array_slice"] = r["list_slice"];
         r["list_slice_from"] = a =>
         {
