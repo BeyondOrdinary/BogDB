@@ -48,9 +48,11 @@ Behavior-affecting — review before upgrading:
 - **`size()` follows Kùzu.** It counts a list's elements and a map's entries, and a string's
   characters as grapheme clusters: `size('é')` is 1 even when `é` is written as `e` plus an
   accent, and `size('😀')` is 1 (both were 2). `size(null)` is null (it was 0).
-- **`x.key` on a value that is not a map, node or relationship fails** with "Cannot read field
-  'key' from a value of type INT64." (for example `WITH 5 AS x RETURN x.key`); it returned null.
-  `struct_extract()` on such a value fails the same way. Kùzu rejects both when binding.
+- **`x.key` on a value that is not a map, node or relationship fails**, as in Kùzu; it returned
+  null. `WITH 5 AS x RETURN x.key` fails with Kùzu's "x has data type INT64 but
+  (NODE,REL,STRUCT,ANY) was expected.", and `struct_extract(5, 'key')` with its "Function
+  STRUCT_EXTRACT did not receive correct arguments" message. (Kùzu raises both when binding; BogDB
+  raises them when the value is read.) `null.key` is still null.
 - **`list_extract()` and `list_element()` are Kùzu's `LIST_EXTRACT`**, the same function as
   `x[i]`, with the same errors. Position 0 used to return the first element and is now an error,
   and an out-of-range position used to return null and is now an error. A string now gives a
@@ -118,7 +120,8 @@ Behavior-affecting — review before upgrading:
   `WITH {id: 2} AS m, m.id AS prior`, `prior` read the new `m` (2) instead of the incoming one.
   Every item now reads the clause's input.
 - **Escaped names as map keys kept their backticks**: ``{`a b`: 1}`` had the key `` `a b` ``,
-  so ``m.`a b` `` found nothing. A doubled backtick inside an escaped name now decodes to one.
+  so ``m.`a b` `` found nothing. As in Kùzu, only the outer backticks are removed (a doubled
+  backtick inside stays doubled).
 - **A function registered on the database under a built-in's name** (`list_contains`,
   `starts_with`, ...) was bypassed by index planning and constant folding, which used the
   built-in; queries could give different results with and without an index. Overridden names
