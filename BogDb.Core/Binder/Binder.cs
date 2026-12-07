@@ -374,8 +374,19 @@ public class Binder
             }
         }
 
-        // Bind the inner query with the current scope preserved (for correlated access)
-        var boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+        // Bind the inner query starting from the outer scope (for correlated access), then put
+        // the outer scope back: the subquery's own WITH/RETURN clauses reshape the scope while
+        // it is bound, and only its RETURN columns may become visible to the enclosing query.
+        var outerScope = Scope.TakeSnapshot();
+        BoundRegularQuery boundInner;
+        try
+        {
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true);
+        }
+        finally
+        {
+            Scope.Restore(outerScope);
+        }
 
         // Collect output column names from the inner query's RETURN clause
         var outputColumnNames = new List<string>();
@@ -573,6 +584,7 @@ public class Binder
                 if (comp.Left is PropertyExpression property)
                 {
                     ExpressionBinder.ValidateExpectedDataType(comp.Right, property.DataType);
+                    RejectPrimaryKeyAssignment(property);
                 }
                 else if (comp.Left is VariableExpression variable &&
                     (variable.QueryNode != null || variable.QueryRel != null ||
@@ -588,6 +600,28 @@ public class Binder
             items.Add(boundItem);
         }
         return new BoundSetClause(items);
+    }
+
+    /// <summary>
+    /// A node's primary key is its identity: SET on it changed the property but not the key the
+    /// node is stored under, and could give two nodes the same key. Kùzu rejects it the same way.
+    /// </summary>
+    private void RejectPrimaryKeyAssignment(PropertyExpression property)
+    {
+        if (!Scope.Contains(property.NodeVariableName) ||
+            Scope.GetExpression(property.NodeVariableName) is not VariableExpression { QueryNode: { } node })
+            return;
+
+        foreach (var tableName in node.TableNames)
+        {
+            if (_catalog.GetTableEntry(tableName) is Catalog.NodeTableCatalogEntry entry &&
+                string.Equals(entry.GetPrimaryKeyName(), property.PropertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot set property {property.PropertyName} in table {tableName} because it is used as primary key. " +
+                    "Delete the node and create it again with the new key.");
+            }
+        }
     }
 
     private QueryNode BindQueryNode(NodePattern nodePattern, QueryGraph graph)

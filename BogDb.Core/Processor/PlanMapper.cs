@@ -587,9 +587,32 @@ public sealed class PlanMapper
             logicalOperator.CorrelatedVariables,
             logicalOperator.IsCorrelated ? logicalOperator.CorrelatedVarInfos : null,
             logicalOperator.OutputColumnNames,
-            logicalOperator.IsCorrelated ? logicalOperator.InnerQueryText : null,
+            logicalOperator.IsCorrelated || InnerQueryWrites(logicalOperator) ? logicalOperator.InnerQueryText : null,
             _database,
-            GetNextOperatorID());
+            GetNextOperatorID(),
+            InnerQueryWrites(logicalOperator));
+    }
+
+    /// <summary>
+    /// True when the subquery (or a CALL nested inside it) writes. Such a subquery must run once
+    /// per outer row; materializing it once would perform its writes only once for the query.
+    /// </summary>
+    private static bool InnerQueryWrites(Planner.Operator.LogicalCallSubquery call)
+        => QueryWrites(call.InnerQuery);
+
+    private static bool QueryWrites(Binder.BoundRegularQuery query)
+    {
+        for (int i = 0; i < query.GetNumSingleQueries(); i++)
+        {
+            foreach (var clause in query.GetSingleQuery(i).Clauses)
+            {
+                if (clause is Binder.BoundUpdatingClause)
+                    return true;
+                if (clause is Binder.BoundCallSubquery nested && QueryWrites(nested.BoundInnerQuery))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private uint GetNextOperatorID() => _physicalOperatorIdCounter++;

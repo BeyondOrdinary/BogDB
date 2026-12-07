@@ -634,16 +634,34 @@ public sealed class BogConnection : IDisposable
             case StatementType.DETACH_DATABASE:
             case StatementType.USE_DATABASE:
             case StatementType.EXTENSION:
+            // COPY ... FROM loads rows. Under a read-only transaction it wrote them outside any
+            // transaction, so a COPY that failed part-way (e.g. on a duplicate key) kept the rows
+            // loaded before the failure.
+            case StatementType.COPY_FROM:
                 return true;
         }
 
-        if (statement is not RegularQuery regularQuery)
-            return false;
+        return statement is RegularQuery regularQuery && QueryWrites(regularQuery);
+    }
 
-        for (var i = 0; i < regularQuery.GetNumSingleQueries(); i++)
+    /// <summary>
+    /// True when the query, or a CALL { ... } subquery nested anywhere inside it, has an
+    /// updating clause. Writes inside a subquery need a write transaction too; under a
+    /// read-only one they were silently dropped.
+    /// </summary>
+    private static bool QueryWrites(RegularQuery query)
+    {
+        for (var i = 0; i < query.GetNumSingleQueries(); i++)
         {
-            if (regularQuery.GetSingleQuery(i).GetNumUpdatingClauses() > 0)
+            var singleQuery = query.GetSingleQuery(i);
+            if (singleQuery.GetNumUpdatingClauses() > 0)
                 return true;
+
+            for (var j = 0; j < singleQuery.GetNumReadingClauses(); j++)
+            {
+                if (singleQuery.GetReadingClause(j) is ParsedCallSubquery call && QueryWrites(call.InnerQuery))
+                    return true;
+            }
         }
 
         return false;
