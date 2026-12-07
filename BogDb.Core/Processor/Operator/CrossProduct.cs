@@ -19,9 +19,6 @@ public sealed class CrossProduct : PhysicalOperator
     private readonly PhysicalOperator _probeChild;
     private readonly PhysicalOperator _buildChild;
     private List<ExecutionState>? _buildStates;
-    private BogDb.Core.Storage.MemoryManager.MemoryBlock? _crossBlock;
-    private BogDb.Core.Storage.MemoryManager.Spiller? _spiller;
-    private long _spilledPartitionId = -1;
     private ExecutionState? _currentProbeState;
     private int _buildIndex;
 
@@ -37,18 +34,10 @@ public sealed class CrossProduct : PhysicalOperator
 
     public void BuildMaterializedVectors(ExecutionContext context)
     {
+        // The build rows are kept in this managed list. (A 10 MB native memory block used to be
+        // allocated here as well; nothing wrote to it and nothing freed it, so every execution
+        // leaked it. A correlated MATCH re-runs its plan per outer row, which made that per row.)
         _buildStates = new List<ExecutionState>();
-        _spiller = new Storage.MemoryManager.Spiller(context.MemoryManager);
-
-        try
-        {
-            _crossBlock = context.MemoryManager.AllocateBlock(10 * 1024 * 1024, true); 
-        }
-        catch (System.OutOfMemoryException)
-        {
-            _crossBlock = context.MemoryManager.AllocateBlock(2 * 1024 * 1024, true);
-            _spilledPartitionId = _spiller.SpillBlock(_crossBlock);
-        }
 
         while (_buildChild.GetNextTuple(context))
         {

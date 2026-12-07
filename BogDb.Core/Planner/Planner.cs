@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using BogDb.Core.Binder;
 using BogDb.Core.Common;
 using BogDb.Core.Extension;
@@ -210,7 +211,18 @@ public sealed class Planner
 
                     var optionalPlan = BuildMatchClausePlan(matchClause, preBoundVariables);
                     var left = current ?? new Operator.LogicalSingleRow();
-                    current = BuildOptionalJoinBetween(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph));
+                    current = current != null && ReadsOuterVariables(matchClause)
+                        ? new Operator.LogicalApply(left, optionalPlan, optional: true)
+                        : BuildOptionalJoinBetween(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph));
+                    currentVars.UnionWith(CollectVariables(matchClause.QueryGraph));
+                    continue;
+                }
+
+                if (current != null && ReadsOuterVariables(matchClause))
+                {
+                    // The pattern reads variables bound by earlier clauses: evaluate it per row.
+                    ApplyPendingFilter();
+                    current = new Operator.LogicalApply(current!, BuildMatchClausePlan(matchClause, preBoundVariables), optional: false);
                     currentVars.UnionWith(CollectVariables(matchClause.QueryGraph));
                     continue;
                 }
@@ -786,6 +798,120 @@ public sealed class Planner
         return new Operator.LogicalOptionalJoin(left, right, shared);
     }
 
+    /// <summary>
+    /// True when a MATCH pattern's inline properties or WHERE read variables bound by earlier
+    /// clauses: UNWIND/WITH aliases, or nodes and relationships from an earlier MATCH. Such a
+    /// pattern must be evaluated once per outer row (<see cref="Operator.LogicalApply"/>). A join
+    /// evaluates it once, independently of the outer rows, so those references read whichever
+    /// row happened to be bound (or none).
+    /// </summary>
+    private static bool ReadsOuterVariables(BoundMatchClause match)
+    {
+        var own = CollectVariables(match.QueryGraph);
+        foreach (var part in match.QueryGraph.GetPatternParts())
+        {
+            if (part.HasPathVariableName())
+                own.Add(part.GetPathVariableName());
+        }
+
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in match.QueryGraph.GetQueryNodes())
+        {
+            foreach (var (_, value) in node.InlineProperties)
+                CollectReferencedVariables(value, referenced, locals: null);
+            if (node.InlinePropertyBag != null)
+                CollectReferencedVariables(node.InlinePropertyBag, referenced, locals: null);
+        }
+        foreach (var rel in match.QueryGraph.GetQueryRels())
+        {
+            foreach (var (_, value) in rel.InlineProperties)
+                CollectReferencedVariables(value, referenced, locals: null);
+            if (rel.InlinePropertyBag != null)
+                CollectReferencedVariables(rel.InlinePropertyBag, referenced, locals: null);
+        }
+        if (match.WherePredicate != null)
+            CollectReferencedVariables(match.WherePredicate, referenced, locals: null);
+
+        referenced.ExceptWith(own);
+        return referenced.Count > 0;
+    }
+
+    /// <summary>Variables read by a pattern part's inline properties, other than its own.</summary>
+    private static HashSet<string> ReferencedVariables(QueryPatternPart part)
+    {
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in part.GetNodes())
+        {
+            foreach (var (_, value) in node.InlineProperties)
+                CollectReferencedVariables(value, referenced, locals: null);
+            if (node.InlinePropertyBag != null)
+                CollectReferencedVariables(node.InlinePropertyBag, referenced, locals: null);
+        }
+        foreach (var rel in part.GetRels())
+        {
+            foreach (var (_, value) in rel.InlineProperties)
+                CollectReferencedVariables(value, referenced, locals: null);
+            if (rel.InlinePropertyBag != null)
+                CollectReferencedVariables(rel.InlinePropertyBag, referenced, locals: null);
+        }
+        referenced.ExceptWith(CollectVariables(part));
+        return referenced;
+    }
+
+    /// <summary>
+    /// Collects the variables an expression reads. Names bound inside it (lambda parameters,
+    /// quantifier variables) are excluded. Subqueries plan their own correlation.
+    /// </summary>
+    private static void CollectReferencedVariables(Expression expression, HashSet<string> names, HashSet<string>? locals)
+    {
+        void Add(string? name)
+        {
+            if (!string.IsNullOrEmpty(name) && locals?.Contains(name) != true)
+                names.Add(name);
+        }
+
+        switch (expression)
+        {
+            case VariableExpression variable:
+                Add(variable.VariableName);
+                break;
+            case NodeExpression node:
+                Add(node.VariableName);
+                break;
+            case PropertyExpression property:
+                Add(property.NodeVariableName);
+                break;
+            case BoundBooleanExpression boolean:
+                CollectReferencedVariables(boolean.Left, names, locals);
+                if (boolean.Right != null)
+                    CollectReferencedVariables(boolean.Right, names, locals);
+                break;
+            case BoundComparisonExpression comparison:
+                CollectReferencedVariables(comparison.Left, names, locals);
+                CollectReferencedVariables(comparison.Right, names, locals);
+                break;
+            case BoundFunctionExpression function:
+                foreach (var argument in function.Arguments)
+                    CollectReferencedVariables(argument, names, locals);
+                break;
+            case BoundLambdaExpression lambda:
+            {
+                var inner = locals == null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(locals, StringComparer.Ordinal);
+                inner.UnionWith(lambda.ParameterNames);
+                CollectReferencedVariables(lambda.Body, names, inner);
+                break;
+            }
+            case BoundQuantifierExpression quantifier:
+            {
+                CollectReferencedVariables(quantifier.CollectionExpression, names, locals);
+                var inner = locals == null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(locals, StringComparer.Ordinal);
+                inner.Add(quantifier.VariableName);
+                CollectReferencedVariables(quantifier.PredicateExpression, names, inner);
+                break;
+            }
+        }
+    }
+
     private Operator.LogicalOperator BuildMatchClausePlan(
         BoundMatchClause matchClause,
         IReadOnlySet<string>? preBoundVariables)
@@ -838,9 +964,24 @@ public sealed class Planner
         Operator.LogicalOperator? current = null;
         var currentVars = new HashSet<string>(StringComparer.Ordinal);
 
+        // Inline properties may read another part of the same MATCH, e.g.
+        // MATCH (a {id: 1}), (b {id: a.id + 1}). Such a part is planned after the parts it reads,
+        // and evaluated per row of them (apply) instead of being joined independently.
+        var partVariables = graph.GetPatternParts().SelectMany(CollectVariables).ToHashSet(StringComparer.Ordinal);
+        bool IsReady(QueryPatternPart part)
+        {
+            foreach (var name in ReferencedVariables(part))
+            {
+                if (partVariables.Contains(name) && !currentVars.Contains(name))
+                    return false;
+            }
+            return true;
+        }
+
         while (remainingParts.Count > 0)
         {
-            var selectedPartIndex = 0;
+            var anyReady = remainingParts.Any(IsReady);
+            var selectedPartIndex = anyReady ? remainingParts.FindIndex(IsReady) : 0;
             Operator.LogicalOperator? selectedPlan = null;
             Expression? selectedResidualWhere = residualWhere;
             var selectedScore = IndexCandidateScore.Worst;
@@ -850,6 +991,8 @@ public sealed class Planner
             {
                 for (var idx = 0; idx < remainingParts.Count; idx++)
                 {
+                    if (anyReady && !IsReady(remainingParts[idx]))
+                        continue;
                     if (TryBuildWhereBackedPatternPartPlan(
                         remainingParts[idx],
                         residualWhere,
@@ -908,7 +1051,9 @@ public sealed class Planner
             }
             else
             {
-                current = BuildJoinBetween(current, partPlan, currentVars, partVars);
+                current = ReferencedVariables(selectedPart).Overlaps(currentVars)
+                    ? new Operator.LogicalApply(current, partPlan, optional: false)
+                    : BuildJoinBetween(current, partPlan, currentVars, partVars);
                 currentVars.UnionWith(partVars);
             }
         }

@@ -45,6 +45,22 @@ Behavior-affecting — review before upgrading:
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
 
 ### Fixed
+- **MATCH patterns that read variables from earlier clauses returned wrong rows, and
+  relationships created from them landed on the wrong nodes.** In
+  `UNWIND [1, 2, 3] AS i MATCH (a:N {id: i}), (b:N {id: i + 1}) CREATE (a)-[:R]->(b)` every
+  relationship was attached to the last row's nodes (3→4); a single-node pattern such as
+  `UNWIND $ids AS i MATCH (a:N {id: i})` or `... MATCH (a:N) WHERE a.id = i` returned no rows;
+  `MATCH (a) ... MATCH (b {id: a.id + 1})`, `OPTIONAL MATCH` and references between parts of one
+  MATCH (`MATCH (a {id: 1}), (b {id: a.id + 1})`) were wrong the same way. The pattern was joined
+  to the earlier clauses and evaluated once, independently of their rows. It is now evaluated
+  per outer row (a new apply operator, shown as `APPLY` in `EXPLAIN`). Bulk loads written as
+  `UNWIND ... MATCH ... CREATE` before this release should be checked for misplaced relationships.
+- **`CREATE (a)-[:R]->(:N {...})` lost the relationship** when the new endpoint node had no
+  variable name: the edge was stored against a random id instead of the created node. An
+  endpoint that cannot be resolved now fails the statement instead of writing a dangling edge.
+- **Every cross product leaked 10 MB of native memory**, allocated and never used or freed.
+- A node pattern that gives the table's primary key (`(n:T {id: ...})`) looks the node up
+  directly instead of scanning the table, falling back to a scan when the keyed lookup misses.
 - **Expressions in a `RETURN` with no `MATCH`/`UNWIND` before it ran twice.** `RETURN f() AS v`
   evaluated `f()` once in the expressions scan and again in the projection, so side effects
   happened twice: each `RETURN nextval('s')` advanced the counter by 2. Each item now runs once.

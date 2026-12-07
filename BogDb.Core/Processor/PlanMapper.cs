@@ -36,6 +36,7 @@ public sealed class PlanMapper
 {
     private uint _physicalOperatorIdCounter;
     private List<PhysicalAccumulate>? _writeStages;
+    private ExecutionState? _applyOuterState;
     private readonly Main.BogDatabase _database;
 
     public PlanMapper(Main.BogDatabase database = null)
@@ -80,6 +81,8 @@ public sealed class PlanMapper
                 return MapLogicalTraverseRelToPhysical((LogicalTraverseRel)logicalOperator);
             case LogicalOperatorType.LOGICAL_HASH_JOIN:
                 return MapLogicalHashJoinToPhysical((LogicalValueJoin)logicalOperator);
+            case LogicalOperatorType.LOGICAL_APPLY:
+                return MapLogicalApplyToPhysical((Planner.Operator.LogicalApply)logicalOperator);
             case LogicalOperatorType.LOGICAL_CROSS_PRODUCT:
                 return MapLogicalCrossProductToPhysical((LogicalNestedLoopJoin)logicalOperator);
             case LogicalOperatorType.LOGICAL_OPTIONAL_JOIN:
@@ -298,7 +301,28 @@ public sealed class PlanMapper
             logicalOperator.InlineProperties,
             logicalOperator.InlinePropertyBag,
             logicalOperator.PushedPredicate,
+            GetNextOperatorID())
+        {
+            OuterBindings = _applyOuterState
+        };
+    }
+
+    private PhysicalOperator MapLogicalApplyToPhysical(Planner.Operator.LogicalApply logicalOperator)
+        => new PhysicalApply(
+            MapOperator(logicalOperator.GetChild(0)),
+            logicalOperator.Inner,
+            logicalOperator.Optional,
+            _database,
             GetNextOperatorID());
+
+    /// <summary>
+    /// Builds a fresh physical plan for an apply's inner pattern, for one outer row. Its node
+    /// scans carry <paramref name="outerState"/>'s bindings forward.
+    /// </summary>
+    internal PhysicalOperator MapApplyInner(LogicalOperator inner, ExecutionState outerState)
+    {
+        _applyOuterState = outerState;
+        return MapPipeline(inner);
     }
 
     private PhysicalOperator MapLogicalIndexScanNodeToPhysical(BogDb.Core.Planner.LogicalIndexScanNode logicalOperator)
