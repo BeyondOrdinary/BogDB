@@ -176,15 +176,28 @@ public sealed class Planner
         var currentVars = preBoundVariables == null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(preBoundVariables, StringComparer.Ordinal);
-        // Tracks whether any WITH clause produced a LogicalAggregate (survives downstream LogicalFilters).
-        bool fromWithAggregate = false;
-
-        // 1. For each MATCH clause, add a ScanNode per QueryNode in the QueryGraph.
+        bool pendingWrites = false;
         Expression? combinedWhere = null;
 
-        for (int i = 0; i < singleQuery.GetNumReadingClauses(); i++)
+        void ApplyPendingFilter()
         {
-            var clause = singleQuery.GetReadingClause(i);
+            if (combinedWhere == null || current == null) return;
+            current = LowerExistsToMarkJoin(combinedWhere, current, currentVars, out combinedWhere);
+            if (combinedWhere != null)
+                current = new Operator.LogicalFilter(combinedWhere, current);
+            combinedWhere = null;
+        }
+
+        foreach (var clause in singleQuery.Clauses)
+        {
+            if (clause is BoundUpdatingClause update)
+            {
+                ApplyPendingFilter();
+                current = PlanUpdatingClause(update, current);
+                pendingWrites = true;
+                continue;
+            }
+
             if (clause is BoundMatchClause matchClause)
             {
                 if (matchClause.ClauseType == BogDb.Core.Parser.ClauseType.OPTIONAL_MATCH)
@@ -269,62 +282,17 @@ public sealed class Planner
                         ? matchClause.WherePredicate
                         : new BoundBooleanExpression(ExpressionType.AND, combinedWhere, matchClause.WherePredicate);
             }
-            else if (clause is BoundWithClause withClause && current != null)
+            else if (clause is BoundWithClause withClause)
             {
-                // First apply WHERE from previous MATCHes before WITH limits
-                if (combinedWhere != null)
+                ApplyPendingFilter();
+                current ??= CreateOneRowSource(withClause.ProjectionBody.ProjectionItems);
+                if (pendingWrites)
                 {
-                    current = new Operator.LogicalFilter(combinedWhere, current);
-                    combinedWhere = null; // Clear so it doesn't apply again natively
+                    current = BufferWrites(current);
+                    pendingWrites = false;
                 }
 
-                if (withClause.ProjectionBody.ProjectionItems.Count > 0)
-                {
-                    // Detect aggregates — same implicit GROUP BY logic as RETURN clause.
-                    // Non-aggregate items become the group keys; aggregate items are accumulated.
-                    bool hasAgg = withClause.ProjectionBody.ProjectionItems.Any(i =>
-                        i.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-                    if (hasAgg)
-                    {
-                        var keyItems = withClause.ProjectionBody.ProjectionItems.Where(i =>
-                            i.Expression is not BoundFunctionExpression b || !b.IsAggregate).ToList();
-                        var aggItems = withClause.ProjectionBody.ProjectionItems.Where(i =>
-                            i.Expression is BoundFunctionExpression b2 && b2.IsAggregate).ToList();
-                        current = new Operator.LogicalAggregate(
-                            withClause.ProjectionBody.ProjectionItems, keyItems, aggItems, current);
-                        fromWithAggregate = true; // flag survives downstream LogicalFilter (HAVING) nodes
-                    }
-                else
-                {
-                    current = new Operator.LogicalProjection(
-                        new List<BoundProjectionItem>(withClause.ProjectionBody.ProjectionItems), current);
-                }
-
-                if (withClause.ProjectionBody.IsDistinct)
-                {
-                    current = new Operator.LogicalDistinct(current);
-                }
-            }
-            if (withClause.ProjectionBody.OrderByElements.Count > 0)
-            {
-                var exprs = new List<Expression>();
-                    var isAsc = new List<bool>();
-                    foreach (var el in withClause.ProjectionBody.OrderByElements)
-                    {
-                        exprs.Add(el.Expression);
-                        isAsc.Add(el.IsAscending);
-                    }
-                    current = new Operator.LogicalOrderBy(exprs, isAsc, current);
-                }
-                if (withClause.ProjectionBody.SkipExpression != null)
-                {
-                    current = new Operator.LogicalSkip(withClause.ProjectionBody.SkipExpression, current);
-                }
-                if (withClause.ProjectionBody.LimitExpression != null)
-                {
-                    current = new Operator.LogicalLimit(withClause.ProjectionBody.LimitExpression, current);
-                }
+                current = PlanProjectionBody(withClause.ProjectionBody, current);
                 if (withClause.WherePredicate != null)
                 {
                     // WHERE after WITH acts as a new filter natively
@@ -371,101 +339,45 @@ public sealed class Planner
             }
         }
 
-        // 2. Lower EXISTS / NOT EXISTS subqueries into mark-join operators,
-        //    then apply remaining WHERE predicates as a filter.
-        if (combinedWhere != null && current != null)
+        ApplyPendingFilter();
+        if (singleQuery.ReturnClause is { } ret)
         {
-            current = LowerExistsToMarkJoin(combinedWhere, current, currentVars, out combinedWhere);
-        }
-        if (combinedWhere != null && current != null)
-            current = new Operator.LogicalFilter(combinedWhere, current);
-
-        // 3. Updating Clauses
-        for (int i = 0; i < singleQuery.GetNumUpdatingClauses(); i++)
-        {
-            var clause = singleQuery.GetUpdatingClause(i);
-            current = PlanUpdatingClause(clause, current);
-        }
-
-        // 4. Projection
-        if (singleQuery.HasReturnClause() && current == null)
-        {
-            var ret = singleQuery.ReturnClause!;
-            bool hasAggregate = ret.Items.Any(item =>
-                item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-            if (hasAggregate)
-            {
-                current = new Operator.LogicalSingleRow();
-            }
-            else
-            {
-                current = new Operator.LogicalExpressionsScan(
-                    ret.Items.Select(item => item.Expression).ToList());
-            }
-        }
-
-        if (singleQuery.HasReturnClause() && current != null)
-        {
-            var ret = singleQuery.ReturnClause!;
-            if (ret.Items.Count > 0)
-            {
-                // Detect aggregate expressions — route to LogicalAggregate when any item is aggregate.
-                // Non-aggregate items become implicit GROUP BY keys (Cypher's implicit grouping rule).
-                bool hasAggregate = ret.Items.Any(item =>
-                    item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
-
-                if (hasAggregate)
-                {
-                    // Guard against double-aggregation when a WITH clause already aggregated.
-                    // fromWithAggregate survives LogicalFilter nodes inserted by HAVING-style WHERE,
-                    // so we don't accidentally create a second aggregate after WITH agg + WHERE filter.
-                    if (fromWithAggregate)
-                    {
-                        current = new Operator.LogicalProjection(
-                            new List<BoundProjectionItem>(ret.Items), current);
-                    }
-                    else
-                    {
-                        var keyItems  = ret.Items.Where(i =>
-                            i.Expression is not BoundFunctionExpression b || !b.IsAggregate).ToList();
-                        var aggItems  = ret.Items.Where(i =>
-                            i.Expression is BoundFunctionExpression b2 && b2.IsAggregate).ToList();
-                        current = new Operator.LogicalAggregate(ret.Items, keyItems, aggItems, current);
-                    }
-                }
-                else
-                {
-                    current = new Operator.LogicalProjection(new List<BoundProjectionItem>(ret.Items), current);
-                }
-
-                if (ret.ProjectionBody.IsDistinct)
-                {
-                    current = new Operator.LogicalDistinct(current);
-                }
-            }
-            if (ret.ProjectionBody.OrderByElements.Count > 0)
-            {
-                var exprs = new List<Expression>();
-                var isAsc = new List<bool>();
-                foreach (var el in ret.ProjectionBody.OrderByElements)
-                {
-                    exprs.Add(el.Expression);
-                    isAsc.Add(el.IsAscending);
-                }
-                current = new Operator.LogicalOrderBy(exprs, isAsc, current);
-            }
-            if (ret.ProjectionBody.SkipExpression != null)
-            {
-                current = new Operator.LogicalSkip(ret.ProjectionBody.SkipExpression, current);
-            }
-            if (ret.ProjectionBody.LimitExpression != null)
-            {
-                current = new Operator.LogicalLimit(ret.ProjectionBody.LimitExpression, current);
-            }
+            current ??= CreateOneRowSource(ret.Items);
+            if (pendingWrites && ret.ProjectionBody.LimitExpression != null)
+                current = BufferWrites(current);
+            current = PlanProjectionBody(ret.ProjectionBody, current);
         }
 
         return current ?? new Operator.LogicalScanNodeProperty(new NodeExpression("empty"), "", new List<PropertyExpression>());
+    }
+
+    private static Operator.LogicalAccumulate BufferWrites(Operator.LogicalOperator writes)
+        => new(AccumulateType.WRITE, Array.Empty<Expression>(), null, writes);
+
+    private static Operator.LogicalOperator PlanProjectionBody(
+        BoundProjectionBody body, Operator.LogicalOperator current)
+    {
+        var items = body.ProjectionItems;
+        if (items.Count > 0)
+        {
+            var aggregates = items.Where(i => i.Expression is BoundFunctionExpression { IsAggregate: true }).ToList();
+            current = aggregates.Count > 0
+                ? new Operator.LogicalAggregate(items, items.Except(aggregates).ToList(), aggregates, current)
+                : new Operator.LogicalProjection(items.ToList(), current);
+            if (body.IsDistinct)
+                current = new Operator.LogicalDistinct(current);
+        }
+        if (body.OrderByElements.Count > 0)
+        {
+            current = new Operator.LogicalOrderBy(
+                body.OrderByElements.Select(e => e.Expression).ToList(),
+                body.OrderByElements.Select(e => e.IsAscending).ToList(), current);
+        }
+        if (body.SkipExpression != null)
+            current = new Operator.LogicalSkip(body.SkipExpression, current);
+        if (body.LimitExpression != null)
+            current = new Operator.LogicalLimit(body.LimitExpression, current);
+        return current;
     }
 
     private Operator.LogicalOperator BuildPatternPartPlan(
@@ -1286,9 +1198,9 @@ public sealed class Planner
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
         {
             var sq = query.GetSingleQuery(i);
-            for (int j = 0; j < sq.GetNumReadingClauses(); j++)
+            foreach (var clause in sq.Clauses)
             {
-                if (sq.GetReadingClause(j) is BoundMatchClause matchClause && matchClause.WherePredicate != null)
+                if (clause is BoundMatchClause matchClause && matchClause.WherePredicate != null)
                     CollectExpressionVariableReferencesRecursive(matchClause.WherePredicate, vars);
             }
         }
@@ -2431,15 +2343,30 @@ public sealed class Planner
         return true;
     }
 
+    /// <summary>
+    /// The single empty row a source-less WITH or RETURN projects over. It evaluates nothing:
+    /// the projection (or aggregate) planned above it evaluates each item exactly once.
+    /// Passing the items here as well made every expression run twice (e.g. nextval advanced
+    /// the counter by 2).
+    /// </summary>
+    private static Operator.LogicalOperator CreateOneRowSource(IReadOnlyList<BoundProjectionItem> items)
+    {
+        bool hasAggregate = items.Any(item => item.Expression is BoundFunctionExpression bfe && bfe.IsAggregate);
+        return hasAggregate
+            ? new Operator.LogicalSingleRow()
+            : new Operator.LogicalExpressionsScan(System.Array.Empty<Expression>());
+    }
+
     private static bool TryEvaluateConstantFunction(
         BoundFunctionExpression function,
         out object? value)
     {
         value = null;
 
-        // Sequence functions change per-database state, so they run only at execution,
-        // once per evaluation; folding them here would advance the counter during planning.
-        if (BogDb.Core.Function.Sequence.SequenceFunctions.IsSequenceFunction(function.FunctionName))
+        // Named transforms can invoke a sequence or another database-registered function.
+        // Both forms need the execution context and may have side effects.
+        if (BogDb.Core.Function.Sequence.SequenceFunctions.IsSequenceFunction(function.FunctionName) ||
+            Function.List.ListFunctions.IsNamedTransform(function.FunctionName))
             return false;
 
         var args = new object?[function.Arguments.Count];

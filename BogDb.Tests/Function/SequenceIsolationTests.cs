@@ -43,45 +43,37 @@ public sealed class SequenceIsolationTests : IDisposable
 
     private static object? Scalar(BogConnection conn, string query) => Rows(conn, query).Single()["v"];
 
-    // Note: assertions compare counters rather than expecting nextval to return 1, 2, 3.
-    // A standalone RETURN currently evaluates its expressions twice (expression scan, then
-    // projection), so each `RETURN nextval(...)` advances the counter by 2. That is separate
-    // from per-database isolation, and the golden corpus (serial-sequence) records it as-is.
     // Null checks use IS NULL because GetAsDictionary() reports a null value as "".
 
     [Fact]
     public void Nextval_Increments_WithinOneDatabase()
     {
-        var first = (long)Scalar(_connA, "RETURN nextval('s') AS v")!;
-        var second = (long)Scalar(_connA, "RETURN nextval('s') AS v")!;
-
-        Assert.True(second > first, $"Expected {second} > {first}");
-        Assert.Equal(second, Scalar(_connA, "RETURN currval('s') AS v"));
+        Assert.Equal(1L, Scalar(_connA, "RETURN nextval('s') AS v"));
+        Assert.Equal(2L, Scalar(_connA, "RETURN nextval('s') AS v"));
+        Assert.Equal(2L, Scalar(_connA, "RETURN currval('s') AS v"));
     }
 
     [Fact]
     public void Counters_AreIndependentAcrossDatabases()
     {
-        var firstInA = (long)Scalar(_connA, "RETURN nextval('shared_name') AS v")!;
         Scalar(_connA, "RETURN nextval('shared_name') AS v");
-        var lastInA = (long)Scalar(_connA, "RETURN nextval('shared_name') AS v")!;
+        Scalar(_connA, "RETURN nextval('shared_name') AS v");
+        Scalar(_connA, "RETURN nextval('shared_name') AS v");
 
         // Same name in database B starts from scratch and leaves A untouched.
         Assert.Equal(true, Scalar(_connB, "RETURN currval('shared_name') IS NULL AS v"));
-        Assert.Equal(firstInA, Scalar(_connB, "RETURN nextval('shared_name') AS v"));
-        Assert.Equal(lastInA, Scalar(_connA, "RETURN currval('shared_name') AS v"));
+        Assert.Equal(1L, Scalar(_connB, "RETURN nextval('shared_name') AS v"));
+        Assert.Equal(3L, Scalar(_connA, "RETURN currval('shared_name') AS v"));
     }
 
     [Fact]
     public void Setval_AffectsOnlyItsOwnDatabase()
     {
-        var inA = (long)Scalar(_connA, "RETURN nextval('s') AS v")!;
+        Scalar(_connA, "RETURN nextval('s') AS v");
         Assert.Equal(100L, Scalar(_connB, "RETURN setval('s', 100) AS v"));
 
-        Assert.Equal(inA, Scalar(_connA, "RETURN currval('s') AS v"));
-        var nextInB = (long)Scalar(_connB, "RETURN nextval('s') AS v")!;
-        Assert.True(nextInB > 100, $"Expected {nextInB} > 100");
-        Assert.Equal(nextInB, Scalar(_connB, "RETURN currval('s') AS v"));
+        Assert.Equal(1L, Scalar(_connA, "RETURN currval('s') AS v"));
+        Assert.Equal(101L, Scalar(_connB, "RETURN nextval('s') AS v"));
     }
 
     [Fact]
@@ -118,5 +110,17 @@ public sealed class SequenceIsolationTests : IDisposable
         using var conn = new BogConnection(fresh);
         Assert.Equal(true, Scalar(conn, "RETURN currval('s') IS NULL AS v"));
         Assert.Empty(Rows(conn, "CALL SHOW_SEQUENCES() RETURN *"));
+    }
+
+    [Theory]
+    [InlineData("list_transform")]
+    [InlineData("list_apply")]
+    public void NamedListTransform_UsesTheActiveDatabase(string function)
+    {
+        Scalar(_connB, "RETURN setval('s', 40) AS v");
+        var query = $"UNWIND ['s'] AS name UNWIND {function}([name,name], 'nextval') AS v RETURN v";
+        Assert.Equal(new object?[] { 1L, 2L }, Rows(_connA, query).Select(r => r["v"]));
+        Assert.Equal(new object?[] { 41L, 42L }, Rows(_connB, query).Select(r => r["v"]));
+        Assert.Equal(2L, Scalar(_connA, "RETURN currval('s') AS v"));
     }
 }

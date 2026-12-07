@@ -14,7 +14,7 @@
 ## Running
 
 ```bash
-dotnet run --project BogDb.Samples.SqlToCypher.Blazor/BogDb.Samples.SqlToCypher.Blazor.csproj
+dotnet run --framework net10.0 --project BogDb.Samples.SqlToCypher.Blazor/BogDb.Samples.SqlToCypher.Blazor.csproj
 # Open http://localhost:5090
 ```
 

@@ -120,12 +120,7 @@ internal static class ListFunctions
         };
 
         // list_transform(list, funcName) — apply a registered scalar fn to each element
-        r["list_transform"] = a =>
-        {
-            var list = AsList(a, 0); if (list == null || a.Length < 2) return null;
-            var fnName = TypeCoercionHelper.ToBogDbString(a[1]) ?? "";
-            return (object?)list.Select(x => FunctionDispatcher.Invoke(fnName, [x])).ToList();
-        };
+        r["list_transform"] = a => Transform(a, (name, item) => FunctionDispatcher.Invoke(name, [item]));
         r["list_apply"] = r["list_transform"];
 
         // ── Set / membership helpers ─────────────────────────────────────────
@@ -290,6 +285,18 @@ internal static class ListFunctions
             var list = AsList(a, 0); if (list == null) return null;
             return list.FirstOrDefault(x => x != null);
         };
+    }
+
+    internal static bool IsNamedTransform(string name)
+        => name.Equals("list_transform", StringComparison.OrdinalIgnoreCase) ||
+           name.Equals("list_apply", StringComparison.OrdinalIgnoreCase);
+
+    internal static List<object?>? Transform(object?[] args, Func<string, object?, object?> invoke)
+    {
+        var list = AsList(args, 0);
+        if (list == null || args.Length < 2) return null;
+        var name = TypeCoercionHelper.ToBogDbString(args[1]) ?? string.Empty;
+        return list.Select(item => invoke(name, item)).ToList();
     }
 
     private static List<object?>? AsList(object?[] a, int idx)

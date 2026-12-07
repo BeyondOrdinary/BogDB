@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+
+Behavior-affecting — review before upgrading:
+
+- **Primary keys are enforced.** A node table's primary key is now unique and required:
+  - `CREATE` with a key that already exists fails with "Found duplicated primary key value …"
+    (the same error `MERGE` already raised). It used to overwrite the existing node's properties.
+    A duplicate within one statement (`UNWIND [5, 5] AS k CREATE (:T {id: k})`) fails the whole
+    statement, which writes nothing.
+  - Tables keyed on a column other than `id` (e.g. `PRIMARY KEY(name)`) are now keyed on that
+    column for `CREATE` and `MERGE`. They used to key each node on a random GUID, so duplicate
+    names were accepted. `MERGE` now detects a conflicting key on any key column.
+  - `CREATE`/`MERGE` without a value for the primary key fails ("primary key '…' must be given a
+    value"). It used to store a GUID string in the key column, which later broke comparisons
+    such as `WHERE i.id = 5`.
+  - `SET` on a primary-key property is rejected ("… because it is used as primary key"), as in
+    Kùzu. It changed the property but not the node's identity, and could create duplicates.
+  - `COPY ... FROM` fails on a duplicate key, within the file or against existing rows, and
+    loads nothing. It used to keep the last duplicate. `COPY` now runs in a write transaction so
+    a failure rolls back the rows loaded before it. (Rows with an empty key are still skipped.)
+  - Nodes created before this release in tables whose key is not named `id` keep their GUID
+    keys, so duplicates of those older rows are not detected.
+  - `BogConnection.UpsertNode` is unchanged: it still inserts or replaces, by design.
 - **Sequences belong to one database.** `nextval`, `currval`, `setval` and `SHOW_SEQUENCES()`
   now use a store owned by each `BogDatabase`, instead of one store shared by every database in
   the process. Two databases open in the same process no longer advance or list each other's
@@ -15,6 +37,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is opened; before, they could carry over from an earlier database in the same process.
 - The planner no longer evaluates sequence functions while planning a query, so a predicate
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
+
+### Fixed
+- **Expressions in a `RETURN` with no `MATCH`/`UNWIND` before it ran twice.** `RETURN f() AS v`
+  evaluated `f()` once in the expressions scan and again in the projection, so side effects
+  happened twice: each `RETURN nextval('s')` advanced the counter by 2. Each item now runs once.
+- **`ORDER BY` on a `RETURN` alias re-evaluated the aliased expression** for every row. It now
+  sorts on the value already projected, so `RETURN f() AS v ORDER BY v` runs `f()` once per row.
+- **`RETURN DISTINCT ... AS v ORDER BY v` was rejected** when `v` aliased a computed expression
+  (for example `x * 10`), with "all expressions in ORDER BY must appear in the projection".
+- **A `WITH` with no `MATCH`/`UNWIND` before it was ignored.** `WITH 1 AS x RETURN x` returned
+  null, its `WHERE`/`ORDER BY`/`LIMIT` did nothing, and functions in it were never called. It now
+  projects over a single row, like a source-less `RETURN`. `WITH ... ORDER BY <alias>` also sorts
+  on the projected value instead of evaluating the expression again.
+- **Writes inside `CALL { ... }` subqueries were silently lost.** Three causes, all fixed:
+  - A statement whose only writes were inside a `CALL` ran in a read-only transaction, so the
+    writes were discarded. Write detection now looks inside `CALL` bodies, including nested ones.
+  - A correlated subquery that imported a plain value (an `UNWIND` alias, a scalar) was rewritten
+    into a query that failed to bind, and the failure was swallowed, so it returned no rows.
+    Outer values are now imported as query parameters in front of the unchanged subquery text
+    (node variables are still re-matched by primary key), so the subquery's own `WITH`, `WHERE`,
+    `ORDER BY` and `LIMIT` apply as written, and text values are no longer quoted into the query.
+  - A subquery that writes now runs once per outer row, as Cypher specifies, even without
+    correlated variables. Read-only subqueries without correlation are still evaluated once.
+- **A failing `CALL` subquery now fails the query** with "CALL subquery failed: ..." instead of
+  quietly contributing no rows.
+- **Aliases defined inside a `CALL` subquery no longer leak into, or reshape, the enclosing
+  query's scope.** `... CALL { WITH x WITH x AS y ... RETURN y } RETURN y` no longer fails with
+  "Variable y already exists in scope", and outer variables stay visible after the `CALL`.
 
 ## [1.5.0] - 2026-12-06
 

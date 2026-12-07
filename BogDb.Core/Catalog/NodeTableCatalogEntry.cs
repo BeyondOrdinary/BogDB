@@ -20,6 +20,18 @@ public sealed class NodeTableCatalogEntry : TableCatalogEntry
         PrimaryKeyPropertyID = primaryKeyPropertyID;
     }
 
+    /// <summary>Name of the primary-key property, or null if the id is out of range.</summary>
+    public string? GetPrimaryKeyName()
+    {
+        var index = 0;
+        foreach (var property in GetProperties())
+        {
+            if (index++ == PrimaryKeyPropertyID)
+                return property.ColumnDef.Name;
+        }
+        return null;
+    }
+
     public override TableType GetTableType()
     {
         return TableType.NODE;
