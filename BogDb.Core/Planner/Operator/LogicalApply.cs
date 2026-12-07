@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using System.Linq;
+
 namespace BogDb.Core.Planner.Operator;
 
 /// <summary>
@@ -18,11 +21,17 @@ public sealed class LogicalApply : LogicalOperator
     public LogicalOperator Inner { get; }
     public bool Optional { get; }
 
-    public LogicalApply(LogicalOperator outer, LogicalOperator inner, bool optional)
+    internal string[] SharedVariables { get; }
+    internal string[] NewVariables { get; }
+
+    public LogicalApply(LogicalOperator outer, LogicalOperator inner, IReadOnlySet<string> outerVariables,
+        IReadOnlySet<string> innerVariables, bool optional)
         : base(LogicalOperatorType.LOGICAL_APPLY, outer)
     {
         Inner = inner;
         Optional = optional;
+        SharedVariables = innerVariables.Where(outerVariables.Contains).ToArray();
+        NewVariables = innerVariables.Except(outerVariables).ToArray();
     }
 
     public override string GetExpressionsForPrinting()

@@ -92,7 +92,7 @@ public sealed class CrossProduct : PhysicalOperator
 
         foreach (var pair in left.CurrentVariableIds)
         {
-            if (right.CurrentVariableIds.TryGetValue(pair.Key, out var rightValue) &&
+            if (pair.Key.Length != 0 && right.CurrentVariableIds.TryGetValue(pair.Key, out var rightValue) &&
                 !Equals(pair.Value, rightValue))
             {
                 return false;

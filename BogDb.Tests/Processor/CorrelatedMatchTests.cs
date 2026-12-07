@@ -171,6 +171,140 @@ public sealed class CorrelatedMatchTests : IDisposable
     }
 
     [Fact]
+    public void SetOnCorrelatedRelationship_PersistsTheChange()
+    {
+        AddChain();
+        Rows("WITH 12 AS i MATCH (a:N)-[r:R]->(b:N) WHERE r.w=i SET r.w=50");
+        Assert.Equal(new[] { "2,3,23", "1,2,50" }, Edges());
+    }
+
+    [Fact]
+    public void OptionalMiss_PreservesNullEndpointAndRollsBackCreate()
+    {
+        var rows = Rows("UNWIND [9] AS id OPTIONAL MATCH (a:N {id:id}) RETURN a.id IS NULL AS missing");
+        Assert.True(Assert.IsType<bool>(Assert.Single(rows)["missing"]));
+        var write = _conn.Query("UNWIND [1,9] AS i OPTIONAL MATCH (a:N {id:i}) CREATE (a)-[:R]->(:N {id:i+10})");
+        Assert.False(write.IsSuccess);
+        Assert.Empty(Edges());
+        Assert.Equal(new[] { "4" }, Pairs(Rows("MATCH (a:N) RETURN count(*) AS n"), "n"));
+    }
+
+    [Fact]
+    public void CreateIncomingRelationship_UsesRightEndpointAsSource()
+    {
+        Rows("MATCH (a:N {id:1}) CREATE (a)<-[:R {w:9}]-(:N {id:9})");
+        Assert.Equal(new[] { "9,1,9" }, Edges());
+    }
+
+    [Fact]
+    public void CreateCannotFeedNewNodesBackIntoItsMatch()
+    {
+        var rows = Rows("UNWIND [4,5] AS i MATCH (a:N {id:i}) CREATE (:N {id:i+1}) RETURN i");
+        Assert.Equal(new[] { "4" }, Pairs(rows, "i"));
+        Assert.Equal(new[] { "5" }, Pairs(Rows("MATCH (a:N) WHERE a.id>=5 RETURN a.id AS id"), "id"));
+    }
+
+    [Theory]
+    [InlineData("c")]
+    [InlineData("b")]
+    public void PrimaryKeyLookup_FallsBackOnLegacyStorageKeyCollision(string secondKey)
+    {
+        var dir = Directory.CreateTempSubdirectory("bogdb-key-");
+        var path = Path.Combine(dir.FullName, "db.bogdb");
+        const string match = "MATCH (a:P {name:'b'}) RETURN a.x AS x ORDER BY x";
+        var expected = secondKey == "b" ? new[] { "1", "2" } : new[] { "1" };
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                Rows("CREATE NODE TABLE P(name STRING, x INT64, PRIMARY KEY(name))", conn: conn);
+                conn.BeginWriteTransaction();
+                conn.UpsertNode("P", "a", new() { ["name"] = "b", ["x"] = 1L });
+                conn.UpsertNode("P", "b", new() { ["name"] = secondKey, ["x"] = 2L });
+                conn.Commit();
+                Assert.Equal(expected, Pairs(Rows(match, conn: conn), "x"));
+            }
+
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal(expected, Pairs(Rows(match, conn: reader), "x"));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void VolatilePrimaryKeyExpression_IsEvaluatedOncePerCandidate()
+    {
+        Assert.Equal(new[] { "1", "2", "3", "4" },
+            Pairs(Rows("MATCH (a:N {id:nextval('s')}) RETURN a.id AS id ORDER BY id"), "id"));
+        Assert.Equal(new[] { "4" }, Pairs(Rows("RETURN currval('s') AS v"), "v"));
+    }
+
+    [Theory]
+    [InlineData("MATCH (:N {id:1}) UNWIND [2,3] AS i MATCH (:N {id:i}) RETURN i ORDER BY i")]
+    [InlineData("UNWIND [2,3] AS i MATCH (:N {id:i}), (:N {id:i+1}) RETURN i ORDER BY i")]
+    [InlineData("MATCH (a:N) WHERE a.id<=2 WITH a.id+1 AS i MATCH (a:N {id:i}) RETURN i ORDER BY i")]
+    public void IndependentVariables_DoNotBecomeJoinKeys(string query)
+    {
+        Assert.Equal(new[] { "2", "3" }, Pairs(Rows(query), "i"));
+    }
+
+    [Fact]
+    public void NewEntityBindingShadowsDroppedScalar()
+    {
+        var rows = Rows("WITH 99 AS a WITH 2 AS i MATCH (a:N {id:i}) RETURN a");
+        var node = Assert.IsAssignableFrom<IDictionary<string, object>>(Assert.Single(rows)["a"]);
+        Assert.Equal(2L, node["id"]);
+    }
+
+    [Theory]
+    [InlineData("MATCH (a) WITH a,1 AS i MATCH (a) WHERE a.id=i RETURN count(*) AS n")]
+    [InlineData("MATCH (a) WITH a AS x,1 AS i MATCH (x) WHERE x.id=i RETURN count(*) AS n")]
+    public void RematchingANode_WithDuplicateKeysAcrossTables_PreservesIdentity(string query)
+    {
+        Rows("CREATE NODE TABLE M(id INT64,PRIMARY KEY(id))");
+        Rows("CREATE (:M {id:1})");
+        Assert.Equal(new[] { "2" }, Pairs(Rows(query), "n"));
+    }
+
+    [Theory]
+    [InlineData("UNWIND [12,23] AS i MATCH (a:N)-[r:R {w:i}]->(b:N) RETURN i,r.w AS v ORDER BY i", "12,12", "23,23")]
+    [InlineData("UNWIND [2,3] AS i MATCH (a:N)-[r:R]->(b:N {id:i}) RETURN i,b.id AS v ORDER BY i", "2,2", "3,3")]
+    [InlineData("UNWIND [2,3] AS i MATCH (a:N {id:1})-[r:R*1..2]->(b:N {id:i}) RETURN i,b.id AS v ORDER BY i", "2,2", "3,3")]
+    public void ExpansionChecksCorrelatedInlineProperties(string query, string first, string second)
+    {
+        AddChain();
+        Assert.Equal(new[] { first, second }, Pairs(Rows(query), "i", "v"));
+    }
+
+    [Theory]
+    [InlineData("UNWIND [1,9] AS i MATCH (a:N {id:1}) WHERE EXISTS {MATCH (b:N {id:i})} RETURN i", "1")]
+    [InlineData("UNWIND [12,99] AS i MATCH (a:N {id:1})-[r:R*1..2 (rr, nn | WHERE rr.w=i)]->(b:N) RETURN i", "12")]
+    public void NestedPredicateImportsOuterVariable(string query, string expected)
+    {
+        AddChain();
+        Assert.Equal(new[] { expected }, Pairs(Rows(query), "i"));
+    }
+
+    [Fact]
+    public void PatternPartCanReadPrecedingNamedPath()
+    {
+        AddChain();
+        Assert.Equal(new[] { "1" }, Pairs(Rows("MATCH p=(a:N {id:1})-[:R]->(b:N), (c:N {id:length(p)}) RETURN c.id AS id"), "id"));
+    }
+
+    [Fact]
+    public void LimitStopsTheCorrelatedReadAfterItsFirstResult()
+    {
+        Assert.Single(Rows("WITH 0 AS x MATCH (a:N) WHERE nextval('z')>x RETURN a.id LIMIT 1"));
+        Assert.Equal(new[] { "1" }, Pairs(Rows("RETURN currval('z') AS v"), "v"));
+    }
+
+    [Fact]
     public void BulkCreatedRelationships_SurviveReopen()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"bogdb-correlated-{Guid.NewGuid():N}");

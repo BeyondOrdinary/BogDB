@@ -46,8 +46,26 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         _rowKeyIndex = new RowKeyIndex<object>(_nodeIds, _rowIndexById);
     }
 
-    internal void BindPersistenceSurface(string tableName, GraphLogWriter graphLog, WAL? wal = null, uint tableId = 0, ColumnFactory? columnFactory = null)
+    // The physical row key can differ from the declared key in old files and direct API writes.
+    // Once a mismatch occurs, retain scan semantics for all MVCC snapshots of this table.
+    private volatile string? _storagePrimaryKey;
+    internal bool IsStoragePrimaryKey(string name) =>
+        string.Equals(name, _storagePrimaryKey, StringComparison.OrdinalIgnoreCase);
+
+    private void ObserveRowKey(object id, Dictionary<string, object> properties)
     {
+        if (_storagePrimaryKey is { } key && (!properties.TryGetValue(key, out var value) || !Equals(id, value)))
+            _storagePrimaryKey = null;
+    }
+
+    internal void BindPersistenceSurface(string tableName, GraphLogWriter graphLog, WAL? wal = null, uint tableId = 0,
+        ColumnFactory? columnFactory = null, string? primaryKey = null)
+    {
+        // First bind is either an empty table or the committed rows loaded during open.
+        // Rebinding on a rename must never re-enable the shortcut over older row versions.
+        if (_tableName == null && primaryKey != null && Data.Count == _rowKeyIndex.Count &&
+            Data.All(row => row.Value.TryGetValue(primaryKey, out var value) && Equals(row.Key, value)))
+            _storagePrimaryKey = primaryKey;
         _tableName = tableName;
         _graphLog = graphLog;
         _wal = wal;
@@ -67,6 +85,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (_columnStores.ContainsKey(newPropertyName))
             throw new InvalidOperationException($"Property {newPropertyName} already exists.");
 
+        if (IsStoragePrimaryKey(propertyName))
+            _storagePrimaryKey = null;
         _columnStores.Remove(propertyName);
         _columnStores[newPropertyName] = columnStore;
 
@@ -96,11 +116,13 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public void Upsert(object id, Dictionary<string, object> properties)
     {
+        ObserveRowKey(id, properties);
         UpsertInternal(id, properties, VersionInfo.AlwaysInsertedVersion);
     }
 
     public void Upsert(Transaction.Transaction tx, object id, Dictionary<string, object> properties)
     {
+        ObserveRowKey(id, properties);
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(id, out var latestRowIndexForKey))
         {
@@ -301,6 +323,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             throw new InvalidOperationException($"Write-write conflict updating row {rowIndex}.");
 
         ThrowIfColumnWriteConflict(rowIndex, tx, "updating");
+        if (IsStoragePrimaryKey(propertyName) && !Equals(id, value))
+            _storagePrimaryKey = null;
         RegisterRowUpdateUndo(tx, rowIndex, id, propertyName);
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.Update(tx, rowIndex, value);
@@ -331,6 +355,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (rowIndex < 0 || rowIndex >= _nodeIds.Count)
             return;
 
+        if (IsStoragePrimaryKey(propertyName) && !Equals(_nodeIds[rowIndex], value))
+            _storagePrimaryKey = null;
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.DirectSet(rowIndex, value);
 
@@ -465,6 +491,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     private void RebuildFromCompatibilityView()
     {
+        _storagePrimaryKey = null;
         _rowKeyIndex.Clear();
         _columns.Clear();
         _columnStores.Clear();
@@ -677,6 +704,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     internal bool DropProperty(string propertyName)
     {
         SyncFromCompatibilityViewIfNeeded();
+        if (IsStoragePrimaryKey(propertyName))
+            _storagePrimaryKey = null;
         var removed = _columnStores.Remove(propertyName);
         removed = _columns.Remove(propertyName) || removed;
         if (!removed)
@@ -3200,7 +3229,8 @@ public class BogDatabase : IDisposable
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
         var tableId = (uint)(entry?.OID ?? 0);
         _columnFactory?.BeginTable(tableName);
-        table.BindPersistenceSurface(tableName, GraphLog, StorageManager.GetWAL(), tableId, _columnFactory);
+        table.BindPersistenceSurface(tableName, GraphLog, StorageManager.GetWAL(), tableId, _columnFactory,
+            (entry as Catalog.NodeTableCatalogEntry)?.GetPrimaryKeyName());
     }
 
     internal void BindTablePersistenceSurface(string tableName, RelTableData table)

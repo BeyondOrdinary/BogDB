@@ -181,6 +181,8 @@ public sealed class PhysicalInsert : PhysicalOperator
                 ?? throw new InvalidOperationException(
                     $"Cannot create relationship in table '{tableName}': its target node is not bound.");
 
+            if (rel.Direction == Parser.ArrowDirection.LEFT)
+                (fromId, toId) = (toId, fromId);
             var relId = new Main.EdgeKey(fromId, toId);
 
             // Track inline properties

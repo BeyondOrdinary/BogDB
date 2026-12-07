@@ -45,6 +45,10 @@ internal static class ExpressionExecutionHelper
                 : null;
         }
 
+        // An entity an OPTIONAL MATCH left unbound: its properties are null.
+        if (context.CurrentVariableIds?.TryGetValue(property.NodeVariableName, out var id) == true && id == null)
+            return null;
+
         // A variable bound to a value (UNWIND row, WITH {..} AS m, a node or relationship
         // collected into a list): read the key from that value. null.key is null.
         if (context.CurrentScalarBindings != null &&

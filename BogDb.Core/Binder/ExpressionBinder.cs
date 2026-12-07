@@ -719,7 +719,12 @@ SkipConstantFold:
         }
 
         var boundQuery = subqueryBinder.BindQuery(subqueryExpr.Subquery, preserveInitialScope: true);
-        return new BoundSubqueryExpression(subqueryExpr.SubqueryType, boundQuery, subqueryExpr.GetRawName());
+        return new BoundSubqueryExpression(subqueryExpr.SubqueryType, boundQuery, subqueryExpr.GetRawName())
+        {
+            OuterScope = _queryBinder.Scope.GetAllExpressions()
+                .Select(item => item.Item2 is VariableExpression variable ? variable.VariableName : item.Item1)
+                .ToHashSet(StringComparer.Ordinal)
+        };
     }
 
     private Expression BindOpaqueExpression(ParsedExpression parsedExpression)

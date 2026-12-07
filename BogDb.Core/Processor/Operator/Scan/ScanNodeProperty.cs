@@ -117,7 +117,7 @@ public sealed class ScanNodeProperty : PhysicalOperator
             {
                 continue;
             }
-            if (!MatchesInlineProperties(current.Key, currentProperties, context))
+            if (!InlinePropertyMatcher.Matches(_inlineProperties, _inlinePropertyBag, currentProperties, context, current.Key))
             {
                 continue;
             }
@@ -165,10 +165,9 @@ public sealed class ScanNodeProperty : PhysicalOperator
     /// <summary>
     /// For a pattern that gives the table's primary key, e.g. (n:T {id: $x}), fetches that node
     /// directly instead of scanning every row. This is what keeps a correlated MATCH, re-run per
-    /// outer row, from scanning the table each time. Returns null to fall back to a scan when the
-    /// pattern does not give the key, or when the keyed lookup finds nothing: rows written before
-    /// nodes were keyed on their declared primary key may be stored under another key, so a miss
-    /// is not proof the node is absent. Other inline properties are still checked on the result.
+    /// outer row, from scanning the table each time. Legacy tables can store a declared key at a
+    /// different physical key. Only narrow a scan when the table tracks that invariant and the
+    /// lookup succeeds. Numeric values with different CLR types can still match during a scan.
     /// </summary>
     private IEnumerator<KeyValuePair<object, Dictionary<string, object>>>? TryLookUpByPrimaryKey(
         Main.NodeTableData table, ExecutionContext context)
@@ -177,7 +176,11 @@ public sealed class ScanNodeProperty : PhysicalOperator
             return null;
 
         var primaryKey = (_database.Catalog.GetTableEntry(_tableName) as Catalog.NodeTableCatalogEntry)?.GetPrimaryKeyName();
-        if (primaryKey == null)
+        if (primaryKey == null || !table.IsStoragePrimaryKey(primaryKey))
+            return null;
+
+        // Skipping candidates would also skip side effects in sibling inline properties.
+        if (_inlineProperties.Any(property => !IsStableLookupKey(property.Value)))
             return null;
 
         foreach (var (name, expression) in _inlineProperties)
@@ -187,6 +190,10 @@ public sealed class ScanNodeProperty : PhysicalOperator
 
             var key = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(expression, context));
             if (key == null || !table.TryGetProperties(context.Transaction, key, out var properties) || properties == null)
+                return null;
+
+            // Reading a row may synchronize a legacy compatibility view.
+            if (!table.IsStoragePrimaryKey(primaryKey))
                 return null;
 
             return new[] { new KeyValuePair<object, Dictionary<string, object>>(key, properties) }
@@ -214,64 +221,12 @@ public sealed class ScanNodeProperty : PhysicalOperator
         return context.SemiMasks.TryGetValue(_tableId, out var set) && !set.Contains(key);
     }
 
-    private bool MatchesInlineProperties(object nodeId, Dictionary<string, object> properties, ExecutionContext context)
+    // Unknown functions (including UDFs and sequence access) can change between candidates.
+    private static bool IsStableLookupKey(Expression expression) => expression switch
     {
-        if (_inlineProperties.Count == 0)
-        {
-            if (_inlinePropertyBag == null)
-                return true;
-
-            var propertyBag = EvaluatePropertyBag(context);
-            if (propertyBag == null)
-                return false;
-
-            foreach (var (key, expected) in propertyBag)
-            {
-                object? actual = key.Equals("id", System.StringComparison.OrdinalIgnoreCase)
-                    ? nodeId
-                    : properties.TryGetValue(key, out var value) ? value : null;
-                if (!StructuralValueComparer.AreEqual(actual, expected))
-                    return false;
-            }
-
-            return true;
-        }
-
-        foreach (var (key, expression) in _inlineProperties)
-        {
-            var expected = TypeCoercionHelper.Normalize(
-                ExpressionExecutionHelper.Evaluate(expression, context));
-
-            object? actual;
-            if (key.Equals("id", System.StringComparison.OrdinalIgnoreCase))
-            {
-                actual = nodeId;
-            }
-            else if (!properties.TryGetValue(key, out actual))
-            {
-                return false;
-            }
-
-            if (!StructuralValueComparer.AreEqual(actual, expected))
-                return false;
-        }
-
-        return true;
-    }
-
-    private Dictionary<string, object?>? EvaluatePropertyBag(ExecutionContext context)
-    {
-        if (_inlinePropertyBag == null)
-            return null;
-
-        var raw = ExpressionExecutionHelper.Evaluate(_inlinePropertyBag, context);
-        return TryConvertPropertyBag(raw);
-    }
-
-    private static Dictionary<string, object?>? TryConvertPropertyBag(object? raw)
-    {
-        if (raw is Dictionary<string, object> dict)
-            return dict.ToDictionary(kvp => kvp.Key, kvp => (object?)kvp.Value, System.StringComparer.OrdinalIgnoreCase);
-        return null;
-    }
+        LiteralExpression or BoundParameterExpression or VariableExpression or PropertyExpression => true,
+        BoundFunctionExpression function when function.FunctionName is "+" or "-" or "*" or "/" or "%" =>
+            function.Arguments.All(IsStableLookupKey),
+        _ => false
+    };
 }
