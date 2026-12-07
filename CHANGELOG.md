@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-06
+
+### Added
+- **.NET 10 support.** Every BogDB package (core, extensions, and the `bogdb-mcp`,
+  `bogdb-codegen-mcp` and `acop-mcp` tools) now ships both a `net9.0` and a `net10.0` build;
+  NuGet picks the right one for the consuming project. The test suite runs on both.
+
 ### Changed
 
 Behavior-affecting — review before upgrading:
@@ -90,6 +97,12 @@ Behavior-affecting — review before upgrading:
   is opened; before, they could carry over from an earlier database in the same process.
 - The planner no longer evaluates sequence functions while planning a query, so a predicate
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
+
+Other changes:
+
+- Samples now target .NET 10 only (EF Core samples move to EF Core 10).
+- Extension probing under `bin/<Configuration>/` looks in the folder for the running runtime
+  (e.g. `net10.0`) instead of always `net9.0`.
 
 ### Fixed
 - **Graph algorithm CALLs in Cypher returned no rows.** `CALL pagerank() YIELD node, rank
@@ -187,18 +200,6 @@ Behavior-affecting — review before upgrading:
 - **Aliases defined inside a `CALL` subquery no longer leak into, or reshape, the enclosing
   query's scope.** `... CALL { WITH x WITH x AS y ... RETURN y } RETURN y` no longer fails with
   "Variable y already exists in scope", and outer variables stay visible after the `CALL`.
-
-## [1.5.0] - 2026-12-06
-
-### Added
-- **.NET 10 support.** Every BogDB package (core, extensions, and the `bogdb-mcp`,
-  `bogdb-codegen-mcp` and `acop-mcp` tools) now ships both a `net9.0` and a `net10.0` build;
-  NuGet picks the right one for the consuming project. The test suite runs on both.
-
-### Changed
-- Samples now target .NET 10 only (EF Core samples move to EF Core 10).
-- Extension probing under `bin/<Configuration>/` looks in the folder for the running runtime
-  (e.g. `net10.0`) instead of always `net9.0`.
 
 ### Security
 - `BogDB.Extensions.SQLite` now depends on `Microsoft.Data.Sqlite` 10.0.15, which brings in
