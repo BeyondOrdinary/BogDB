@@ -336,7 +336,8 @@ public class Binder
             // `WITH n AS m RETURN m.age` still carries the underlying graph binding.
             var scopeExpr =
                 item.Expression is VariableExpression variableExpr &&
-                (variableExpr.QueryNode != null ||
+                (variableExpr is DynamicYieldExpression ||
+                 variableExpr.QueryNode != null ||
                  variableExpr.QueryRel != null ||
                  variableExpr.DataType == LogicalTypeID.NODE ||
                  variableExpr.DataType == LogicalTypeID.REL)
@@ -394,7 +395,7 @@ public class Binder
                 {
                     // Simple variable reference — the variable name is the correlation
                     if (expr is ParsedVariableExpression pve &&
-                        outerScopeNames.Contains(pve.VariableName))
+                        (outerScopeNames.Contains(pve.VariableName) || outerScopeNames.Any(DynamicYieldExpression.IsSlot)))
                     {
                         correlatedVars.Add(pve.VariableName);
 
@@ -439,7 +440,7 @@ public class Binder
                         StructFields = shape?.StructFields,
                         KnownListElement = shape?.KnownListElement
                     };
-                    Scope.AddExpression(item.ColumnName, outVar);
+                    Scope.AddExpression(item.ColumnName, item.Expression is DynamicYieldExpression slot ? slot : outVar);
                 }
             }
         }
@@ -488,7 +489,11 @@ public class Binder
         }
 
         // Fallback: unknown label/PK — will need heuristic at execution time
-        return new CorrelatedVarInfo(varName, "", "id");
+        return new CorrelatedVarInfo(varName, "", "id")
+        {
+            InferredField = Scope.Contains(varName) ? null :
+                new DynamicYieldField(varName, Scope.GetAllNames().Where(DynamicYieldExpression.IsSlot).ToArray())
+        };
     }
 
 

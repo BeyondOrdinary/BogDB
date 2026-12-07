@@ -33,6 +33,9 @@ public class PhysicalTableFunctionCall : PhysicalOperator
     private ExecutionState? _outerRow;
     private List<Dictionary<string, object?>>? _rows;
     private int _rowIndex = 0;
+    private Queue<ExecutionState>? _buffered;
+    private HashSet<string>? _explicitColumns;
+    private bool _explicitColumnsChecked;
 
     public PhysicalTableFunctionCall(
         Expression functionExpression,
@@ -52,6 +55,45 @@ public class PhysicalTableFunctionCall : PhysicalOperator
 
     public override bool GetNextTuple(ExecutionContext context)
     {
+        if (_buffered == null)
+        {
+            if (!ReadNext(context)) return false;
+            if (_explicitColumns != null && !_explicitColumnsChecked)
+            {
+                var requested = _outVariables.OfType<VariableExpression>().Select(v => v.VariableName);
+                if (!requested.All(_explicitColumns.Contains))
+                {
+                    CompleteSchema(context);
+                    var absent = requested.FirstOrDefault(name => !_explicitColumns.Contains(name));
+                    if (absent != null)
+                        throw new InvalidOperationException($"Table function {((BoundFunctionExpression)_functionExpression).FunctionName} has no output column '{absent}'.");
+                }
+                _explicitColumnsChecked = true;
+            }
+            return true;
+        }
+        if (!_buffered.TryDequeue(out var next))
+            return false;
+        context.RestoreState(next);
+        return true;
+    }
+
+    // Most consumers can stream. If a column is missing, infer the complete schema by
+    // reading ahead once, retaining the resulting rows and their outer bindings.
+    private void CompleteSchema(ExecutionContext context)
+    {
+        var current = context.CaptureState();
+        _buffered = new();
+        try
+        {
+            while (ReadNext(context))
+                _buffered.Enqueue(context.CaptureState());
+        }
+        finally { context.RestoreState(current); }
+    }
+
+    private bool ReadNext(ExecutionContext context)
+    {
         if (_functionExpression is not BoundFunctionExpression boundFunc)
             return false;
 
@@ -60,13 +102,17 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         {
             if (_outerRow != null)
                 context.RestoreState(_outerRow);
+            var schemaSlot = _outVariables.FirstOrDefault() as DynamicYieldExpression;
             if (Children.Count == 0 ? _rows != null : !Children[0].GetNextTuple(context))
             {
+                if (schemaSlot != null) context.CompleteYieldSources.Remove(schemaSlot.VariableName);
                 context.CurrentProjectionRow = null;
                 return false;
             }
             if (Children.Count != 0)
                 _outerRow = context.CaptureState();
+            if (_rows == null && schemaSlot != null && Children.Count != 0)
+                context.CompleteYieldSources[schemaSlot.VariableName] = () => CompleteSchema(context);
             _rows = InvokeFunction(boundFunc, context);
             if (_outVariables.FirstOrDefault() is DynamicYieldExpression dynamicYield)
                 RegisterYieldColumns(dynamicYield, _rows, context);
@@ -106,7 +152,7 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             context.YieldColumns[slot.VariableName] = columns = new(StringComparer.OrdinalIgnoreCase);
         foreach (var key in rows.SelectMany(row => row.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (slot.OuterNames.Any(outer => outer.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+            if (slot.ConflictingNames.Contains(key) || slot.OuterNames.Any(outer => outer.Equals(key, StringComparison.OrdinalIgnoreCase) ||
                 (context.YieldColumns.TryGetValue(outer, out var previous) && previous.Contains(key))))
                 throw new InvalidOperationException($"Variable {key} already exists in scope.");
             columns.Add(key);
@@ -170,11 +216,8 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             _outVariables[0] is DynamicYieldExpression)
             return rows;
 
-        // An explicit YIELD on an inferred schema can be validated once rows are available.
-        var keys = rows.SelectMany(row => row.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var variable in _outVariables.OfType<VariableExpression>())
-            if (!keys.Contains(variable.VariableName))
-                throw new InvalidOperationException($"Table function {function.Name} has no output column '{variable.VariableName}'.");
+        _explicitColumns ??= new(StringComparer.OrdinalIgnoreCase);
+        _explicitColumns.UnionWith(rows.SelectMany(row => row.Keys));
         return rows.Select(row => new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase)).ToList();
     }
 

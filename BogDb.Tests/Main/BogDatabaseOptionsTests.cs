@@ -261,6 +261,41 @@ public sealed class BogDatabaseOptionsTests
         finally { Directory.Delete(path, true); }
     }
 
+    [Fact]
+    public async Task RelativeDatabaseRetainsSequenceAfterWorkingDirectoryChangeAndCrash()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        var first = Path.Combine(root, "first", "db");
+        var second = Path.Combine(root, "second", "db");
+        try
+        {
+            using (var db = BogDatabase.Open(first))
+            using (var conn = new BogConnection(db))
+            {
+                Assert.True(conn.Query("CREATE NODE TABLE Pending(id INT64, PRIMARY KEY(id))").IsSuccess);
+                Assert.True(conn.Query("CREATE SEQUENCE issued START 33").IsSuccess);
+            }
+            using (var db = BogDatabase.Open(second))
+            using (var conn = new BogConnection(db))
+                Assert.True(conn.Query("CREATE SEQUENCE elsewhere START 55").IsSuccess);
+
+            using var child = StartProcessHost("advance-sequence-and-exit", first,
+                "RETURN nextval('issued')", Path.GetDirectoryName(second)!);
+            await WaitForExitAsync(child, 15000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            Assert.Equal("33", (await child.StandardOutput.ReadToEndAsync()).Trim());
+
+            using var firstDb = BogDatabase.Open(first);
+            using var secondDb = BogDatabase.Open(second);
+            using var issuer = new BogConnection(firstDb);
+            using var other = new BogConnection(secondDb);
+            Assert.Equal(34L, issuer.Query("RETURN nextval('issued')").GetNext().GetValue(0));
+            Assert.Equal("elsewhere", Assert.Single(secondDb.Catalog.GetSequenceEntries()).Name);
+            Assert.Equal(55L, other.Query("RETURN nextval('elsewhere')").GetNext().GetValue(0));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static Process StartProcessHost(params string[] args)
     {
         var helperDllPath = GetProcessHostDllPath();

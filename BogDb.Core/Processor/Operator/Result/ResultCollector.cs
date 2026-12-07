@@ -20,6 +20,7 @@ namespace BogDb.Core.Processor.Operator.Result;
 /// </summary>
 public sealed class ResultCollector : PhysicalOperator
 {
+    internal bool HasPositionalRows { get; init; }
     public uint TuplesCollected { get; private set; }
     public List<object[]> Rows { get; }
     public double? ProfileMilliseconds { get; private set; }
@@ -72,31 +73,13 @@ public sealed class ResultCollector : PhysicalOperator
     {
         if (!ColumnNames.Any(DynamicYieldExpression.IsSlot)) return types;
 
-        var projection = new List<(int Index, string? Field, string Name, LogicalTypeID Type)>();
-        for (var i = 0; i < ColumnNames.Count; i++)
-        {
-            var name = ColumnNames[i];
-            if (!DynamicYieldExpression.IsSlot(name))
-                projection.Add((i, null, name, types[i]));
-            else
-            {
-                // Rows returned from CALL subqueries can originate in a separate execution context.
-                var fields = context.YieldColumns.TryGetValue(name, out var known)
-                    ? known.AsEnumerable()
-                    : Rows.SelectMany(row => (row[i] as IReadOnlyDictionary<string, object?>)?.Keys ?? [])
-                        .Distinct(StringComparer.OrdinalIgnoreCase);
-                foreach (var field in fields)
-                    projection.Add((i, field, field, LogicalTypeID.ANY));
-            }
-        }
+        foreach (var row in Rows)
+            YieldProjection.ObserveRow(ColumnNames, row, context);
+        var projection = new YieldProjection(ColumnNames, context);
         for (var i = 0; i < Rows.Count; i++)
-        {
-            var row = Rows[i];
-            Rows[i] = projection.Select(column => column.Field == null ? row[column.Index] :
-                (row[column.Index] as IReadOnlyDictionary<string, object?>)?.GetValueOrDefault(column.Field)!).ToArray();
-        }
-        ColumnNames = projection.Select(column => column.Name).ToArray();
-        return projection.Select(column => column.Type).ToArray();
+            Rows[i] = projection.Expand(Rows[i]);
+        ColumnNames = projection.Columns.Select(column => column.Name).ToArray();
+        return projection.Columns.Select(column => column.FromWildcard ? LogicalTypeID.ANY : types[column.Slot]).ToArray();
     }
 
     public override bool IsSink() => true;

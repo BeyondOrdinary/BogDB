@@ -169,7 +169,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         if (_database == null || string.IsNullOrEmpty(_innerQueryText))
             throw new InvalidOperationException("CALL subquery cannot run: its query text is not available.");
 
-        var (queryText, imports) = BuildImportedQuery(outerState);
+        var (queryText, imports) = BuildImportedQuery(outerState, context);
         return ExecuteQueryPipeline(queryText, imports, context);
     }
 
@@ -179,7 +179,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     /// as a query parameter. The inner query's own leading WITH then projects them as written,
     /// so its aliases, WHERE, ORDER BY and LIMIT still apply.
     /// </summary>
-    private (string QueryText, Dictionary<string, object?> Parameters) BuildImportedQuery(ExecutionState outerState)
+    private (string QueryText, Dictionary<string, object?> Parameters) BuildImportedQuery(ExecutionState outerState, ExecutionContext context)
     {
         var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (_correlatedVariables.Count == 0)
@@ -209,6 +209,11 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
                 matches.Append($"MATCH ({Identifier(name)}:{Identifier(info.NodeLabel)} " +
                                $"{{{Identifier(info.PrimaryKeyPropertyName)}: ${parameter}}}) ");
                 imports.Add(Identifier(name));
+            }
+            else if (info?.InferredField is { } field)
+            {
+                parameters[parameter] = ExpressionExecutionHelper.Evaluate(field, context);
+                imports.Add($"${parameter} AS {Identifier(name)}");
             }
             else if (outerState.CurrentScalarBindings != null &&
                      outerState.CurrentScalarBindings.TryGetValue(name, out var value))

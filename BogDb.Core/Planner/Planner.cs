@@ -150,7 +150,13 @@ public sealed class Planner
         for (var i = 1; i < query.GetNumSingleQueries(); i++)
         {
             var next = PlanSingleQuery(query.GetSingleQuery(i), preBoundVariables);
-            current = new Operator.LogicalUnionAll(current, next);
+            var leftColumns = query.GetSingleQuery(0).ReturnClause?.Items.Select(item => item.ColumnName).ToArray();
+            var rightColumns = query.GetSingleQuery(i).ReturnClause?.Items.Select(item => item.ColumnName).ToArray();
+            current = new Operator.LogicalUnionAll(current, next)
+            {
+                LeftColumns = leftColumns,
+                RightColumns = rightColumns
+            };
             if (!query.GetIsUnionAll(i - 1))
             {
                 current = new Operator.LogicalDistinct(current);

@@ -2708,6 +2708,7 @@ public class BogDatabase : IDisposable
             return new BogDatabase(path, effectiveOptions);
         }
 
+        path = Path.GetFullPath(path);
         if (effectiveOptions.ReadOnly)
         {
             if (!Directory.Exists(path))

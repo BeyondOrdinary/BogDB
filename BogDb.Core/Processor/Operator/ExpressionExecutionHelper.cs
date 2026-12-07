@@ -683,6 +683,12 @@ internal static class ExpressionExecutionHelper
                     return null;
             }
         }
+        foreach (var slot in field.Slots)
+        {
+            context.CompleteYieldSource(slot);
+            if (context.YieldColumns.TryGetValue(slot, out var columns) && columns.Contains(field.VariableName))
+                return null;
+        }
         throw new InvalidOperationException($"Unknown YIELD column '{field.VariableName}'.");
     }
 

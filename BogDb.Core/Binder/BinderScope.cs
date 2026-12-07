@@ -70,6 +70,18 @@ public class BinderScope
         {
             throw new InvalidOperationException($"Variable {varName} already exists in scope.");
         }
+        // Inferred columns only become known when the function runs. Reserve the names
+        // of later bindings while the wildcard is in scope. ORDER BY aliases are temporary.
+        if (expression is DynamicYieldExpression inferred)
+        {
+            foreach (var name in _nameToExprIdx.Keys.Where(name => !DynamicYieldExpression.IsSlot(name)))
+                inferred.ConflictingNames.Add(name);
+        }
+        else if (expression is not ProjectedColumnExpression && !DynamicYieldExpression.IsSlot(varName))
+        {
+            foreach (var (_, slot) in GetAllExpressions())
+                if (slot is DynamicYieldExpression wildcard) wildcard.ConflictingNames.Add(varName);
+        }
         _expressions.Add(expression);
         _nameToExprIdx[varName] = _expressions.Count - 1;
     }

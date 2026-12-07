@@ -13,11 +13,18 @@ try
     {
         case "advance-sequence-and-exit":
         {
-            var db = BogDatabase.Open(args[1]);
+            var path = args[1];
+            if (args.Length == 4)
+            {
+                Environment.CurrentDirectory = Path.GetDirectoryName(path)!;
+                path = Path.GetFileName(path);
+            }
+            var db = BogDatabase.Open(path);
             var writer = new BogConnection(db);
             writer.BeginWriteTransaction();
             var pending = writer.Query("CREATE (:Pending {id:1})");
             if (!pending.IsSuccess) throw new InvalidOperationException(pending.ErrorMessage);
+            if (args.Length == 4) Environment.CurrentDirectory = args[3];
             var issuer = new BogConnection(db);
             var result = issuer.Query(args[2]);
             if (!result.IsSuccess) throw new InvalidOperationException(result.ErrorMessage);

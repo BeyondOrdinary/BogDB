@@ -312,7 +312,15 @@ SkipConstantFold:
                 }
             }
 
-            return new BoundFunctionExpression(func.FunctionName, args, resultType);
+            var alternatives = args.Where((_, i) => i > startIndex && (i - startIndex) % 2 == 1).ToList();
+            if ((args.Count - startIndex) % 2 == 1)
+                alternatives.Add(args[^1]);
+            var shape = Expression.CommonShape(alternatives.Where(value => value is not LiteralExpression { Value: null }));
+            return new BoundFunctionExpression(func.FunctionName, args, resultType)
+            {
+                StructFields = shape?.StructFields,
+                KnownListElement = shape?.KnownListElement
+            };
         }
 
         var returnType = name switch
@@ -380,7 +388,12 @@ SkipConstantFold:
         // Determine if this is an aggregate function
         var isAggregate = name is "count" or "count_star" or "sum" or "avg" or "min" or "max" or "collect" or "count_if";
 
-        var element = name == "list_literal" ? Expression.CommonShape(args) : null;
+        var element = name switch
+        {
+            "list_literal" => Expression.CommonShape(args),
+            "collect" when args.Count == 1 => args[0],
+            _ => null
+        };
         IReadOnlyDictionary<string, Expression>? fields = null;
         if (name == "struct_literal")
         {

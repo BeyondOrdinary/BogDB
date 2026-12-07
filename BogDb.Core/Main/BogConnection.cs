@@ -449,7 +449,10 @@ public sealed class BogConnection : IDisposable
                 columnTypes = items.Select(it => it.Expression.DataType).ToArray();
             }
 
-            var resultCollector = new BogDb.Core.Processor.Operator.Result.ResultCollector(physicalPlan.LastOperator, 999, columnNames);
+            var resultCollector = new BogDb.Core.Processor.Operator.Result.ResultCollector(physicalPlan.LastOperator, 999, columnNames)
+            {
+                HasPositionalRows = columnNames.Length > 0
+            };
             executingWrite = requiresWrite;
             resultCollector.GetNextTuple(execContext);
             columnTypes = resultCollector.ExpandYieldColumns(columnTypes, execContext);
@@ -865,7 +868,8 @@ public sealed class BogConnection : IDisposable
                 .GetSingleQuery(0)
                 .ReturnClause!
                 .Items
-                .Where(item => !DynamicYieldExpression.IsSlot(item.ColumnName))
+                // Only the prefix before an inferred wildcard has stable ordinals at prepare time.
+                .TakeWhile(item => !DynamicYieldExpression.IsSlot(item.ColumnName))
                 .Select((item, ordinal) => new BogDbColumnDescriptor(
                     item.ColumnName,
                     ordinal,

@@ -34,6 +34,7 @@ internal sealed class DynamicYieldExpression(string id, string[] outerNames)
     private const string Prefix = "\0yield";
     internal static bool IsSlot(string name) => name.StartsWith(Prefix, StringComparison.Ordinal);
     internal string[] OuterNames { get; } = outerNames;
+    internal HashSet<string> ConflictingNames { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 internal sealed class DynamicYieldField(string name, string[] slots) : VariableExpression(name, LogicalTypeID.ANY)
