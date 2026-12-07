@@ -19,8 +19,8 @@ internal static class SubscriptFunctions
     internal const string Subscript = "__subscript";
 
     /// <summary>
-    /// <c>__slice(container, start[, end])</c>: the parser's name for <c>x[start..end]</c>.
-    /// An omitted start is passed as 1; an omitted end is left out, meaning "to the end".
+    /// <c>__slice(container, start, end)</c>: the parser's name for <c>x[start..end]</c>.
+    /// An omitted start is passed as 1 and an omitted end as -1, as in Kùzu.
     /// </summary>
     internal const string Slice = "__slice";
 
@@ -29,7 +29,7 @@ internal static class SubscriptFunctions
     internal static void Register(IDictionary<string, Func<object?[], object?>> r)
     {
         r[Subscript] = a => a.Length < 2 ? null : Extract(a[0], a[1]);
-        r[Slice] = a => a.Length < 2 ? null : SliceOf(a[0], a[1], a.Length > 2, a.Length > 2 ? a[2] : null);
+        r[Slice] = a => a.Length < 3 ? null : SliceOf(a[0], a[1], a[2]);
     }
 
     /// <summary>
@@ -105,42 +105,40 @@ internal static class SubscriptFunctions
 
     /// <summary>
     /// The part of a list or string from <paramref name="start"/> to <paramref name="end"/>,
-    /// both 1-based and inclusive. Out-of-range bounds are clamped; a null bound gives null.
+    /// both 1-based and inclusive; negative bounds count from the end. Out-of-range bounds are
+    /// clamped; a null bound gives null.
     /// </summary>
-    internal static object? SliceOf(object? container, object? start, bool hasEnd, object? end)
+    internal static object? SliceOf(object? container, object? start, object? end)
     {
         container = TypeCoercionHelper.Normalize(container);
         if (container == null || IsMap(container)) return null;
-        if (!TryGetPosition(TypeCoercionHelper.Normalize(start), out var from)) return null;
-
-        long to = 0;
-        if (hasEnd && !TryGetPosition(TypeCoercionHelper.Normalize(end), out to)) return null;
+        if (!TryGetPosition(TypeCoercionHelper.Normalize(start), out var from) ||
+            !TryGetPosition(TypeCoercionHelper.Normalize(end), out var to))
+            return null;
 
         if (container is string text)
         {
-            var (offset, length) = Range(from, hasEnd, to, text.Length);
+            var (offset, length) = Range(from, to, text.Length);
             return text.Substring(offset, length);
         }
 
         if (container is IEnumerable sequence)
         {
             var list = sequence.Cast<object?>().ToList();
-            var (offset, length) = Range(from, hasEnd, to, list.Count);
+            var (offset, length) = Range(from, to, list.Count);
             return list.GetRange(offset, length).Select(TypeCoercionHelper.Normalize).ToList();
         }
 
         return null;
     }
 
-    private static (int Offset, int Length) Range(long from, bool hasEnd, long to, int count)
+    /// <summary>Kùzu parity: normalizeIndices in src/function/list/list_slice_function.cpp.</summary>
+    private static (int Offset, int Length) Range(long from, long to, int count)
     {
-        if (from < 0) from += count + 1;
-        if (from < 1) from = 1;
-
-        if (!hasEnd) to = count;
-        else if (to < 0) to += count + 1;
+        if (from < 0) from = count + from + 1;
+        if (from <= 0) from = 1;
+        if (to < 0) to = count + to + 1;
         if (to > count) to = count;
-
         return to < from ? (0, 0) : ((int)from - 1, (int)(to - from + 1));
     }
 

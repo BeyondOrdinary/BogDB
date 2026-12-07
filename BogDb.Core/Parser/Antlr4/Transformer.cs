@@ -1245,25 +1245,22 @@ public class Transformer
             return new StructuralParsedExpression(type, base_, raw);
         }
 
-        // ── List operators, applied left to right ────────────────────────────
+        // ── List operators ───────────────────────────────────────────────────
         //   expr IN listExpr   → list_contains(listExpr, expr)
         //   expr[i]            → __subscript(expr, i)
         //   expr[a..b], [a:b]  → __slice(expr, a, b)
+        // Kùzu parity (Transformer::transformStringListNullOperatorExpression): each operator
+        // applies to the result of the ones before it, strictly left to right, IN included.
+        // So `x IN list[2..3]` is `(x IN list)[2..3]`; write `x IN (list[2..3])`.
         var listOps = ctx.oC_ListOperatorExpression();
         if (listOps != null && listOps.Length > 0)
         {
             var result = base_;
-            for (var i = 0; i < listOps.Length; i++)
+            foreach (var listCtx in listOps)
             {
-                var listCtx = listOps[i];
                 if (listCtx.IN() != null && listCtx.oC_PropertyOrLabelsExpression() != null)
                 {
-                    // The grammar lists `[..]` after an IN operand as further operators of the
-                    // whole expression; they belong to the operand: x IN list[1..2].
                     var listExpr = TransformPropertyOrLabels(listCtx.oC_PropertyOrLabelsExpression());
-                    while (i + 1 < listOps.Length && listOps[i + 1].IN() == null)
-                        listExpr = TransformSubscript(listExpr, listOps[++i]);
-
                     var raw = result.GetRawName() + " IN " + listExpr.GetRawName();
                     var func = new ParsedFunctionExpression("list_contains", raw);
                     func.AddChild(listExpr);
@@ -1309,24 +1306,25 @@ public class Transformer
 
     /// <summary>
     /// <c>target[index]</c> → <c>__subscript(target, index)</c>;
-    /// <c>target[start..end]</c> or <c>target[start:end]</c> → <c>__slice(target, start[, end])</c>,
-    /// where an omitted start is 1 and an omitted end is left out.
+    /// <c>target[start..end]</c> or <c>target[start:end]</c> → <c>__slice(target, start, end)</c>.
+    /// Kùzu parity (Transformer::transformListOperatorExpression): an omitted start is 1, an
+    /// omitted end is -1 (the last position), and the name is the target's followed by the
+    /// operator's source text.
     /// </summary>
     private ParsedExpression TransformSubscript(ParsedExpression target, CypherParser.OC_ListOperatorExpressionContext ctx)
     {
+        var raw = target.GetRawName() + ctx.GetText();
         var separator = ctx.COLON() ?? ctx.DOTDOT();
         if (separator == null)
         {
-            var index = TransformExpression(ctx.oC_Expression(0));
-            var subscript = new ParsedFunctionExpression(
-                BogDb.Core.Function.List.SubscriptFunctions.Subscript,
-                target.GetRawName() + "[" + index.GetRawName() + "]");
+            var subscript = new ParsedFunctionExpression(BogDb.Core.Function.List.SubscriptFunctions.Subscript, raw);
             subscript.AddChild(target);
-            subscript.AddChild(index);
+            subscript.AddChild(TransformExpression(ctx.oC_Expression(0)));
             return subscript;
         }
 
-        ParsedExpression? start = null, end = null;
+        ParsedExpression start = new ParsedLiteralExpression(1L, "1");
+        ParsedExpression end = new ParsedLiteralExpression(-1L, "-1");
         foreach (var bound in ctx.oC_Expression())
         {
             if (bound.Start.TokenIndex < separator.Symbol.TokenIndex)
@@ -1335,12 +1333,10 @@ public class Transformer
                 end = TransformExpression(bound);
         }
 
-        var raw = target.GetRawName() + "[" + start?.GetRawName() + separator.GetText() + end?.GetRawName() + "]";
         var slice = new ParsedFunctionExpression(BogDb.Core.Function.List.SubscriptFunctions.Slice, raw);
         slice.AddChild(target);
-        slice.AddChild(start ?? new ParsedLiteralExpression(1L, "1"));
-        if (end != null)
-            slice.AddChild(end);
+        slice.AddChild(start);
+        slice.AddChild(end);
         return slice;
     }
 

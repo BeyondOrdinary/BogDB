@@ -252,15 +252,25 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
     }
 
     [Fact]
-    public void In_AppliesTrailingSubscriptsToItsList()
+    public void ListOperators_ApplyLeftToRight_AsInKuzu()
     {
-        Assert.Equal("true | false", Single("RETURN 2 IN [1, 2, 3][2..3], 1 IN [1, 2, 3][2..3]"));
+        // `[1, 2][2] IN [2, 3]` subscripts first; `x IN l[2..3]` would slice the result of IN,
+        // so the slice of the list has to be parenthesized.
+        Assert.Equal("true | true | false",
+            Single("RETURN [1, 2][2] IN [2, 3], 2 IN ([1, 2, 3][2..3]), 1 IN ([1, 2, 3][2..3])"));
+    }
+
+    [Fact]
+    public void OpenSlices_RunToTheEnds()
+    {
+        Assert.Equal("[1, 2, 3] | [1, 2] | [2, 3]", Single("WITH [1, 2, 3] AS l RETURN l[..], l[:2], l[2:]"));
     }
 
     [Fact]
     public void Size_CountsListElements()
     {
-        // size() used to measure the list's text form: size([1, 2]) was 5.
+        // size() used to measure the list's text form: size([1, 2]) was 5. Kùzu's size() takes a
+        // list, array, map or string.
         Assert.Equal("2 | 3 | 3 | 0", Single("WITH [1, 2, 3] AS l RETURN size([1, 2]), size(l), size('abc'), size(l[3..2])"));
     }
 

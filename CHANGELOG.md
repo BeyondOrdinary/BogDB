@@ -59,7 +59,8 @@ Behavior-affecting — review before upgrading:
 - **Subscripts and slices were ignored.** `list[2]`, `map['key']`, `'text'[1]` and `list[2..3]`
   (or `list[2:3]`) returned the whole value. They now evaluate; see the 1-based note under
   Changed. A missing key or out-of-range position gives null, a slice's bounds are clamped,
-  subscripts chain (`m.a[2]['b']`), and `x IN list[2..3]` applies the slice to the list.
+  and subscripts chain (`m.a[2]['b']`). As in Kùzu, `IN`, subscripts and slices apply strictly
+  left to right: `x IN list[2..3]` slices the result of `IN`, so write `x IN (list[2..3])`.
 - **`size()` of a list returned the length of its text form**: `size([1, 2])` was 5. It now
   counts the elements. `size()` of a string is unchanged.
 - **A constant condition next to an indexed equality could be dropped.** With an index on
