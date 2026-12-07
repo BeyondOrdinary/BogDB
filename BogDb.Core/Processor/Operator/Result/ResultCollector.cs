@@ -6,7 +6,10 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
-using BogDb.Core.Processor.Operator;
+#nullable enable
+
+using BogDb.Core.Binder;
+using BogDb.Core.Common;
 
 namespace BogDb.Core.Processor.Operator.Result;
 
@@ -22,7 +25,7 @@ public sealed class ResultCollector : PhysicalOperator
     public double? ProfileMilliseconds { get; private set; }
 
     /// <summary>Output column alias names in projection order (parallel to row values).</summary>
-    public IReadOnlyList<string> ColumnNames { get; }
+    public IReadOnlyList<string> ColumnNames { get; private set; }
 
     public ResultCollector(PhysicalOperator child, uint id)
         : this(child, id, System.Array.Empty<string>()) { }
@@ -63,6 +66,37 @@ public sealed class ResultCollector : PhysicalOperator
 
         // Technically the ResultCollector is a Sink, it doesn't emit data further up.
         return false; 
+    }
+
+    internal LogicalTypeID[] ExpandYieldColumns(LogicalTypeID[] types, ExecutionContext context)
+    {
+        if (!ColumnNames.Any(DynamicYieldExpression.IsSlot)) return types;
+
+        var projection = new List<(int Index, string? Field, string Name, LogicalTypeID Type)>();
+        for (var i = 0; i < ColumnNames.Count; i++)
+        {
+            var name = ColumnNames[i];
+            if (!DynamicYieldExpression.IsSlot(name))
+                projection.Add((i, null, name, types[i]));
+            else
+            {
+                // Rows returned from CALL subqueries can originate in a separate execution context.
+                var fields = context.YieldColumns.TryGetValue(name, out var known)
+                    ? known.AsEnumerable()
+                    : Rows.SelectMany(row => (row[i] as IReadOnlyDictionary<string, object?>)?.Keys ?? [])
+                        .Distinct(StringComparer.OrdinalIgnoreCase);
+                foreach (var field in fields)
+                    projection.Add((i, field, field, LogicalTypeID.ANY));
+            }
+        }
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            var row = Rows[i];
+            Rows[i] = projection.Select(column => column.Field == null ? row[column.Index] :
+                (row[column.Index] as IReadOnlyDictionary<string, object?>)?.GetValueOrDefault(column.Field)!).ToArray();
+        }
+        ColumnNames = projection.Select(column => column.Name).ToArray();
+        return projection.Select(column => column.Type).ToArray();
     }
 
     public override bool IsSink() => true;

@@ -24,6 +24,7 @@ public class ExecutionContext
     public BufferManager BufferManager { get; }
     public MemoryManager MemoryManager { get; }
     internal QueryMetricsContext? QueryMetrics { get; set; }
+    internal Dictionary<string, HashSet<string>> YieldColumns { get; } = new();
     public object? CurrentNodeId { get; set; }
     public IReadOnlyDictionary<string, object?>? ParameterBindings { get; set; }
     public Dictionary<string, object?>? CurrentScalarBindings { get; set; }

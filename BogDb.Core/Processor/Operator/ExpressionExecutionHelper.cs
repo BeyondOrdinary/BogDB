@@ -16,6 +16,7 @@ internal static class ExpressionExecutionHelper
         {
             LiteralExpression literal => literal.Value,
             PropertyExpression property => GetPropertyValue(property, context),
+            DynamicYieldField field => GetYieldField(field, context),
             ProjectedColumnExpression column => context.CurrentProjectionRow![column.Index],
             VariableExpression variable => GetVariableValue(variable, context),
             BoundParameterExpression parameter => GetParameterValue(parameter, context),
@@ -217,20 +218,22 @@ internal static class ExpressionExecutionHelper
         var optimizer = new Optimizer.Optimizer(context.Database);
         optimizer.Optimize(logicalPlan);
         var mapper = new PlanMapper(context.Database);
-        var physicalPlan = mapper.MapLogicalPlanToPhysical(logicalPlan);
+        // Inner scans must retain outer entity bindings even before a RETURN projection
+        // has materialized any of their properties as scalar aliases.
+        var captured = context.CaptureState();
+        var inner = mapper.MapApplyInner(logicalPlan.LastOperator, captured);
 
         var childContext = new ExecutionContext(context.Transaction, context.BufferManager, context.Database)
         {
             QueryMetrics = context.QueryMetrics
         };
-        var captured = context.CaptureState();
         childContext.RestoreState(captured);
         childContext.ParameterBindings = context.ParameterBindings == null
             ? null
             : new System.Collections.Generic.Dictionary<string, object?>(context.ParameterBindings);
 
         long rowCount = 0;
-        while (physicalPlan.LastOperator.GetNextTuple(childContext))
+        while (inner.GetNextTuple(childContext))
         {
             rowCount++;
             if (subquery.SubqueryType == BogDb.Core.Parser.SubqueryType.EXISTS)
@@ -334,6 +337,9 @@ internal static class ExpressionExecutionHelper
                 return Function.FunctionDispatcher.Invoke(target, [item]);
             });
         }
+
+        if (name == "struct_extract")
+            return Function.Struct.StructFunctions.Extract(args, context.Database?.Catalog);
 
         return BogDb.Core.Function.FunctionDispatcher.Invoke(name, args);
     }
@@ -664,6 +670,20 @@ internal static class ExpressionExecutionHelper
         }
 
         return true;
+    }
+
+    private static object? GetYieldField(DynamicYieldField field, ExecutionContext context)
+    {
+        foreach (var slot in field.Slots)
+        {
+            if (context.CurrentScalarBindings?.GetValueOrDefault(slot) is IReadOnlyDictionary<string, object?> row)
+            {
+                if (row.TryGetValue(field.VariableName, out var value)) return value;
+                if (context.YieldColumns.TryGetValue(slot, out var columns) && columns.Contains(field.VariableName))
+                    return null;
+            }
+        }
+        throw new InvalidOperationException($"Unknown YIELD column '{field.VariableName}'.");
     }
 
     private static object? GetVariableValue(VariableExpression variable, ExecutionContext context)

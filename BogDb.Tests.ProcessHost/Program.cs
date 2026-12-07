@@ -11,6 +11,21 @@ try
 {
     switch (args[0])
     {
+        case "advance-sequence-and-exit":
+        {
+            var db = BogDatabase.Open(args[1]);
+            var writer = new BogConnection(db);
+            writer.BeginWriteTransaction();
+            var pending = writer.Query("CREATE (:Pending {id:1})");
+            if (!pending.IsSuccess) throw new InvalidOperationException(pending.ErrorMessage);
+            var issuer = new BogConnection(db);
+            var result = issuer.Query(args[2]);
+            if (!result.IsSuccess) throw new InvalidOperationException(result.ErrorMessage);
+            Console.WriteLine(result.GetNext().GetValue(0));
+            // Exit with the unrelated write transaction still open, bypassing Dispose/checkpoint.
+            Environment.Exit(0);
+            return 0;
+        }
         case "writer-hold":
             return await RunWriterHoldAsync(args);
         case "readonly-query":

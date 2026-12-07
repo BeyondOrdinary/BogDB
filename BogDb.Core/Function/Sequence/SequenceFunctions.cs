@@ -38,16 +38,16 @@ internal static class SequenceFunctions
     internal static void RegisterFor(ScalarFunctionRegistry registry, SequenceStore store)
     {
         // nextval(seqName) — increment and return
-        registry.RegisterContextAware("nextval", (_, a, _) =>
-            a.Length < 1 ? null : store.NextVal(SequenceName(a[0])));
+        registry.RegisterContextAware("nextval", (_, a, context) =>
+            a.Length < 1 ? null : store.NextVal(SequenceName(a[0]), context.Transaction));
 
         // currval(seqName) — current value without incrementing; null before first use
         registry.RegisterContextAware("currval", (_, a, _) =>
             a.Length < 1 ? null : store.CurrVal(SequenceName(a[0])));
 
         // setval(seqName, value) — reset sequence counter
-        registry.RegisterContextAware("setval", (_, a, _) =>
-            a.Length < 2 ? null : store.SetVal(SequenceName(a[0]), TypeCoercionHelper.ToInt64(a[1])));
+        registry.RegisterContextAware("setval", (_, a, context) =>
+            a.Length < 2 ? null : store.SetVal(SequenceName(a[0]), TypeCoercionHelper.ToInt64(a[1]), context.Transaction));
     }
 
     private static string SequenceName(object? arg) => TypeCoercionHelper.ToBogDbString(arg) ?? string.Empty;

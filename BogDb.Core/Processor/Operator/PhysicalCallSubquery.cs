@@ -280,7 +280,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
                 throw new InvalidOperationException("the subquery is not a single query.");
 
             // Bind
-            var binder = new BogDb.Core.Binder.Binder(_database!.Catalog, database: _database);
+            var binder = new BogDb.Core.Binder.Binder(_database!.Catalog, null, null, _database);
             var boundQuery = binder.BindQuery(regularQuery);
 
             // Plan

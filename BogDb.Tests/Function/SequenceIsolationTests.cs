@@ -194,4 +194,45 @@ public sealed class SequenceIsolationTests : IDisposable
         Assert.Equal(last, Scalar(_connA, "RETURN currval('boundary') AS v"));
     }
 
+
+    [Fact]
+    public void IfNotExistsPromotesImplicitCounterWithItsIssuedValue()
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                Scalar(conn, "RETURN setval('carry', 8) AS v");
+                Assert.False(conn.Query("CREATE SEQUENCE IF NOT EXISTS carry MAXVALUE 4").IsSuccess);
+                Assert.Equal(8L, Scalar(conn, "RETURN currval('carry') AS v"));
+                Rows(conn, "CREATE SEQUENCE IF NOT EXISTS carry INCREMENT 3");
+                Rows(conn, "CREATE SEQUENCE IF NOT EXISTS carry INCREMENT 10");
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal("carry", Assert.Single(reopened.Catalog.GetSequenceEntries()).Name);
+            Assert.Equal(11L, Scalar(reader, "RETURN nextval('carry') AS v"));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Theory]
+    [InlineData("nextval('s')")]
+    [InlineData("setval('s', 30)")]
+    [InlineData("list_transform(['s'], 'nextval')")]
+    public void ExplicitReadOnlyTransactionRejectsSequenceMutation(string expression)
+    {
+        Rows(_connA, "CREATE SEQUENCE s");
+        Scalar(_connA, "RETURN nextval('s') AS v");
+        Rows(_connA, "BEGIN TRANSACTION READ ONLY");
+        var denied = _connA.Query("RETURN " + expression);
+        Assert.False(denied.IsSuccess);
+        Assert.Contains("read-only", denied.ErrorMessage);
+        Assert.False(_connA.Query("RETURN nextval('implicit')").IsSuccess);
+        Rows(_connA, "ROLLBACK");
+        Assert.Equal(1L, Scalar(_connA, "RETURN currval('s') AS v"));
+        Assert.Equal(1L, Scalar(_connA, "RETURN nextval('implicit') AS v"));
+    }
 }

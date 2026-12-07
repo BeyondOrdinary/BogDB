@@ -20,7 +20,9 @@ namespace BogDb.Core.Catalog;
 public sealed class Catalog : IDisposable
 {
     private readonly CatalogSet _tables;
-    private readonly CatalogSet _sequences;
+    private CatalogSet _sequences;
+    private readonly object _sequenceLock = new();
+    private string? _sequencePath;
     private readonly CatalogSet _functions;
     private readonly CatalogSet _types;
     private readonly CatalogSet _indexes;
@@ -142,22 +144,84 @@ public sealed class Catalog : IDisposable
         }
     }
 
-    internal CatalogEntry? GetSequenceEntry(string name) => _sequences.GetEntry(null, name);
+    // Sequence values are issued independently of graph transactions. Checkpointing the
+    // sequence set alone avoids publishing an unrelated writer's uncommitted graph changes.
+    internal void OpenSequenceStore(string path)
+    {
+        _sequencePath = Path.Combine(path, "sequences.bin");
+        if (!File.Exists(_sequencePath)) return;
+        using var stream = File.Open(_sequencePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var reader = new BinaryReader(stream);
+        _sequences.Deserialize(reader);
+    }
+
+    internal CatalogEntry? GetSequenceEntry(string name)
+    {
+        lock (_sequenceLock) return _sequences.GetEntry(null, name);
+    }
 
     internal void CreateSequenceEntry(Transaction.Transaction tx, SequenceCatalogEntry entry)
     {
-        _sequences.CreateEntry(tx, entry);
+        ChangeSequences(set => set.CreateEntry(tx, entry));
         IncrementVersion();
     }
 
     internal void DropSequenceEntry(Transaction.Transaction tx, string name)
     {
-        _sequences.DropEntry(tx, name);
+        ChangeSequences(set => set.DropEntry(tx, name));
         IncrementVersion();
     }
 
+    internal long SetSequenceValue(string name, long value)
+    {
+        ChangeSequences(set => ((SequenceCatalogEntry)set.GetEntry(null, name)!).SetCurrent(value));
+        return value;
+    }
+
+    private void ChangeSequences(Action<CatalogSet> change)
+    {
+        lock (_sequenceLock)
+        {
+            if (_sequencePath == null)
+            {
+                change(_sequences);
+                return;
+            }
+
+            // Stage the mutation separately so a failed write leaves the live state intact.
+            using var copy = new MemoryStream();
+            using var writer = new BinaryWriter(copy);
+            _sequences.Serialize(writer);
+            copy.Position = 0;
+            using var reader = new BinaryReader(copy);
+            var staged = new CatalogSet();
+            var temp = _sequencePath + ".tmp";
+            try
+            {
+                staged.Deserialize(reader);
+                change(staged);
+                using (var stream = File.Create(temp))
+                using (var disk = new BinaryWriter(stream))
+                {
+                    staged.Serialize(disk);
+                    disk.Flush();
+                    stream.Flush(true);
+                }
+                File.Move(temp, _sequencePath, overwrite: true);
+                (_sequences, staged) = (staged, _sequences);
+            }
+            finally
+            {
+                staged.Dispose();
+                File.Delete(temp);
+            }
+        }
+    }
+
     public IEnumerable<CatalogEntry> GetSequenceEntries()
-        => _sequences.GetEntries();
+    {
+        lock (_sequenceLock) return _sequences.GetEntries();
+    }
 
     public bool ContainsIndexEntry(string tableName, string propertyName)
         => FindIndexEntry(null, tableName, propertyName) is not null;
@@ -322,7 +386,7 @@ public sealed class Catalog : IDisposable
     {
         writer.Write(_version);
         _tables.Serialize(writer);
-        _sequences.Serialize(writer);
+        lock (_sequenceLock) _sequences.Serialize(writer);
         _functions.Serialize(writer);
         _types.Serialize(writer);
         _indexes.Serialize(writer);

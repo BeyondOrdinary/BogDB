@@ -159,6 +159,10 @@ public class ExpressionBinder
         if (_queryBinder.Scope.Contains(varName))
             return _queryBinder.Scope.GetExpression(varName);
 
+        var slots = _queryBinder.Scope.GetAllNames().Where(DynamicYieldExpression.IsSlot).ToArray();
+        if (slots.Length != 0)
+            return new DynamicYieldField(varName, slots);
+
         throw new InvalidOperationException($"Variable '{varName}' is not in scope. Available: {string.Join(", ", _queryBinder.Scope.GetAllExpressions().Select(x => x.Item1))}");
     }
 
@@ -196,13 +200,15 @@ public class ExpressionBinder
 
         // Value receivers (including WITH/UNWIND aliases) must read the bound expression.
         // A property lookup by variable name could instead find an out-of-scope graph entity.
+        var field = ResolveStructField(childExpr, parsedProperty.PropertyName);
         return new BoundFunctionExpression(
             "struct_extract",
             [childExpr, new LiteralExpression(parsedProperty.PropertyName, LogicalTypeID.STRING)],
             LogicalTypeID.ANY)
         {
             FieldReceiver = parsedProperty.GetChildExpression().GetRawName(),
-            StructFields = ResolveStructField(childExpr, parsedProperty.PropertyName)?.StructFields
+            StructFields = field?.StructFields,
+            KnownListElement = field?.KnownListElement
         };
     }
 
@@ -374,6 +380,7 @@ SkipConstantFold:
         // Determine if this is an aggregate function
         var isAggregate = name is "count" or "count_star" or "sum" or "avg" or "min" or "max" or "collect" or "count_if";
 
+        var element = name == "list_literal" ? Expression.CommonShape(args) : null;
         IReadOnlyDictionary<string, Expression>? fields = null;
         if (name == "struct_literal")
         {
@@ -390,13 +397,23 @@ SkipConstantFold:
             }
         }
         else if (name == "struct_extract" && args.Count == 2 && args[1] is LiteralExpression { Value: string key })
-            fields = ResolveStructField(args[0], key)?.StructFields;
+        {
+            var field = ResolveStructField(args[0], key);
+            fields = field?.StructFields;
+            element = field?.KnownListElement;
+        }
+        else if (name == Function.List.SubscriptFunctions.Subscript && args.Count == 2)
+        {
+            fields = args[0].KnownListElement?.StructFields;
+            element = args[0].KnownListElement?.KnownListElement;
+        }
 
         return new BoundFunctionExpression(func.FunctionName, args, returnType)
         {
             IsAggregate = isAggregate,
             IsDistinct = func.IsDistinct,
             StructFields = fields,
+            KnownListElement = element,
         };
     }
 
@@ -738,7 +755,7 @@ SkipConstantFold:
     {
         // BogDb bindings enforce scoping parameters
         // Binding a subquery creates an independent compilation context natively over the AST.
-        var subqueryBinder = new Binder(_queryBinder.Catalog, database: _queryBinder.Database);
+        var subqueryBinder = new Binder(_queryBinder.Catalog, null, null, _queryBinder.Database);
         // Propagate the parent's scoped variables so the subquery can reference them
         foreach (var (key, expr) in _queryBinder.Scope.GetAllExpressions())
         {

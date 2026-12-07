@@ -2666,6 +2666,7 @@ public class BogDatabase : IDisposable
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
+        if (!_isInMemory) Catalog.OpenSequenceStore(path);
         Sequences = new(Catalog, IsReadOnly);
         Function.Sequence.SequenceFunctions.RegisterFor(ScalarFunctionRegistry, Sequences);
     }

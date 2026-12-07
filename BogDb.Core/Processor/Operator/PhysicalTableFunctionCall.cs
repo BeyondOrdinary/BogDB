@@ -68,6 +68,8 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             if (Children.Count != 0)
                 _outerRow = context.CaptureState();
             _rows = InvokeFunction(boundFunc, context);
+            if (_outVariables.FirstOrDefault() is DynamicYieldExpression dynamicYield)
+                RegisterYieldColumns(dynamicYield, _rows, context);
             _rowIndex = 0;
         }
 
@@ -75,7 +77,9 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             context.RestoreState(_outerRow);
         var dict = _rows[_rowIndex++];
         context.CurrentScalarBindings ??= new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (_outVariables.Count == 0)
+        if (_outVariables.FirstOrDefault() is DynamicYieldExpression slot)
+            context.CurrentScalarBindings[slot.VariableName] = new Dictionary<string, object?>(dict, StringComparer.OrdinalIgnoreCase);
+        else if (_outVariables.Count == 0)
         {
             foreach (var (key, value) in dict)
                 context.CurrentScalarBindings[key] = value;
@@ -95,6 +99,20 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         return true;
     }
 
+    private static void RegisterYieldColumns(DynamicYieldExpression slot,
+        List<Dictionary<string, object?>> rows, ExecutionContext context)
+    {
+        if (!context.YieldColumns.TryGetValue(slot.VariableName, out var columns))
+            context.YieldColumns[slot.VariableName] = columns = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in rows.SelectMany(row => row.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (slot.OuterNames.Any(outer => outer.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                (context.YieldColumns.TryGetValue(outer, out var previous) && previous.Contains(key))))
+                throw new InvalidOperationException($"Variable {key} already exists in scope.");
+            columns.Add(key);
+        }
+    }
+
     // ── Function dispatch ─────────────────────────────────────────────────────
 
     private List<Dictionary<string, object?>> InvokeFunction(BoundFunctionExpression boundFunc, ExecutionContext context)
@@ -111,12 +129,12 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             // 1. Extension registry — highest priority
             if (_standaloneRegistry != null && _standaloneRegistry.TryGet(functionName, out var standaloneFn))
             {
-                return standaloneFn.Invoke(args).ToList();
+                return InvokeRegistered(standaloneFn, args);
             }
 
             if (_registry != null && _registry.TryGet(functionName, out var fn))
             {
-                return fn.Invoke(args).ToList();
+                return InvokeRegistered(fn, args);
             }
 
             // 2. Built-in graph algorithms (pagerank, wcc, k_hop, variable_length_path, ...).
@@ -143,6 +161,21 @@ public class PhysicalTableFunctionCall : PhysicalOperator
         {
             Extension.TableFunctionRuntimeContext.Clear();
         }
+    }
+
+    private List<Dictionary<string, object?>> InvokeRegistered(ITableFunction function, IReadOnlyList<object?> args)
+    {
+        var rows = function.Invoke(args).ToList();
+        if (rows.Count == 0 || function.Schema != null || _outVariables.Count == 0 ||
+            _outVariables[0] is DynamicYieldExpression)
+            return rows;
+
+        // An explicit YIELD on an inferred schema can be validated once rows are available.
+        var keys = rows.SelectMany(row => row.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var variable in _outVariables.OfType<VariableExpression>())
+            if (!keys.Contains(variable.VariableName))
+                throw new InvalidOperationException($"Table function {function.Name} has no output column '{variable.VariableName}'.");
+        return rows.Select(row => new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase)).ToList();
     }
 
     private List<Dictionary<string, object?>> InvokeLoadFrom(

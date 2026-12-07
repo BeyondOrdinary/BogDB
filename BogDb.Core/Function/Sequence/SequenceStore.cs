@@ -46,12 +46,20 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
     {
         lock (_lock)
         {
-            if (catalog.GetSequenceEntry(definition.Name) != null || _implicit.ContainsKey(definition.Name))
+            if (catalog.GetSequenceEntry(definition.Name) != null)
             {
                 if (ifNotExists) return;
                 throw new InvalidOperationException($"{definition.Name} already exists in catalog.");
             }
+            if (_implicit.TryGetValue(definition.Name, out var current))
+            {
+                if (!ifNotExists) throw new InvalidOperationException($"{definition.Name} already exists as an implicit counter.");
+                if (current < definition.Min || current > definition.Max)
+                    throw new InvalidOperationException($"Current value of {definition.Name} is outside the declared bounds.");
+                definition = definition with { Current = current };
+            }
             catalog.CreateSequenceEntry(tx, new SequenceCatalogEntry(definition));
+            _implicit.Remove(definition.Name);
         }
     }
 
@@ -66,14 +74,14 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
         }
     }
 
-    public long NextVal(string name)
+    public long NextVal(string name, Transaction.Transaction tx)
     {
         lock (_lock)
         {
+            EnsureWritable(tx);
             if (GetDeclared(name) is { } entry)
             {
-                EnsureWritable();
-                return entry.SetCurrent(entry.State.Next());
+                return catalog.SetSequenceValue(name, entry.State.Next());
             }
             return _implicit[name] = unchecked(_implicit.GetValueOrDefault(name) + 1L);
         }
@@ -89,16 +97,16 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
         }
     }
 
-    public long SetVal(string name, long value)
+    public long SetVal(string name, long value, Transaction.Transaction tx)
     {
         lock (_lock)
         {
+            EnsureWritable(tx);
             if (GetDeclared(name) is { } entry)
             {
-                EnsureWritable();
                 if (value < entry.State.Min || value > entry.State.Max)
                     throw new InvalidOperationException($"setval: value is outside the bounds of sequence '{name}'.");
-                return entry.SetCurrent(value);
+                return catalog.SetSequenceValue(name, value);
             }
             return _implicit[name] = value;
         }
@@ -114,8 +122,10 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
 
     private SequenceCatalogEntry? GetDeclared(string name) => catalog.GetSequenceEntry(name) as SequenceCatalogEntry;
 
-    private void EnsureWritable()
+    private void EnsureWritable(Transaction.Transaction tx)
     {
+        if (tx.IsReadOnly() && !tx.IsAutoCommit)
+            throw new InvalidOperationException("Cannot advance a sequence in a read-only transaction.");
         if (readOnly) throw new InvalidOperationException("Database is open in read-only mode.");
     }
 }

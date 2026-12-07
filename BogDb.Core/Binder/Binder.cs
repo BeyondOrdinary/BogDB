@@ -32,8 +32,11 @@ public class Binder
     public Binder(
         Catalog.Catalog catalog,
         Func<string, List<string>>? csvHeaderReader = null,
-        Func<string, Extension.ExtensionOption?>? extensionOptionResolver = null,
-        Main.BogDatabase? database = null)
+        Func<string, Extension.ExtensionOption?>? extensionOptionResolver = null)
+        : this(catalog, csvHeaderReader, extensionOptionResolver, null) { }
+
+    public Binder(Catalog.Catalog catalog, Func<string, List<string>>? csvHeaderReader,
+        Func<string, Extension.ExtensionOption?>? extensionOptionResolver, Main.BogDatabase? database)
     {
         Database = database;
         _catalog = catalog;
@@ -283,18 +286,26 @@ public class Binder
         
         var outVars = new List<Expression>();
         var yields = clause.YieldVariables.Cast<ParsedVariableExpression>();
-        if (clause.YieldAll)
+        var functionName = clause.FunctionExpression.FunctionName;
+        var columns = Database == null
+            ? GraphDataScience.GdsRegistry.GetOutputColumns(functionName)
+            : Database.GetTableFunctionColumns(functionName);
+        if (clause.YieldAll && columns != null)
+            yields = columns.Select(column => new ParsedVariableExpression(column, column));
+        else if (clause.YieldAll)
         {
-            var name = clause.FunctionExpression.FunctionName;
-            var columns = Database == null ? GraphDataScience.GdsRegistry.GetOutputColumns(name) : Database.GetTableFunctionColumns(name);
-            if (columns != null)
-                yields = columns.Select(column => new ParsedVariableExpression(column, column));
+            var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName), Scope.GetAllNames().ToArray());
+            outVars.Add(slot);
+            Scope.AddExpression(slot.VariableName, slot);
         }
 
         foreach (var variable in yields)
         {
             var name = variable.HasAlias() ? variable.GetAlias() : variable.VariableName;
-            var source = new VariableExpression(variable.VariableName, LogicalTypeID.ANY);
+            var column = columns == null ? variable.VariableName :
+                columns.FirstOrDefault(c => c.Equals(variable.VariableName, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException($"Table function {functionName} has no output column '{variable.VariableName}'.");
+            var source = new VariableExpression(column, LogicalTypeID.ANY);
             source.SetAlias(name);
             outVars.Add(source);
             Scope.AddExpression(name, new VariableExpression(name, LogicalTypeID.ANY));
@@ -330,7 +341,11 @@ public class Binder
                  variableExpr.DataType == LogicalTypeID.NODE ||
                  variableExpr.DataType == LogicalTypeID.REL)
                     ? item.Expression
-                    : new VariableExpression(item.ColumnName, item.Expression.DataType) { StructFields = item.Expression.StructFields };
+                    : new VariableExpression(item.ColumnName, item.Expression.DataType)
+                    {
+                        StructFields = item.Expression.StructFields,
+                        KnownListElement = item.Expression.KnownListElement
+                    };
             Scope.AddExpression(item.ColumnName, scopeExpr);
         }
 
@@ -349,7 +364,11 @@ public class Binder
         var expr = ExpressionBinder.BindExpression(unwindClause.Expression);
         // Register the alias as a scalar variable placeholder — PhysicalUnwind populates it
         // at runtime via context.CurrentScalarBindings[alias] = currentElement.
-        var aliasVar = new VariableExpression(unwindClause.Alias, Common.LogicalTypeID.ANY);
+        var aliasVar = new VariableExpression(unwindClause.Alias, Common.LogicalTypeID.ANY)
+        {
+            StructFields = expr.KnownListElement?.StructFields,
+            KnownListElement = expr.KnownListElement?.KnownListElement
+        };
         Scope.AddExpression(unwindClause.Alias, aliasVar);
         return new BoundUnwindClause(expr, unwindClause.Alias);
     }
@@ -410,9 +429,16 @@ public class Binder
             {
                 foreach (var item in sq.ReturnClause!.Items)
                 {
+                    var ordinal = outputColumnNames.Count;
+                    var shape = Expression.CommonShape(Enumerable.Range(0, boundInner.GetNumSingleQueries())
+                        .Select(i => boundInner.GetSingleQuery(i).ReturnClause?.Items.ElementAtOrDefault(ordinal)?.Expression));
                     outputColumnNames.Add(item.ColumnName);
                     // Register output columns in the outer scope for downstream clauses
-                    var outVar = new VariableExpression(item.ColumnName, item.Expression.DataType) { StructFields = item.Expression.StructFields };
+                    var outVar = new VariableExpression(item.ColumnName, item.Expression.DataType)
+                    {
+                        StructFields = shape?.StructFields,
+                        KnownListElement = shape?.KnownListElement
+                    };
                     Scope.AddExpression(item.ColumnName, outVar);
                 }
             }
@@ -1076,6 +1102,8 @@ public class Binder
                     var variable = item.Expression as VariableExpression;
                     var projected = new ProjectedColumnExpression(name, item.Expression.DataType, i)
                     {
+                        StructFields = item.Expression.StructFields,
+                        KnownListElement = item.Expression.KnownListElement,
                         QueryNode = variable?.QueryNode,
                         QueryRel = variable?.QueryRel
                     };

@@ -233,6 +233,34 @@ public sealed class BogDatabaseOptionsTests
         }
     }
 
+    [Theory]
+    [InlineData("nextval('issued')", 40)]
+    [InlineData("setval('issued', 71)", 71)]
+    public async Task AcknowledgedSequenceValueSurvivesProcessExitWithActiveWriter(string expression, long issued)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var connection = new BogConnection(db))
+            {
+                Assert.True(connection.Query("CREATE NODE TABLE Pending(id INT64, PRIMARY KEY(id))").IsSuccess);
+                Assert.True(connection.Query("CREATE SEQUENCE issued START 40").IsSuccess);
+            }
+
+            using var child = StartProcessHost("advance-sequence-and-exit", path, "RETURN " + expression);
+            await WaitForExitAsync(child, 15000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            Assert.Equal(issued.ToString(), (await child.StandardOutput.ReadToEndAsync()).Trim());
+
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal(0L, reader.Query("MATCH (p:Pending) RETURN count(*)").GetNext().GetValue(0));
+            Assert.Equal(issued + 1, reader.Query("RETURN nextval('issued')").GetNext().GetValue(0));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     private static Process StartProcessHost(params string[] args)
     {
         var helperDllPath = GetProcessHostDllPath();

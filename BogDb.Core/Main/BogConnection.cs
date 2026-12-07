@@ -367,6 +367,7 @@ public sealed class BogConnection : IDisposable
                     requiresWrite
                         ? BogDb.Core.Transaction.TransactionType.WRITE
                         : BogDb.Core.Transaction.TransactionType.READ_ONLY);
+                ClientContext.ActiveTransaction.IsAutoCommit = true;
                 startedLocalTransaction = true;
             }
 
@@ -451,6 +452,7 @@ public sealed class BogConnection : IDisposable
             var resultCollector = new BogDb.Core.Processor.Operator.Result.ResultCollector(physicalPlan.LastOperator, 999, columnNames);
             executingWrite = requiresWrite;
             resultCollector.GetNextTuple(execContext);
+            columnTypes = resultCollector.ExpandYieldColumns(columnTypes, execContext);
             ThrowIfInterruptedOrTimedOut(startedAt);
 
             if (startedLocalTransaction)
@@ -863,6 +865,7 @@ public sealed class BogConnection : IDisposable
                 .GetSingleQuery(0)
                 .ReturnClause!
                 .Items
+                .Where(item => !DynamicYieldExpression.IsSlot(item.ColumnName))
                 .Select((item, ordinal) => new BogDbColumnDescriptor(
                     item.ColumnName,
                     ordinal,
