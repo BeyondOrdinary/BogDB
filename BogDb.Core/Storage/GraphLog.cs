@@ -58,6 +58,14 @@ internal sealed class GraphLogWriter : IDisposable
         AppendRecord(GraphLogRecordType.RelDelete, tableName, fromId, toId, props: null);
     }
 
+    internal bool IsEnabled => _writer != null;
+
+    public void AppendEdgeChange(string tableName, EdgeKey key, int ordinal, Dictionary<string, object>? properties)
+    {
+        var type = properties == null ? GraphLogRecordType.RelDeleteAt : GraphLogRecordType.RelReplaceAt;
+        AppendRecord(type, tableName, key.From, key.To, properties, ordinal);
+    }
+
     public void Clear()
     {
         if (_inMemory || _readOnly || _stream == null) return;
@@ -92,7 +100,7 @@ internal sealed class GraphLogWriter : IDisposable
         }
     }
 
-    private void AppendRecord(GraphLogRecordType recordType, string tableName, object id, object? id2, Dictionary<string, object>? props)
+    private void AppendRecord(GraphLogRecordType recordType, string tableName, object id, object? id2, Dictionary<string, object>? props, int edgeOrdinal = 0)
     {
         if (_inMemory || _readOnly || _stream == null || _writer == null) return;
 
@@ -100,7 +108,7 @@ internal sealed class GraphLogWriter : IDisposable
         {
             var startOffset = _stream.Position;
 
-            GraphLogFormat.WriteRecord(_writer, recordType, tableName, id, id2, props);
+            GraphLogFormat.WriteRecord(_writer, recordType, tableName, id, id2, props, edgeOrdinal);
             _writer.Flush();
             _stream.Flush(true);
 
@@ -149,7 +157,7 @@ internal static class GraphLogReader
         string dbPath,
         Dictionary<string, NodeTableData> nodeTables,
         Dictionary<string, RelTableData> relTables,
-        long maxOffset)
+        long maxOffset, long startOffset = 0)
     {
         var logPath = Path.Combine(dbPath, "graph-log.bin");
         if (!File.Exists(logPath)) return;
@@ -157,6 +165,7 @@ internal static class GraphLogReader
         using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         if (stream.Length == 0 || maxOffset <= 0) return;
 
+        stream.Position = startOffset;
         var readLimit = Math.Min(stream.Length, maxOffset);
         if (readLimit <= 0) return;
 

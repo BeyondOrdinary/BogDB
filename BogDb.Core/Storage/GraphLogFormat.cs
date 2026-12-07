@@ -24,10 +24,14 @@ internal enum GraphLogRecordType : byte
     RelDelete = 4,
 
     /// <summary>
-    /// Insert of a relationship row — written by relationship MERGE. Shares
+    /// Insert of a relationship row by CREATE, COPY or MERGE. Shares
     /// <see cref="RelUpsert"/>'s wire shape but applies as an insert rather than an upsert.
     /// </summary>
     RelInsert = 5,
+
+    // The ordinal selects a live row among parallel edges in insertion order.
+    RelReplaceAt = 6,
+    RelDeleteAt = 7,
 }
 
 /// <summary>A decoded graph-log record.</summary>
@@ -36,7 +40,8 @@ internal readonly record struct GraphLogRecord(
     string TableName,
     object Id,
     object? Id2,
-    Dictionary<string, object> Properties)
+    Dictionary<string, object> Properties,
+    int EdgeOrdinal = 0)
 {
     /// <summary>
     /// The edge this record addresses. Only meaningful for record types that carry a second id
@@ -59,11 +64,12 @@ internal static class GraphLogFormat
 {
     /// <summary>Record types that write a second id (the edge target) after the primary id.</summary>
     public static bool HasSecondId(GraphLogRecordType type) =>
-        type is GraphLogRecordType.RelUpsert or GraphLogRecordType.RelDelete or GraphLogRecordType.RelInsert;
+        type is GraphLogRecordType.RelUpsert or GraphLogRecordType.RelDelete or GraphLogRecordType.RelInsert
+            or GraphLogRecordType.RelReplaceAt or GraphLogRecordType.RelDeleteAt;
 
     /// <summary>Record types that write a property map at the end of the record.</summary>
     public static bool HasProperties(GraphLogRecordType type) =>
-        type is GraphLogRecordType.NodeUpsert or GraphLogRecordType.RelUpsert or GraphLogRecordType.RelInsert;
+        type is GraphLogRecordType.NodeUpsert or GraphLogRecordType.RelUpsert or GraphLogRecordType.RelInsert or GraphLogRecordType.RelReplaceAt;
 
     /// <summary>Writes one record. The caller owns flushing and page logging.</summary>
     public static void WriteRecord(
@@ -72,7 +78,8 @@ internal static class GraphLogFormat
         string tableName,
         object id,
         object? id2,
-        Dictionary<string, object>? props)
+        Dictionary<string, object>? props,
+        int edgeOrdinal = 0)
     {
         writer.Write((byte)type);
         writer.Write(tableName);
@@ -81,6 +88,8 @@ internal static class GraphLogFormat
         {
             GraphDataSerializer.WriteValue(writer, id2);
         }
+        if (type is GraphLogRecordType.RelReplaceAt or GraphLogRecordType.RelDeleteAt)
+            writer.Write(edgeOrdinal);
         if (HasProperties(type))
         {
             GraphDataSerializer.WriteProperties(writer, props ?? new Dictionary<string, object>());
@@ -129,11 +138,13 @@ internal static class GraphLogFormat
             var id2 = HasSecondId(type)
                 ? GraphDataSerializer.ReadValue(reader) ?? Guid.NewGuid().ToString()
                 : null;
+            int ordinal = type is GraphLogRecordType.RelReplaceAt or GraphLogRecordType.RelDeleteAt
+                ? reader.ReadInt32() : 0;
             var props = HasProperties(type)
                 ? GraphDataSerializer.ReadProperties(reader)
                 : new Dictionary<string, object>();
 
-            record = new GraphLogRecord(type, tableName, id, id2, props);
+            record = new GraphLogRecord(type, tableName, id, id2, props, ordinal);
             return true;
         }
         catch (EndOfStreamException)
@@ -168,6 +179,13 @@ internal static class GraphLogFormat
 
             case GraphLogRecordType.RelInsert:
                 GetOrAdd(relTables, record.TableName).Insert(record.EdgeKey, record.Properties);
+                break;
+
+            case GraphLogRecordType.RelReplaceAt:
+            case GraphLogRecordType.RelDeleteAt:
+                if (relTables.TryGetValue(record.TableName, out var parallelTable))
+                    parallelTable.ReplayEdgeChange(record.EdgeKey, record.EdgeOrdinal,
+                        record.Type == GraphLogRecordType.RelReplaceAt ? record.Properties : null);
                 break;
 
             case GraphLogRecordType.RelDelete:

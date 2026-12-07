@@ -19,10 +19,9 @@ public enum ClauseType
 /// Abstract base for reading clauses: MATCH, OPTIONAL MATCH, UNWIND, etc.
 /// Mirrors C++ ReadingClause from parser/query/reading_clause/reading_clause.h
 /// </summary>
-public abstract class ReadingClause
+public abstract class ReadingClause : QueryClause
 {
-    public ClauseType ClauseType { get; }
-    protected ReadingClause(ClauseType type) { ClauseType = type; }
+    protected ReadingClause(ClauseType type) : base(type) { }
 }
 
 public class UnwindClause : ReadingClause

@@ -189,111 +189,45 @@ public sealed class UpdateInfo
     {
         lock (_lock)
         {
-            var toRemove = new List<long>();
-            foreach (var kvp in _heads)
-            {
-                var row = kvp.Key;
-                VersionNode? current = kvp.Value;
-                VersionNode? newHead = kvp.Value;
-                while (current is not null)
-                {
-                    var prev = current.Prev;
-                    if (current.Version == tx.ID)
-                    {
-                        if (current.Next is not null)
-                            current.Next.Prev = prev;
-                        if (prev is not null)
-                            prev.Next = current.Next;
-                        else
-                            newHead = current.Next;
-                    }
-                    current = prev;
-                }
-                if (newHead is null)
-                    toRemove.Add(row);
-                else
-                    _heads[row] = newHead;
-            }
-
-            foreach (var row in toRemove)
-                _heads.Remove(row);
+            foreach (var row in new List<long>(_heads.Keys))
+                RemovePendingVersion(tx.ID, row);
         }
     }
 
     public bool RollbackRow(Transaction.Transaction tx, long rowOffset)
-    {
-        if (rowOffset < 0)
-            throw new ArgumentOutOfRangeException(nameof(rowOffset));
-
-        lock (_lock)
-        {
-            if (!_heads.TryGetValue(rowOffset, out var head))
-                return false;
-
-            var changed = false;
-            VersionNode? current = head;
-            VersionNode? newHead = head;
-            while (current is not null)
-            {
-                var prev = current.Prev;
-                if (current.Version == tx.ID)
-                {
-                    changed = true;
-                    if (current.Next is not null)
-                        current.Next.Prev = prev;
-                    if (prev is not null)
-                        prev.Next = current.Next;
-                    else
-                        newHead = current.Next;
-                }
-                current = prev;
-            }
-
-            if (newHead is null)
-                _heads.Remove(rowOffset);
-            else
-                _heads[rowOffset] = newHead;
-
-            return changed;
-        }
-    }
+        => RollbackRow(tx.ID, rowOffset);
 
     public bool RollbackRow(UndoReplayContext context, long rowOffset)
+        => RollbackRow(context.PendingVersion, rowOffset);
+
+    private bool RollbackRow(ulong version, long rowOffset)
     {
-        if (rowOffset < 0)
-            throw new ArgumentOutOfRangeException(nameof(rowOffset));
-
+        ArgumentOutOfRangeException.ThrowIfNegative(rowOffset);
         lock (_lock)
+            return RemovePendingVersion(version, rowOffset);
+    }
+
+    private bool RemovePendingVersion(ulong version, long rowOffset)
+    {
+        if (!_heads.TryGetValue(rowOffset, out var head))
+            return false;
+
+        // Update coalesces every write by this transaction into one version per row.
+        for (var node = head; node != null; node = node.Prev)
         {
-            if (!_heads.TryGetValue(rowOffset, out var head))
-                return false;
-
-            var changed = false;
-            VersionNode? current = head;
-            VersionNode? newHead = head;
-            while (current is not null)
-            {
-                var prev = current.Prev;
-                if (current.Version == context.PendingVersion)
-                {
-                    changed = true;
-                    if (current.Next is not null)
-                        current.Next.Prev = prev;
-                    if (prev is not null)
-                        prev.Next = current.Next;
-                    else
-                        newHead = current.Next;
-                }
-                current = prev;
-            }
-
-            if (newHead is null)
-                _heads.Remove(rowOffset);
+            if (node.Version != version)
+                continue;
+            if (node.Next != null)
+                node.Next.Prev = node.Prev;
+            else if (node.Prev != null)
+                _heads[rowOffset] = node.Prev;
             else
-                _heads[rowOffset] = newHead;
-
-            return changed;
+                _heads.Remove(rowOffset);
+            if (node.Prev != null)
+                node.Prev.Next = node.Next;
+            return true;
         }
+        return false;
     }
 
     public bool TryGetLatestCommitTs(long rowOffset, out ulong commitTS)

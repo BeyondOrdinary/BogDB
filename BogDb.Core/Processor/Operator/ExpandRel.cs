@@ -108,6 +108,13 @@ public sealed class ExpandRel : PhysicalOperator
                     context.CurrentVariableProperties[_queryRel.VariableName] = enriched;
                 }
 
+                if (!InlinePropertyMatcher.Matches(_queryRel.InlineProperties, _queryRel.InlinePropertyBag, edgeProperties, context) ||
+                    !InlinePropertyMatcher.Matches(_queryRel.DstNode.InlineProperties, _queryRel.DstNode.InlinePropertyBag, dstProps, context, actualDstId))
+                {
+                    context.RestoreState(_inputState!);
+                    continue;
+                }
+
                 if (!string.IsNullOrEmpty(_queryRel.PathVariableName))
                 {
                     var pathDict = BuildSingleHopPath(actualSrcId, actualDstId, relRef);

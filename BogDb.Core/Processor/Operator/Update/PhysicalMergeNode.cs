@@ -57,7 +57,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         var properties = EvaluateInlineProperties(context);
         var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
         properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
-        var foundId = TryFindExistingNodeId(table, properties, context, out var existingProps);
+        var foundId = TryFindExistingNodeId(table, tableEntry, properties, context, out var existingProps);
         var created = false;
 
         object nodeId;
@@ -70,9 +70,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         else
         {
             created = true;
-            nodeId = properties.TryGetValue("id", out var idValue)
-                ? idValue
-                : Guid.NewGuid().ToString();
+            nodeId = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties);
 
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);
@@ -80,7 +78,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
             visibleProps = new Dictionary<string, object>(properties, StringComparer.OrdinalIgnoreCase);
         }
 
-        BindContext(nodeId, visibleProps, context);
+        BindContext(nodeId, new Main.NodeProperties(tableName, visibleProps), context);
         ApplyActions(created, nodeId, tableName, table, context);
     }
 
@@ -127,37 +125,20 @@ public sealed class PhysicalMergeNode : PhysicalOperator
 
     private static object? TryFindExistingNodeId(
         Main.NodeTableData table,
+        Catalog.TableCatalogEntry? tableEntry,
         Dictionary<string, object> properties,
         ExecutionContext context,
         out Dictionary<string, object>? existingProps)
     {
         return MergeConflictHelper.TryFindExistingNodeIdOrThrow(
             table,
+            tableEntry,
             properties,
             context,
-            MatchesProperties,
             out var nodeId,
             out existingProps)
             ? nodeId
             : null;
-    }
-
-    private static bool MatchesProperties(
-        Dictionary<string, object> visibleProps,
-        Dictionary<string, object> expectedProperties,
-        object nodeId)
-    {
-        foreach (var (key, expectedValue) in expectedProperties)
-        {
-            object? actual = key.Equals("id", StringComparison.OrdinalIgnoreCase)
-                ? nodeId
-                : visibleProps.TryGetValue(key, out var value) ? value : null;
-
-            if (!StructuralValueComparer.AreEqual(actual, expectedValue))
-                return false;
-        }
-
-        return true;
     }
 
     private void ApplyActions(
@@ -195,7 +176,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
                     : TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(comp.Right, context));
                 table.SetProperty(context.Transaction, nodeId, propertyExpr.PropertyName, value);
                 _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
-                UpdateVisibleProperty(propertyExpr.NodeVariableName, propertyExpr.PropertyName, value, context);
+                UpdateVisibleProperty(tableName, propertyExpr.NodeVariableName, propertyExpr.PropertyName, value, context);
             }
         }
     }
@@ -208,33 +189,19 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         Main.NodeTableData table,
         ExecutionContext context)
     {
-        var raw = ExpressionExecutionHelper.Evaluate(propertyBagExpression, context);
-        if (raw is not Dictionary<string, object> dict)
-            throw new InvalidOperationException("MERGE SET property bag expressions must evaluate to a dictionary.");
-
-        var replacement = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in dict)
-        {
-            if (key.Equals("id", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var normalized = TypeCoercionHelper.Normalize(value);
-            if (normalized is not null)
-                replacement[key] = normalized;
-        }
-
-        var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
-        replacement = PropertyValueCoercion.CoerceProperties(tableEntry, replacement);
-
+        var entry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
+        var replacement = PrimaryKeyHelper.ReplaceProperties(entry, nodeId, propertyBagExpression, context);
         table.Upsert(context.Transaction, nodeId, replacement);
         _database.RefreshNodeIndexesForVisibleRow(tableName, context.Transaction, nodeId, table);
 
         context.CurrentVariableProperties ??= new Dictionary<string, Dictionary<string, object>>();
-        context.CurrentVariableProperties[variableName] = new Dictionary<string, object>(replacement, StringComparer.OrdinalIgnoreCase);
+        context.CurrentVariableProperties[variableName] = new Main.NodeProperties(tableName, replacement);
         if (context.CurrentNodeId == null || Equals(context.CurrentNodeId, nodeId))
             context.CurrentNodeProperties = context.CurrentVariableProperties[variableName];
     }
 
     private static void UpdateVisibleProperty(
+        string tableName,
         string variableName,
         string propertyName,
         object? value,
@@ -243,7 +210,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         if (context.CurrentVariableProperties != null &&
             context.CurrentVariableProperties.TryGetValue(variableName, out var props))
         {
-            var updated = new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
+            var updated = new Main.NodeProperties(tableName, props);
             if (value is null)
                 updated.Remove(propertyName);
             else

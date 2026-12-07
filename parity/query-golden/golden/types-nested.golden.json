@@ -36,7 +36,7 @@
     },
     {
       "name": "map_extract_scalar",
-      "cypher": "RETURN list_element(map_extract(map([\u0027name\u0027, \u0027age\u0027], [\u0027alice\u0027, 30]), \u0027age\u0027), 0) AS age",
+      "cypher": "RETURN list_element(map_extract(map([\u0027name\u0027, \u0027age\u0027], [\u0027alice\u0027, 30]), \u0027age\u0027), 1) AS age",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -106,7 +106,7 @@
     },
     {
       "name": "unwind_list_of_maps",
-      "cypher": "UNWIND [map([\u0027id\u0027, \u0027name\u0027], [1, \u0027a\u0027]), map([\u0027id\u0027, \u0027name\u0027], [2, \u0027b\u0027])] AS m RETURN list_element(map_extract(m, \u0027id\u0027), 0) AS id, list_element(map_extract(m, \u0027name\u0027), 0) AS name ORDER BY id",
+      "cypher": "UNWIND [map([\u0027id\u0027, \u0027name\u0027], [1, \u0027a\u0027]), map([\u0027id\u0027, \u0027name\u0027], [2, \u0027b\u0027])] AS m RETURN list_element(map_extract(m, \u0027id\u0027), 1) AS id, list_element(map_extract(m, \u0027name\u0027), 1) AS name ORDER BY id",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -126,7 +126,7 @@
     },
     {
       "name": "nested_map_list_access",
-      "cypher": "WITH map([\u0027tags\u0027], [[ \u0027red\u0027, \u0027blue\u0027 ]]) AS m RETURN list_element(list_element(map_extract(m, \u0027tags\u0027), 0), 1) AS second_tag",
+      "cypher": "WITH map([\u0027tags\u0027], [[ \u0027red\u0027, \u0027blue\u0027 ]]) AS m RETURN list_element(list_element(map_extract(m, \u0027tags\u0027), 1), 1) AS second_tag",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -134,7 +134,7 @@
       ],
       "rows": [
         [
-          "\u003Cnull\u003E"
+          "red"
         ]
       ]
     },

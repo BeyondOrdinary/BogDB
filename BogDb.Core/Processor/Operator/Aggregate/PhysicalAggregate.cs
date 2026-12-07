@@ -21,6 +21,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
 {
     private readonly IReadOnlyList<BoundProjectionItem> _items;
     private readonly IReadOnlyList<BoundProjectionItem> _keyItems;
+    private readonly Dictionary<BoundProjectionItem, int> _keyIndices;
 
     // ── State machine ──────────────────────────────────────────────────────────
     private bool _exhausted;          // child has been drained
@@ -45,6 +46,9 @@ public sealed class PhysicalAggregate : PhysicalOperator
     {
         _items    = allItems;
         _keyItems = keyItems;
+        _keyIndices = new Dictionary<BoundProjectionItem, int>();
+        for (int i = 0; i < keyItems.Count; i++)
+            _keyIndices[keyItems[i]] = i;
         Children.Add(child);
     }
 
@@ -94,15 +98,18 @@ public sealed class PhysicalAggregate : PhysicalOperator
             context.CurrentScalarBindings ??= new System.Collections.Generic.Dictionary<string, object?>();
             context.CurrentScalarBindings.Clear();
 
+            // Publish property fallbacks first so an explicit alias always wins a name collision.
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (_items[i].Expression is PropertyExpression property)
+                    context.CurrentScalarBindings[property.PropertyName] = row[i];
+            }
+
             for (int i = 0; i < _items.Count; i++)
             {
                 // Alias binding — enables variable lookups like `WHERE cnt > 5`
-                context.CurrentScalarBindings[_items[i].ColumnName] = row[i];
-
-                // Property name binding — enables GetPropertyValue fallback for n.region when
-                // n is out of scope after aggregation (stores "region" → val, not just alias "r" → val)
-                if (_items[i].Expression is PropertyExpression pe)
-                    context.CurrentScalarBindings[pe.PropertyName] = row[i];
+                if (_items[i].ColumnName.Length > 0)
+                    context.CurrentScalarBindings[_items[i].ColumnName] = row[i];
 
                 // Aggregate key binding — enables ORDER BY count(n) via AggregateValues cache
                 if (_items[i].Expression is BoundFunctionExpression bfe && bfe.IsAggregate)
@@ -151,8 +158,8 @@ public sealed class PhysicalAggregate : PhysicalOperator
                 // Seed the key slots of the state with the key values
                 for (int i = 0; i < _items.Count; i++)
                 {
-                    if (!IsAggregate(_items[i].Expression, out _, out _))
-                        state.LastVals[i] = keyVals[GetKeyIndex(i)];
+                    if (_keyIndices.TryGetValue(_items[i], out var keyIndex))
+                        state.LastVals[i] = keyVals[keyIndex];
                 }
                 // Capture the node/rel variable bindings for this group's keys from the first row that
                 // opened it, so they can be restored when the group is emitted.
@@ -229,7 +236,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
 
     // ── Shared accumulation + finalization ────────────────────────────────────
 
-    private static void AccumulateRow(
+    private void AccumulateRow(
         ExecutionContext context,
         GroupState state,
         IReadOnlyList<BoundProjectionItem> items)
@@ -320,7 +327,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
                     }
                 }
             }
-            else
+            else if (!_keyIndices.ContainsKey(items[i]))
             {
                 state.LastVals[i] = TypeCoercionHelper.Normalize(
                     ExpressionExecutionHelper.Evaluate(expr, context));
@@ -361,21 +368,6 @@ public sealed class PhysicalAggregate : PhysicalOperator
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-
-    private int GetKeyIndex(int itemIndex)
-    {
-        // Returns the 0-based index of itemIndex among non-aggregate items
-        int ki = 0;
-        for (int i = 0; i < _items.Count; i++)
-        {
-            if (!IsAggregate(_items[i].Expression, out _, out _))
-            {
-                if (i == itemIndex) return ki;
-                ki++;
-            }
-        }
-        return 0;
-    }
 
     private static bool IsAggregate(Expression expr, out string funcName, out Expression? argExpr)
     {

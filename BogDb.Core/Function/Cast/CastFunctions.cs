@@ -85,6 +85,8 @@ internal static class CastFunctions
                     => Safe(() => (object?)(int)TypeCoercionHelper.ToInt64(a[0])),
                 "smallint" or "int16"
                     => Safe(() => (object?)(short)TypeCoercionHelper.ToInt64(a[0])),
+                "uint16" or "usmallint"
+                    => a[0] == null ? null : Safe(() => checked((ushort)TypeCoercionHelper.ToInt64(a[0]))),
                 "float" or "double" or "real" or "decimal"
                     => Safe(() => (object?)TypeCoercionHelper.ToDouble(a[0])),
                 "float32" or "real32"

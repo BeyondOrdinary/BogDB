@@ -33,7 +33,10 @@ internal sealed class GraphAdapter : IGraph
     // in-adj:  destination NodeId → list of GdsEdge
     private readonly Dictionary<NodeId, List<GdsEdge>> _inAdj;
 
-    private bool _adjBuilt;
+    // Parallel algorithms read the adjacency from several threads; it is built once, under a
+    // lock, and the flag is published only when the build is complete.
+    private volatile bool _adjBuilt;
+    private readonly object _adjLock = new();
 
     /// <inheritdoc/>
     public string? WeightProperty { get; }
@@ -95,7 +98,16 @@ internal sealed class GraphAdapter : IGraph
     private void EnsureAdj()
     {
         if (_adjBuilt) return;
-        _adjBuilt = true;
+        lock (_adjLock)
+        {
+            if (_adjBuilt) return;
+            BuildAdj();
+            _adjBuilt = true;
+        }
+    }
+
+    private void BuildAdj()
+    {
 
         // Pre-seed all nodes so isolated nodes appear in out/in-adj too
         foreach (var nid in AllNodes())

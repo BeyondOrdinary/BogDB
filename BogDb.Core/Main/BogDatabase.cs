@@ -46,8 +46,26 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         _rowKeyIndex = new RowKeyIndex<object>(_nodeIds, _rowIndexById);
     }
 
-    internal void BindPersistenceSurface(string tableName, GraphLogWriter graphLog, WAL? wal = null, uint tableId = 0, ColumnFactory? columnFactory = null)
+    // The physical row key can differ from the declared key in old files and direct API writes.
+    // Once a mismatch occurs, retain scan semantics for all MVCC snapshots of this table.
+    private volatile string? _storagePrimaryKey;
+    internal bool IsStoragePrimaryKey(string name) =>
+        string.Equals(name, _storagePrimaryKey, StringComparison.OrdinalIgnoreCase);
+
+    private void ObserveRowKey(object id, Dictionary<string, object> properties)
     {
+        if (_storagePrimaryKey is { } key && (!properties.TryGetValue(key, out var value) || !Equals(id, value)))
+            _storagePrimaryKey = null;
+    }
+
+    internal void BindPersistenceSurface(string tableName, GraphLogWriter graphLog, WAL? wal = null, uint tableId = 0,
+        ColumnFactory? columnFactory = null, string? primaryKey = null)
+    {
+        // First bind is either an empty table or the committed rows loaded during open.
+        // Rebinding on a rename must never re-enable the shortcut over older row versions.
+        if (_tableName == null && primaryKey != null && Data.Count == _rowKeyIndex.Count &&
+            Data.All(row => row.Value.TryGetValue(primaryKey, out var value) && Equals(row.Key, value)))
+            _storagePrimaryKey = primaryKey;
         _tableName = tableName;
         _graphLog = graphLog;
         _wal = wal;
@@ -67,6 +85,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (_columnStores.ContainsKey(newPropertyName))
             throw new InvalidOperationException($"Property {newPropertyName} already exists.");
 
+        if (IsStoragePrimaryKey(propertyName))
+            _storagePrimaryKey = null;
         _columnStores.Remove(propertyName);
         _columnStores[newPropertyName] = columnStore;
 
@@ -96,11 +116,13 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public void Upsert(object id, Dictionary<string, object> properties)
     {
+        ObserveRowKey(id, properties);
         UpsertInternal(id, properties, VersionInfo.AlwaysInsertedVersion);
     }
 
     public void Upsert(Transaction.Transaction tx, object id, Dictionary<string, object> properties)
     {
+        ObserveRowKey(id, properties);
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(id, out var latestRowIndexForKey))
         {
@@ -301,6 +323,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             throw new InvalidOperationException($"Write-write conflict updating row {rowIndex}.");
 
         ThrowIfColumnWriteConflict(rowIndex, tx, "updating");
+        if (IsStoragePrimaryKey(propertyName) && !Equals(id, value))
+            _storagePrimaryKey = null;
         RegisterRowUpdateUndo(tx, rowIndex, id, propertyName);
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.Update(tx, rowIndex, value);
@@ -331,6 +355,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (rowIndex < 0 || rowIndex >= _nodeIds.Count)
             return;
 
+        if (IsStoragePrimaryKey(propertyName) && !Equals(_nodeIds[rowIndex], value))
+            _storagePrimaryKey = null;
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.DirectSet(rowIndex, value);
 
@@ -465,6 +491,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     private void RebuildFromCompatibilityView()
     {
+        _storagePrimaryKey = null;
         _rowKeyIndex.Clear();
         _columns.Clear();
         _columnStores.Clear();
@@ -677,6 +704,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     internal bool DropProperty(string propertyName)
     {
         SyncFromCompatibilityViewIfNeeded();
+        if (IsStoragePrimaryKey(propertyName))
+            _storagePrimaryKey = null;
         var removed = _columnStores.Remove(propertyName);
         removed = _columns.Remove(propertyName) || removed;
         if (!removed)
@@ -885,7 +914,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         return AppendCommittedRow(key, properties);
     }
 
-    public void Upsert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
+    public bool Upsert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
     {
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(key, out var latestRowIndexForKey))
@@ -896,7 +925,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
                 var appendedRowIndex = AppendNewRowVersion(key, properties, tx.ID);
                 RegisterInsertUndo(tx, appendedRowIndex, key);
                 LogRelInsertionToWal(key, properties);
-                return;
+                return true;
             }
         }
 
@@ -916,7 +945,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             _propertyStore.ClearRowProperties(tx, rowIndex);
             _propertyStore.ApplyRowProperties(tx, rowIndex, properties);
             LogRelInsertionToWal(key, properties);
-            return;
+            return false;
         }
 
         if (_rowKeyIndex.TryGetIndex(key, out rowIndex))
@@ -929,7 +958,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
                 rowIndex = AppendNewRowVersion(key, properties, tx.ID);
                 RegisterInsertUndo(tx, rowIndex, key);
                 LogRelInsertionToWal(key, properties);
-                return;
+                return true;
             }
 
             if (TryGetLatestCommittedSnapshotCommitTs(rowIndex, out var latestCommitTs) &&
@@ -943,6 +972,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         rowIndex = UpsertInternal(key, properties, tx.ID);
         RegisterInsertUndo(tx, rowIndex, key);
         LogRelInsertionToWal(key, properties);
+        return true;
     }
 
     public int Insert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
@@ -989,7 +1019,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         AppendColumnRow(properties);
         _adjacencyIndex.Add(key, rowIndex);
         CommitColumnSnapshot(rowIndex, properties, VersionInfo.AlwaysInsertedVersion);
-        RefreshCommittedCompatibilityView();
+        Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
         return rowIndex;
     }
 
@@ -1075,7 +1105,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         var key = _edgeKeys[rowIndex];
         _rowVersions.Set(rowIndex, _rowVersions.Get(rowIndex) with
         {
-            DeleteVersion = VersionInfo.InvalidVersion - 1
+            DeleteVersion = VersionInfo.AlwaysInsertedVersion
         });
         Data.Remove(key);
     }
@@ -1130,37 +1160,8 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             return false;
         }
 
-        props = GetVisibleProperties(tx, rowIndex, key);
+        props = GetVisibleProperties(tx, rowIndex);
         return props is not null;
-    }
-
-    public bool TryFindVisibleRow(
-        Transaction.Transaction tx,
-        EdgeKey key,
-        Func<Dictionary<string, object>, bool> predicate,
-        out int rowIndex,
-        out Dictionary<string, object>? props)
-    {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = _rowKeyIndex.Count - 1; i >= 0; i--)
-        {
-            if (!EqualityComparer<EdgeKey>.Default.Equals(_rowKeyIndex[i], key))
-                continue;
-            if (!_rowVersions.IsVisible(tx, i))
-                continue;
-
-            var visible = GetVisibleProperties(tx, i, key);
-            if (visible is null || !predicate(visible))
-                continue;
-
-            rowIndex = i;
-            props = visible;
-            return true;
-        }
-
-        rowIndex = -1;
-        props = null;
-        return false;
     }
 
     public bool SetProperty(Transaction.Transaction tx, EdgeKey key, string propertyName, object? value)
@@ -1232,7 +1233,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             if (!_rowVersions.IsVisible(tx, i))
                 continue;
             var key = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i, key);
+            var props = GetVisibleProperties(tx, i);
             if (props is not null)
                 yield return new KeyValuePair<EdgeKey, Dictionary<string, object>>(key, props);
         }
@@ -1248,7 +1249,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             if (!_rowVersions.IsVisible(tx, i))
                 continue;
             var key = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i, key);
+            var props = GetVisibleProperties(tx, i);
             if (props is not null)
                 yield return new KeyValuePair<RelRowRef, Dictionary<string, object>>(new RelRowRef(tableName, i, key), props);
         }
@@ -1310,7 +1311,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         }
 
         key = _rowKeyIndex[rowIndex];
-        props = GetVisibleProperties(tx, rowIndex, key);
+        props = GetVisibleProperties(tx, rowIndex);
         return props is not null;
     }
 
@@ -1533,8 +1534,8 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public void RollbackVersions(Transaction.Transaction tx)
         => RollbackVersionedChanges(tx);
 
-    private Dictionary<string, object>? GetVisibleProperties(Transaction.Transaction tx, int rowIndex, EdgeKey key)
-        => GetCommittedPropertiesVisibleTo(tx, rowIndex, key);
+    private Dictionary<string, object>? GetVisibleProperties(Transaction.Transaction tx, int rowIndex)
+        => GetCommittedPropertiesVisibleTo(tx, rowIndex);
 
     private bool HasDeleteConflict(Transaction.Transaction tx, RowVersionState rowVersion)
         => rowVersion.DeleteVersion != VersionInfo.InvalidVersion &&
@@ -1555,14 +1556,19 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         {
             _adjacencyIndex.Remove(key, i);
             _rowKeyIndex.Remove(key);
+            if (_outAdj.TryGetValue(key.From, out var siblings))
+            {
+                foreach (var sibling in siblings)
+                    if (_rowKeyIndex[sibling.RowIndex] == key)
+                        _rowIndexByKey[key] = sibling.RowIndex;
+            }
         });
         _rowVersions.RemoveRange(newCount, _rowVersions.Count - newCount);
     }
 
     private Dictionary<string, object>? GetCommittedPropertiesVisibleTo(
         Transaction.Transaction tx,
-        int rowIndex,
-        EdgeKey key)
+        int rowIndex)
     {
         if (_columnStores.Count > 0)
         {
@@ -1576,7 +1582,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             return _propertyStore.BuildVisibleProperties(tx, rowIndex);
         }
 
-        return Data.TryGetValue(key, out var props) ? props : null;
+        return new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
     }
 
     private void CommitColumnSnapshot(int rowIndex, Dictionary<string, object> properties, ulong commitTs)
@@ -1673,21 +1679,61 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         => TrimRolledBackTail();
 
     void IRowUndoReplayHost.PersistCommittedUpdate(int rowIndex, Dictionary<string, object> properties)
-    {
-        if (_graphLog is null || string.IsNullOrEmpty(_tableName) || rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
-            return;
-
-        var key = _rowKeyIndex[rowIndex];
-        _graphLog.AppendRel(_tableName, key.From, key.To, properties);
-    }
+        => PersistEdgeChange(rowIndex, properties);
 
     void IRowUndoReplayHost.PersistCommittedDelete(int rowIndex)
+        => PersistEdgeChange(rowIndex, null);
+
+    private void PersistEdgeChange(int rowIndex, Dictionary<string, object>? properties)
     {
-        if (_graphLog is null || string.IsNullOrEmpty(_tableName) || rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
+        if (_graphLog?.IsEnabled != true || _tableName == null)
             return;
 
         var key = _rowKeyIndex[rowIndex];
-        _graphLog.AppendRelDelete(_tableName, key.From, key.To);
+        int ordinal = 0;
+        // Checkpoints compact tombstones. Count siblings still present in the log at this
+        // commit callback, including siblings whose pending delete has yet to be logged.
+        foreach (var entry in _outAdj[key.From])
+        {
+            if (entry.RowIndex >= rowIndex || _rowKeyIndex[entry.RowIndex] != key)
+                continue;
+            var version = _rowVersions.Get(entry.RowIndex);
+            if (version.InsertVersion != VersionInfo.InvalidVersion &&
+                version.DeleteVersion >= Transaction.Transaction.START_TRANSACTION_ID)
+                ordinal++;
+        }
+        _graphLog.AppendEdgeChange(_tableName, key, ordinal, properties);
+    }
+
+    internal void ReplayEdgeChange(EdgeKey key, int ordinal, Dictionary<string, object>? properties)
+    {
+        foreach (var entry in GetOutgoingEdgeRows(key.From).OrderBy(entry => entry.RowIndex))
+        {
+            int row = entry.RowIndex;
+            if (_rowKeyIndex[row] != key || !_rowVersions.IsCommittedVisible(row))
+                continue;
+            if (ordinal > 0)
+            {
+                ordinal--;
+                continue;
+            }
+            if (ordinal < 0)
+                break;
+
+            if (properties == null)
+                _rowVersions.Set(row, _rowVersions.Get(row) with { DeleteVersion = VersionInfo.AlwaysInsertedVersion });
+            else
+            {
+                _compatibilityRows.ReplaceRow(row, properties);
+                CommitColumnSnapshot(row, properties, VersionInfo.AlwaysInsertedVersion);
+            }
+            if (_rowKeyIndex.TryFindVisibleIndex(key, _rowVersions.IsCommittedVisible, out int latest))
+                Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, latest);
+            else
+                Data.Remove(key);
+            return;
+        }
+        throw new System.IO.InvalidDataException($"Graph log refers to a missing relationship between {key.From} and {key.To}.");
     }
 
 }
@@ -1728,6 +1774,8 @@ public class BogDatabase : IDisposable
     public Extension.StandaloneTableFunctionRegistry StandaloneTableFunctionRegistry { get; }
     /// <summary>Registry of scalar functions registered by loaded extensions.</summary>
     public Extension.ScalarFunctionRegistry ScalarFunctionRegistry { get; }
+    /// <summary>This database's sequence counters (nextval/currval/setval, SHOW_SEQUENCES).</summary>
+    internal Function.Sequence.SequenceStore Sequences { get; } = new();
     public Extension.ExtensionManager ExtensionManager { get; }
 
     private readonly bool _isInMemory;
@@ -2052,7 +2100,7 @@ public class BogDatabase : IDisposable
         Dictionary<string, object> properties)
     {
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
-        return BogDb.Core.Catalog.PropertyValueCoercion.CoerceProperties(entry, properties);
+        return BogDb.Core.Catalog.PropertyValueCoercion.CoerceProperties(entry, properties, new NodeProperties(tableName, properties.Count));
     }
 
     internal Dictionary<string, object> NormalizeRelPropertiesForRead(
@@ -2612,12 +2660,13 @@ public class BogDatabase : IDisposable
             Options.BufferPoolSizeBytes,
             Options.MaxMappedDatabaseSizeBytes,
             StorageManager.GetWAL());
-        TransactionManager = new TransactionManager(StorageManager);
+        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
+        Function.Sequence.SequenceFunctions.RegisterFor(ScalarFunctionRegistry, Sequences);
     }
 
     /// <summary>
@@ -2656,8 +2705,9 @@ public class BogDatabase : IDisposable
                 throw new DirectoryNotFoundException($"Database directory '{path}' does not exist.");
 
             var catalog = LoadCatalog(path) ?? new CatalogModel();
-            var (nodeTables, relTables) = LoadGraphData(path);
+            var (nodeTables, relTables, replayStart) = LoadGraphData(path);
 
+            bool replayedGraph = false;
             if (effectiveOptions.ReadCommittedRecoveryState)
             {
                 var walReplayer = new WALReplayer(path);
@@ -2665,16 +2715,17 @@ public class BogDatabase : IDisposable
                 ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
 
                 var maxCommittedGraphLogOffset = GetMaxCommittedGraphLogOffset(replayedWalRecords);
-                if (maxCommittedGraphLogOffset > 0)
+                if (maxCommittedGraphLogOffset > replayStart)
                 {
-                    Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, maxCommittedGraphLogOffset);
+                    Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, maxCommittedGraphLogOffset, replayStart);
+                    replayedGraph = true;
                 }
             }
 
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables);
             database.NormalizeLoadedValuesFromCatalog();
-            if (!database.TryLoadNodeIndexesFromSnapshot())
+            if (replayedGraph || !database.TryLoadNodeIndexesFromSnapshot())
                 database.RebuildNodeIndexesFromCatalog();
             return database;
         }
@@ -2690,19 +2741,20 @@ public class BogDatabase : IDisposable
             var shouldApplyGraphLog = ShouldApplyGraphLogFromRecords(path, replayedWalRecords);
             SanitizeGraphLogFromRecords(path, shouldApplyGraphLog, replayedWalRecords);
             var catalog = LoadCatalog(path) ?? new CatalogModel();
-            var (nodeTables, relTables) = LoadGraphData(path);
+            var (nodeTables, relTables, replayStart) = LoadGraphData(path);
 
             ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
 
-            if (shouldApplyGraphLog)
+            bool replayedGraph = shouldApplyGraphLog && GetMaxCommittedGraphLogOffset(replayedWalRecords) > replayStart;
+            if (replayedGraph)
             {
-                Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables);
+                Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, long.MaxValue, replayStart);
             }
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables, lockManager);
             lockManager = null;
             database.NormalizeLoadedValuesFromCatalog();
-            if (!database.TryLoadNodeIndexesFromSnapshot())
+            if (replayedGraph || !database.TryLoadNodeIndexesFromSnapshot())
                 database.RebuildNodeIndexesFromCatalog();
             return database;
         }
@@ -2828,7 +2880,10 @@ public class BogDatabase : IDisposable
     }
 
     public void Checkpoint()
-        => PersistState();
+    {
+        if (!PersistState())
+            throw new InvalidOperationException("Cannot checkpoint while a write transaction is active.");
+    }
 
     private sealed class ExtensionRegistrationScope : IDisposable
     {
@@ -2852,10 +2907,11 @@ public class BogDatabase : IDisposable
         }
     }
 
-    internal void PersistState()
-    {
-        if (_isInMemory || IsReadOnly) return;
+    internal bool PersistState()
+        => _isInMemory || IsReadOnly || TransactionManager.TryPersistSnapshot(WriteSnapshot);
 
+    private void WriteSnapshot()
+    {
         Directory.CreateDirectory(DatabasePath);
 
         var catalogPath = Path.Combine(DatabasePath, CatalogFileName);
@@ -2868,10 +2924,24 @@ public class BogDatabase : IDisposable
         // Flush all page-backed columns to their .kz files and write the manifest
         _columnFactory?.CheckpointAll();
 
-        var graphDataPath = Path.Combine(DatabasePath, GraphDataFileName);
-        ColumnarTableSerializer.WriteSnapshot(graphDataPath, NodeTables, RelTables);
         var indexDataPath = Path.Combine(DatabasePath, IndexDataFileName);
         IndexSnapshotSerializer.Write(indexDataPath, NodeIndexes, NodeTables);
+
+        var graphDataPath = Path.Combine(DatabasePath, GraphDataFileName);
+        // Publish the graph and its replay position together. A checkpoint interrupted
+        // before log retirement may be followed by more commits in the same WAL.
+        var position = new ColumnarTableSerializer.ReplayPosition(StorageManager.GetWAL().DatabaseId,
+            checked((long)GraphLog.GetFileSize()));
+        var staged = graphDataPath + ".tmp";
+        try
+        {
+            ColumnarTableSerializer.WriteSnapshot(staged, NodeTables, RelTables, position);
+            File.Move(staged, graphDataPath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
 
         foreach (var participant in RegisteredExtensionServices.Values.OfType<Extension.IDatabasePersistenceParticipant>())
             participant.Persist(this);
@@ -2905,17 +2975,13 @@ public class BogDatabase : IDisposable
         return CatalogModel.Deserialize(reader);
     }
 
-    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables) LoadGraphData(string databasePath)
+    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables, long replayStart) LoadGraphData(string databasePath)
     {
         var nodeTables = new Dictionary<string, NodeTableData>();
         var relTables  = new Dictionary<string, RelTableData>();
         var graphDataPath = Path.Combine(databasePath, GraphDataFileName);
-        if (!File.Exists(graphDataPath))
-            return (nodeTables, relTables);
-
-        _ = ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables);
-
-        return (nodeTables, relTables);
+        ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables, out var position);
+        return (nodeTables, relTables, position.StartIn(databasePath));
     }
 
     private static bool ShouldApplyGraphLogFromRecords(string databasePath, IReadOnlyList<WALRecordBase> replayedWalRecords)
@@ -3065,7 +3131,7 @@ public class BogDatabase : IDisposable
             var propertyName = indexEntry.PropertyName;
             var index = GetNodePropertyIndex(tableName);
 
-            if (!_isInMemory)
+            if (!_isInMemory && !IsReadOnly)
             {
                 var indexPath = GetIndexFilePath(tableName, propertyName);
                 index.CreateDiskBackedIndex(propertyName, indexPath);
@@ -3163,7 +3229,8 @@ public class BogDatabase : IDisposable
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
         var tableId = (uint)(entry?.OID ?? 0);
         _columnFactory?.BeginTable(tableName);
-        table.BindPersistenceSurface(tableName, GraphLog, StorageManager.GetWAL(), tableId, _columnFactory);
+        table.BindPersistenceSurface(tableName, GraphLog, StorageManager.GetWAL(), tableId, _columnFactory,
+            (entry as Catalog.NodeTableCatalogEntry)?.GetPrimaryKeyName());
     }
 
     internal void BindTablePersistenceSurface(string tableName, RelTableData table)

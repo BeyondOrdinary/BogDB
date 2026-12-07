@@ -14,10 +14,14 @@ namespace BogDb.Core.Processor.Operator;
 ///   Materializes the inner plan results once (on first call), then for each
 ///   outer-side row, emits cross-product rows (outer × inner).
 ///
-/// For correlated subqueries:
-///   For each outer-side row, rewrites the inner query text to filter by the
-///   outer row's node identity, then parses/binds/plans/executes the rewritten
-///   query as a fresh pipeline.
+/// For correlated subqueries, and for any subquery that writes:
+///   For each outer-side row, runs the inner query text as a fresh pipeline.
+///   Correlated variables are imported through a prefix in front of the
+///   unchanged inner text: node variables are re-matched by primary key, and
+///   other values are passed as query parameters
+///   (<c>MATCH (a:Person {id: $p0}) WITH a, $p1 AS x</c> + inner text).
+///   A writing subquery therefore runs its writes once per outer row, as Cypher
+///   specifies, rather than once for the whole query.
 /// </summary>
 public sealed class PhysicalCallSubquery : PhysicalOperator
 {
@@ -28,7 +32,10 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     private readonly IReadOnlyList<string> _outputColumnNames;
     private readonly string? _innerQueryText;
     private readonly bool _isCorrelated;
+    private readonly bool _runPerOuterRow;
     private readonly BogDatabase? _database;
+
+    private const string ImportParameterPrefix = "__bogdb_call_import_";
 
     // Non-correlated: materialized inner results
     private List<ExecutionState>? _materializedInnerResults;
@@ -46,7 +53,8 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         IReadOnlyList<string> outputColumnNames,
         string? innerQueryText,
         BogDatabase? database,
-        uint id)
+        uint id,
+        bool innerQueryWrites = false)
         : base(PhysicalOperatorType.CALL_SUBQUERY, id)
     {
         _outerChild = outerChild;
@@ -56,13 +64,14 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         _outputColumnNames = outputColumnNames;
         _innerQueryText = innerQueryText;
         _isCorrelated = correlatedVariables.Count > 0;
+        _runPerOuterRow = _isCorrelated || innerQueryWrites;
         _database = database;
     }
 
     public override bool GetNextTuple(ExecutionContext context)
     {
-        if (_isCorrelated)
-            return GetNextCorrelated(context);
+        if (_runPerOuterRow)
+            return GetNextPerOuterRow(context);
         return GetNextNonCorrelated(context);
     }
 
@@ -88,14 +97,15 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
             if (_currentOuterState != null && _currentInnerIdx < _materializedInnerResults.Count)
             {
                 var innerState = _materializedInnerResults[_currentInnerIdx++];
-                var merged = ExecutionState.Merge(_currentOuterState, innerState);
-                context.RestoreState(merged);
+                PublishResult(context, _currentOuterState, innerState);
                 return true;
             }
 
             if (_outerExhausted)
                 return false;
 
+            if (_currentOuterState != null)
+                context.RestoreState(_currentOuterState);
             if (!_outerChild.GetNextTuple(context))
             {
                 _outerExhausted = true;
@@ -108,93 +118,112 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     }
 
     /// <summary>
-    /// Correlated: for each outer row, rewrite and re-execute the inner query
-    /// with the outer row's variable identity as a filter.
+    /// Correlated or writing: for each outer row, re-execute the inner query
+    /// with that row's correlated values imported.
     /// </summary>
-    private bool GetNextCorrelated(ExecutionContext context)
+    private bool GetNextPerOuterRow(ExecutionContext context)
     {
         while (true)
         {
             if (_correlatedInnerResults != null && _currentInnerIdx < _correlatedInnerResults.Count)
             {
                 var innerState = _correlatedInnerResults[_currentInnerIdx++];
-                var merged = ExecutionState.Merge(_currentOuterState!, innerState);
-                context.RestoreState(merged);
+                PublishResult(context, _currentOuterState!, innerState);
                 return true;
             }
 
+            if (_currentOuterState != null)
+                context.RestoreState(_currentOuterState);
             if (!_outerChild.GetNextTuple(context))
                 return false;
 
             _currentOuterState = context.CaptureState();
-            _correlatedInnerResults = ExecuteCorrelatedInner(context, _currentOuterState);
+            _correlatedInnerResults = ExecuteInnerForOuterRow(context, _currentOuterState);
             _currentInnerIdx = 0;
         }
     }
 
-    /// <summary>
-    /// Rewrites the inner query text to filter by the outer row's correlated
-    /// variable(s), then executes the rewritten query through a fresh pipeline.
-    ///
-    /// For each correlated variable:
-    ///   - Strips the leading WITH clause
-    ///   - Adds a MATCH filter: MATCH (var:Label {pk: 'value'})
-    /// </summary>
-    private List<ExecutionState> ExecuteCorrelatedInner(
-        ExecutionContext context, ExecutionState outerState)
+    private void PublishResult(ExecutionContext context, ExecutionState outer, ExecutionState inner)
     {
-        if (_database == null || string.IsNullOrEmpty(_innerQueryText) 
-            || _correlatedVarInfos == null)
-            return new List<ExecutionState>();
-
-        // Rewrite the inner query text with explicit property filters
-        var rewrittenQuery = RewriteCorrelatedQuery(outerState);
-
-        // Execute through the full pipeline: parse → bind → plan → execute
-        return ExecuteQueryPipeline(rewrittenQuery, context);
+        context.RestoreState(outer);
+        if (inner.CurrentProjectionRow is not { } row)
+            return;
+        context.CurrentProjectionRow = row;
+        for (int i = 0; i < Math.Min(_outputColumnNames.Count, row.Length); i++)
+        {
+            var name = _outputColumnNames[i];
+            (context.CurrentScalarBindings ??= new())[name] = row[i];
+            if (inner.CurrentVariableIds?.TryGetValue(name, out var id) == true)
+                (context.CurrentVariableIds ??= new())[name] = id;
+            if (inner.CurrentVariableProperties?.TryGetValue(name, out var props) == true)
+                (context.CurrentVariableProperties ??= new())[name] = props;
+        }
     }
 
     /// <summary>
-    /// Rewrites the inner query text for correlated execution.
-    /// Strips the leading WITH clause and adds explicit property-based
-    /// node matches for each correlated variable.
+    /// Runs the inner query once for one outer row, importing that row's correlated variables.
     /// </summary>
-    private string RewriteCorrelatedQuery(ExecutionState outerState)
+    private List<ExecutionState> ExecuteInnerForOuterRow(
+        ExecutionContext context, ExecutionState outerState)
     {
-        var queryText = _innerQueryText!;
+        if (_database == null || string.IsNullOrEmpty(_innerQueryText))
+            throw new InvalidOperationException("CALL subquery cannot run: its query text is not available.");
 
-        // Strip the leading WITH clause: "WITH a, b MATCH ..." → "MATCH ..."
-        var withMatch = Regex.Match(queryText,
-            @"^\s*WITH\s+[^M]*?(MATCH|RETURN|WHERE)",
-            RegexOptions.IgnoreCase);
-        if (withMatch.Success)
+        var (queryText, imports) = BuildImportedQuery(outerState);
+        return ExecuteQueryPipeline(queryText, imports, context);
+    }
+
+    /// <summary>
+    /// Puts an import prefix in front of the unchanged inner query text. Node variables are
+    /// re-matched by primary key; any other value (UNWIND alias, scalar, list, map) is passed
+    /// as a query parameter. The inner query's own leading WITH then projects them as written,
+    /// so its aliases, WHERE, ORDER BY and LIMIT still apply.
+    /// </summary>
+    private (string QueryText, Dictionary<string, object?> Parameters) BuildImportedQuery(ExecutionState outerState)
+    {
+        var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (_correlatedVariables.Count == 0)
+            return (_innerQueryText!, parameters);
+
+        var matches = new StringBuilder();
+        var imports = new List<string>();
+        int nextParameter = 0;
+        for (int i = 0; i < _correlatedVariables.Count; i++)
         {
-            // Find where the actual MATCH/RETURN/WHERE starts after WITH
-            var nextKeywordIdx = queryText.IndexOf(withMatch.Groups[1].Value,
-                withMatch.Groups[1].Index, StringComparison.OrdinalIgnoreCase);
-            queryText = queryText.Substring(nextKeywordIdx);
+            var name = _correlatedVariables[i];
+            var info = _correlatedVarInfos != null && i < _correlatedVarInfos.Count ? _correlatedVarInfos[i] : null;
+            string parameter;
+            do
+            {
+                parameter = ImportParameterPrefix + nextParameter++;
+            } while (_innerQueryText!.Contains(parameter, StringComparison.OrdinalIgnoreCase) ||
+                     outerState.ParameterBindings?.ContainsKey(parameter) == true);
+
+            if (info != null && !string.IsNullOrEmpty(info.NodeLabel))
+            {
+                var key = GetOuterPropertyValue(outerState, name, info.PrimaryKeyPropertyName);
+                key ??= outerState.CurrentVariableIds?.GetValueOrDefault(name);
+                parameters[parameter] = key;
+                if (key == null)
+                    matches.Append("OPTIONAL ");
+                matches.Append($"MATCH ({Identifier(name)}:{Identifier(info.NodeLabel)} " +
+                               $"{{{Identifier(info.PrimaryKeyPropertyName)}: ${parameter}}}) ");
+                imports.Add(Identifier(name));
+            }
+            else if (outerState.CurrentScalarBindings != null &&
+                     outerState.CurrentScalarBindings.TryGetValue(name, out var value))
+            {
+                parameters[parameter] = value;
+                imports.Add($"${parameter} AS {Identifier(name)}");
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"CALL subquery cannot import '{name}': only node variables with a primary key and plain values can be imported.");
+            }
         }
 
-        // For each correlated variable, prepend a filtered MATCH
-        var prefix = new StringBuilder();
-        for (int i = 0; i < _correlatedVarInfos!.Count; i++)
-        {
-            var info = _correlatedVarInfos[i];
-            if (string.IsNullOrEmpty(info.NodeLabel))
-                continue;
-
-            // Get the PK value from the outer state
-            var pkValue = GetOuterPropertyValue(outerState, info.VariableName, info.PrimaryKeyPropertyName);
-            if (pkValue == null)
-                continue;
-
-            // Build filtered MATCH: MATCH (a:Person {id: 'alice'})
-            var escapedValue = FormatPropertyValue(pkValue);
-            prefix.Append($"MATCH ({info.VariableName}:{info.NodeLabel} " +
-                          $"{{{info.PrimaryKeyPropertyName}: {escapedValue}}}) ");
-        }
-
-        return prefix.ToString() + queryText;
+        return ($"{matches}WITH {string.Join(", ", imports)} {_innerQueryText}", parameters);
     }
 
     /// <summary>
@@ -221,28 +250,16 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         return null;
     }
 
-    /// <summary>
-    /// Formats a property value for inline inclusion in a Cypher query string.
-    /// </summary>
-    private static string FormatPropertyValue(object value)
-    {
-        return value switch
-        {
-            string s => $"'{s.Replace("'", "\\'")}'",
-            int i => i.ToString(),
-            long l => l.ToString(),
-            double d => d.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            float f => f.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            bool b => b ? "true" : "false",
-            _ => $"'{value}'"
-        };
-    }
+    /// <summary>Writes a name as a Cypher identifier, backtick-quoting it when needed.</summary>
+    private static string Identifier(string name)
+        => Regex.IsMatch(name, "^[A-Za-z_][A-Za-z0-9_]*$") ? name : $"`{name.Replace("`", "``")}`";
 
     /// <summary>
     /// Executes a Cypher query string through a fresh parse → bind → plan → execute pipeline.
     /// Returns the result rows as ExecutionState snapshots.
     /// </summary>
-    private List<ExecutionState> ExecuteQueryPipeline(string queryText, ExecutionContext outerContext)
+    private List<ExecutionState> ExecuteQueryPipeline(
+        string queryText, IReadOnlyDictionary<string, object?> imports, ExecutionContext outerContext)
     {
         var results = new List<ExecutionState>();
 
@@ -260,7 +277,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
             var transformer = new BogDb.Core.Parser.Antlr4.Transformer(root);
             var statements = transformer.Transform();
             if (statements.Count != 1 || statements[0] is not BogDb.Core.Parser.RegularQuery regularQuery)
-                return results;
+                throw new InvalidOperationException("the subquery is not a single query.");
 
             // Bind
             var binder = new BogDb.Core.Binder.Binder(_database!.Catalog);
@@ -284,17 +301,23 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
             {
                 QueryMetrics = outerContext.QueryMetrics
             };
-            innerContext.ParameterBindings = outerContext.ParameterBindings;
+            var parameters = outerContext.ParameterBindings == null
+                ? new Dictionary<string, object?>(StringComparer.Ordinal)
+                : new Dictionary<string, object?>(outerContext.ParameterBindings);
+            foreach (var (name, value) in imports)
+                parameters[name] = value;
+            innerContext.ParameterBindings = parameters;
 
             while (physicalPlan.LastOperator.GetNextTuple(innerContext))
             {
                 results.Add(innerContext.CaptureState());
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // If the rewritten query fails, return empty results
-            // (graceful degradation for edge cases)
+            // Surface the failure: silently returning no rows hid broken subqueries (and
+            // their skipped writes) behind a successful outer query.
+            throw new InvalidOperationException($"CALL subquery failed: {ex.Message}", ex);
         }
 
         return results;

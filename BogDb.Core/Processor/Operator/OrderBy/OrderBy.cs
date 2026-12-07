@@ -417,6 +417,8 @@ public sealed class OrderBy : PhysicalOperator
             Dictionary = 21,
             Int128 = 22,
             UInt128 = 23,
+            Relationship = 24,
+            RelRowRef = 25,
         }
 
         public static void WriteRecord(BinaryWriter writer, SortRecord record)
@@ -599,6 +601,7 @@ public sealed class OrderBy : PhysicalOperator
                 return;
             }
 
+            writer.Write(dictionary is Main.NodeProperties node ? node.TableName : string.Empty);
             var items = new List<KeyValuePair<string, object?>>();
             foreach (var pair in dictionary)
             {
@@ -622,8 +625,11 @@ public sealed class OrderBy : PhysicalOperator
                 return null;
             }
 
+            string owner = reader.ReadString();
             var count = reader.ReadInt32();
-            var result = new Dictionary<string, object>(count, StringComparer.Ordinal);
+            var result = owner.Length == 0
+                ? new Dictionary<string, object>(count, StringComparer.Ordinal)
+                : new Main.NodeProperties(owner, count);
             for (var i = 0; i < count; i++)
             {
                 var key = reader.ReadString();
@@ -732,6 +738,15 @@ public sealed class OrderBy : PhysicalOperator
                     writer.Write((ulong)(uint128 >> 64));
                     writer.Write((ulong)uint128);
                     break;
+                case Main.RelationshipValue rel:
+                    writer.Write((byte)ValueTag.Relationship);
+                    WriteRelRowRef(writer, rel.Row);
+                    WriteStringObjectDictionary(writer, rel);
+                    break;
+                case Main.RelRowRef row:
+                    writer.Write((byte)ValueTag.RelRowRef);
+                    WriteRelRowRef(writer, row);
+                    break;
                 case IDictionary<string, object?> dict:
                     writer.Write((byte)ValueTag.Dictionary);
                     writer.Write(dict.Count);
@@ -799,11 +814,24 @@ public sealed class OrderBy : PhysicalOperator
                 ValueTag.Interval => new BogDbInterval(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt64()),
                 ValueTag.List => ReadList(reader),
                 ValueTag.Dictionary => ReadDictionary(reader),
+                ValueTag.RelRowRef => ReadRelRowRef(reader),
+                ValueTag.Relationship => new Main.RelationshipValue(ReadRelRowRef(reader), ReadStringObjectDictionary(reader)!),
                 ValueTag.Int128 => ((Int128)reader.ReadInt64() << 64) | reader.ReadUInt64(),
                 ValueTag.UInt128 => ((UInt128)reader.ReadUInt64() << 64) | reader.ReadUInt64(),
                 _ => throw new InvalidDataException("Unknown ORDER BY spill value tag.")
             };
         }
+
+        private static void WriteRelRowRef(BinaryWriter writer, Main.RelRowRef row)
+        {
+            writer.Write(row.TableName);
+            writer.Write(row.RowIndex);
+            WriteValue(writer, row.EdgeKey.From);
+            WriteValue(writer, row.EdgeKey.To);
+        }
+
+        private static Main.RelRowRef ReadRelRowRef(BinaryReader reader)
+            => new(reader.ReadString(), reader.ReadInt32(), new Main.EdgeKey(ReadValue(reader)!, ReadValue(reader)!));
 
         private static List<object?> ReadList(BinaryReader reader)
         {

@@ -19,3 +19,10 @@ public class VariableExpression : Expression
         VariableName = variableName;
     }
 }
+
+/// <summary>A reference to a column of the row produced by a projection or aggregation.</summary>
+internal sealed class ProjectedColumnExpression(string name, LogicalTypeID type, int index)
+    : VariableExpression(name, type)
+{
+    public int Index { get; } = index;
+}

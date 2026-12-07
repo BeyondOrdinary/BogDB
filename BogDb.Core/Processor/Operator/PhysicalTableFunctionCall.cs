@@ -104,18 +104,25 @@ public class PhysicalTableFunctionCall : PhysicalOperator
                 return fn.Invoke(args).ToList();
             }
 
-            // 2. Built-in GDS algorithms — backward-compatible legacy stub path
-            var mockNodes = new List<Common.ValueVector>();
-            var mockEdges = new List<Common.ValueVector>();
-            switch (functionName)
+            // 2. Built-in graph algorithms (pagerank, wcc, k_hop, variable_length_path, ...).
+            // This used to run mock computations on empty input and return no rows, so
+            // `CALL pagerank() YIELD node, rank RETURN ...` was always empty. Only the
+            // `CALL algo() YIELD *` shortcut in BogConnection reached the real algorithms.
+            var algorithm = functionName == "page_rank" ? "pagerank" : functionName;
+            if (GdsRegistry.IsGdsFunction(algorithm))
             {
-                case "page_rank": new PageRank().Compute(mockNodes, mockEdges); break;
-                case "wcc":       new Wcc().Compute(mockNodes, mockEdges);      break;
-                case "sssp":      new Sssp().Compute(mockNodes, mockEdges);     break;
+                var database = context.Database
+                    ?? throw new InvalidOperationException($"{algorithm} needs a database to run on.");
+                var call = new PhysicalGdsCall(database, algorithm,
+                    GdsCallArguments.Parse(algorithm, args), context.Transaction);
+                var rows = new List<Dictionary<string, object?>>();
+                while (call.Next(out var row))
+                    rows.Add(row);
+                return rows;
             }
 
-            // GDS stubs do not produce row output in the current implementation
-            return new List<Dictionary<string, object?>>();
+            // Kùzu parity: an unknown table function is an error, not an empty result.
+            throw new InvalidOperationException($"function {functionName.ToUpperInvariant()} does not exist.");
         }
         finally
         {
