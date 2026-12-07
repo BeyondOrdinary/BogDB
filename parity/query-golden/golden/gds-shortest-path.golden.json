@@ -160,7 +160,11 @@
       "columnNames": [
         "has_rows"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "k_hop_max_hops_bound",
@@ -170,7 +174,11 @@
       "columnNames": [
         "bounded"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "var_length_path_call",
@@ -180,7 +188,11 @@
       "columnNames": [
         "has_rows"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "var_length_path_lengths_bounded",
@@ -190,7 +202,11 @@
       "columnNames": [
         "bounded"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "var_len_alias",
@@ -200,7 +216,11 @@
       "columnNames": [
         "ok"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     }
   ]
 }

@@ -29,8 +29,11 @@ public sealed class PhysicalProjection : PhysicalOperator
             // GetString() etc. always receive safe, directly-castable values.
             values[i] = TypeCoercionHelper.Normalize(
                 ExpressionExecutionHelper.Evaluate(_projectionItems[i].Expression, context));
-            context.CurrentScalarBindings[_projectionItems[i].ColumnName] = values[i];
         }
+
+        // All expressions in a projection read the same input bindings.
+        for (var i = 0; i < _projectionItems.Count; i++)
+            context.CurrentScalarBindings[_projectionItems[i].ColumnName] = values[i];
 
         context.CurrentProjectionRow = values;
         return true;

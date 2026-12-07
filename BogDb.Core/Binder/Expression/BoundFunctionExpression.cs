@@ -13,6 +13,7 @@ public sealed class BoundFunctionExpression : Expression
     public IReadOnlyList<Expression> Arguments { get; }
     public bool IsAggregate { get; init; }
     public bool IsDistinct { get; init; }
+    internal override bool ContainsAggregate => IsAggregate || Arguments.Any(arg => arg.ContainsAggregate);
 
     public BoundFunctionExpression(string functionName, IReadOnlyList<Expression> arguments, LogicalTypeID returnType)
         : base(ExpressionType.FUNCTION, returnType)

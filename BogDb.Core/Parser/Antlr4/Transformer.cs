@@ -1524,7 +1524,7 @@ public class Transformer
             string key;
             if (field.oC_SymbolicName() != null)
             {
-                key = field.oC_SymbolicName().GetText();
+                key = TransformSymbolicName(field.oC_SymbolicName());
             }
             else
             {
@@ -1631,7 +1631,7 @@ public class Transformer
         if (ctx.EscapedSymbolicName() != null)
         {
             var escaped = ctx.EscapedSymbolicName().GetText();
-            return escaped.Substring(1, escaped.Length - 2);
+            return escaped.Substring(1, escaped.Length - 2).Replace("``", "`");
         }
         return ctx.GetText();
     }

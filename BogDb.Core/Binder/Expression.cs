@@ -17,6 +17,7 @@ namespace BogDb.Core.Binder;
 public abstract class Expression
 {
     public ExpressionType ExpressionType { get; }
+    internal virtual bool ContainsAggregate => false;
     
     // Core property ensuring semantic evaluation bounds at planner phase
     public LogicalTypeID DataType { get; }

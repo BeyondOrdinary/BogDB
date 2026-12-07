@@ -389,4 +389,79 @@ public sealed class SubscriptAndMapAccessTests : IDisposable
         var result = Run("WITH {a: {b: 1}} AS m, [1, 2] AS l RETURN m.a.b, l[1], l[1..2]");
         Assert.Equal(new[] { "m.a.b", "l[1]", "l[1..2]" }, result.ColumnNames);
     }
+
+    [Fact]
+    public void MapShadowingANode_SelectsTheCorrectWriteTarget()
+    {
+        Run("CREATE (:P {id:1,name:'Ann'}), (:P {id:2,name:'Bo'})");
+        Run("MATCH (n:P {id:1}) WITH {id:2} AS n MATCH (target:P {id:n.id}) SET target.name='changed'");
+        Assert.Equal(new[] { "1 | 'Ann'", "2 | 'changed'" }, Rows("MATCH (p:P) RETURN p.id,p.name ORDER BY p.id"));
+    }
+
+    [Fact]
+    public void ProjectedMapAliases_TakeEffectAfterEvaluatingSiblingExpressions()
+    {
+        Assert.Equal("2 | 1", Single("WITH {id:1} AS m WITH {id:2} AS m,m.id AS prior RETURN m.id,prior"));
+    }
+
+    [Fact]
+    public void OverriddenBuiltinPredicate_AgreesWithAndWithoutAnIndex()
+    {
+        Run("CREATE (:P {id:1,name:'Ann'})");
+        _db.ScalarFunctionRegistry.Register("size", _ => 99L);
+        const string query = "MATCH (p:P) WHERE p.name='Ann' AND size([1,2])=2 RETURN p.id";
+        Assert.Empty(Rows(query));
+        _conn.CreateIndex("P", "name");
+        Assert.Empty(Rows(query));
+        Assert.Equal("1", Single(query.Replace("=2 RETURN", "=99 RETURN")));
+    }
+
+    [Fact]
+    public void ScalarFieldAccess_RejectsAnInvalidReceiver()
+    {
+        Assert.Contains("INT64", Error("WITH 12 AS n, 'secret' AS name RETURN n.name"));
+        Assert.Contains("INT64", Error("UNWIND [{name:1},12] AS n RETURN n.name"));
+    }
+
+    [Theory]
+    [InlineData("UNWIND [{name:3}] AS `some map` RETURN `some map`.name")]
+    [InlineData("WITH {`some key`:3} AS m RETURN m.`some key`")]
+    [InlineData("WITH {`some``key`:3} AS m RETURN struct_extract(m,'some`key')")]
+    public void EscapedMapNames_UseDecodedIdentifiers(string query) => Assert.Equal("3", Single(query));
+
+    [Fact]
+    public void SubscriptAndSlice_ConsumeTheCompletedAggregate()
+    {
+        Assert.Equal("42", Single("RETURN collect(42)[1]"));
+        Assert.Equal("1", Single("UNWIND [1,2] AS x RETURN collect(x)[1]"));
+        Assert.Equal("1 | 3", Single("UNWIND [1,1,2] AS x RETURN collect(DISTINCT x)[1],count(*)"));
+        Assert.Equal("2 | [2]", Single("UNWIND [1,2] AS x RETURN (collect({v:x})[-1]).v, collect(x)[2:]"));
+        Assert.Equal(new[] { "0 | 4", "1 | 3" }, Rows(
+            "UNWIND [1,2,3,4] AS x WITH x, x%2 AS k RETURN k, collect(x)[-1] AS last ORDER BY k"));
+        Assert.Equal(new[] { "1 | 3", "2 | 6" }, Rows(
+            "UNWIND [[1,3],[1,4],[2,5],[2,6]] AS pair WITH pair[1] AS k,pair[2] AS x " +
+            "RETURN k AS pos, collect(x)[k] AS picked ORDER BY pos"));
+    }
+
+    [Fact]
+    public void NamedSlice_MatchesBracketSlice()
+    {
+        Assert.Equal("[2, 3] | [2, 3] | 'ab' | 'ab'", Single(
+            "RETURN list_slice([1,2,3],-2,-1), [1,2,3][-2:-1], list_slice('abc',1,2), 'abc'[1:2]"));
+        Assert.StartsWith("Function LIST_SLICE did not receive correct arguments", Error("RETURN list_slice([1],1)"));
+    }
+
+    [Fact]
+    public void UInt16Position_WidensForExtractionAndSlicing()
+    {
+        Assert.Equal("5 | [5] | 'b'", Single("RETURN [4,5][$i], [4,5][$i:$i], list_extract('ab',$i)",
+            Params("i", (ushort)2)));
+        Assert.Equal("5", Single("RETURN [4,5][CAST(2 AS UINT16)]"));
+    }
+
+    [Fact]
+    public void Size_PreservesNullAndCountsGraphemes()
+    {
+        Assert.Equal("null | 1 | 1 | 0", Single("RETURN size(null), size('😀'), size('é'), size('')"));
+    }
 }

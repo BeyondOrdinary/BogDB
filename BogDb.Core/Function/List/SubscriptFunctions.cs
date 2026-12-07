@@ -30,8 +30,14 @@ internal static class SubscriptFunctions
     internal static void Register(IDictionary<string, Func<object?[], object?>> r)
     {
         r[Subscript] = a => Extract(a, "LIST_EXTRACT");
-        r[Slice] = a => a.Length < 3 ? null : SliceOf(a[0], a[1], a[2]);
+        r[Slice] = SliceArguments;
     }
+
+    internal static object? SliceArguments(object?[] args)
+        => args.Length == 3 ? SliceOf(args[0], args[1], args[2]) : throw Mismatch("LIST_SLICE", SliceSignatures, args);
+
+    private static object? NormalizePosition(object? value)
+        => value is ushort position ? (long)position : TypeCoercionHelper.Normalize(value);
 
     // Kùzu's signatures, in the order its "did not receive correct arguments" message lists them.
     private static readonly string[] ExtractSignatures =
@@ -61,7 +67,7 @@ internal static class SubscriptFunctions
     internal static object? Extract(object? container, object? position, string function = "LIST_EXTRACT")
     {
         container = TypeCoercionHelper.Normalize(container);
-        position = TypeCoercionHelper.Normalize(position);
+        position = NormalizePosition(position);
         if ((container != null && container is not string && !IsList(container)) ||
             (position != null && position is not long))
         {
@@ -98,8 +104,8 @@ internal static class SubscriptFunctions
     internal static object? SliceOf(object? container, object? start, object? end)
     {
         container = TypeCoercionHelper.Normalize(container);
-        start = TypeCoercionHelper.Normalize(start);
-        end = TypeCoercionHelper.Normalize(end);
+        start = NormalizePosition(start);
+        end = NormalizePosition(end);
         if ((container != null && container is not string && !IsList(container)) ||
             (start != null && start is not long) || (end != null && end is not long))
         {
@@ -119,9 +125,6 @@ internal static class SubscriptFunctions
         var (from, count) = Range((long)start, (long)end, list.Count);
         return list.GetRange(from, count).Select(TypeCoercionHelper.Normalize).ToList();
     }
-
-    /// <summary>True for the shapes a struct, map literal, node or relationship takes at run time.</summary>
-    internal static bool IsStruct(object? value) => value is IDictionary;
 
     /// <summary>
     /// Kùzu parity: STRUCT_EXTRACT, which finds a field by name ignoring case. An exact match
@@ -157,8 +160,10 @@ internal static class SubscriptFunctions
                 }
                 return TypeCoercionHelper.Normalize(caseless);
 
-            default:
+            case null:
                 return null;
+            default:
+                throw new InvalidOperationException($"Cannot read field '{name}' from a value of type {TypeName(container)}.");
         }
     }
 

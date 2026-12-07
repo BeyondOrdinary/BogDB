@@ -24,7 +24,11 @@
       "columnNames": [
         "all_positive"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "pagerank_sums_approx_one",
@@ -34,7 +38,11 @@
       "columnNames": [
         "approx_sum"
       ],
-      "rows": []
+      "rows": [
+        [
+          "0"
+        ]
+      ]
     },
     {
       "name": "pagerank_alias",
@@ -66,7 +74,11 @@
       "columnNames": [
         "ok"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "pagerank_distinct_nodes",
@@ -104,7 +116,11 @@
       "columnNames": [
         "ok"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "wcc_alias_weakly_connected",
@@ -128,7 +144,11 @@
       "columnNames": [
         "multi_component"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "wcc_scalar_after_call",

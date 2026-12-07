@@ -10,7 +10,11 @@
       "columnNames": [
         "has_rows"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "vlp_hop1_all_length_one",
@@ -20,7 +24,11 @@
       "columnNames": [
         "exact"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "vlp_hop2_max_bound",
@@ -30,7 +38,11 @@
       "columnNames": [
         "bounded"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "vlp_hop2_more_paths_than_hop1",
@@ -68,7 +80,11 @@
       "columnNames": [
         "path_non_empty"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "vlp_source_target_non_equal",
@@ -78,7 +94,11 @@
       "columnNames": [
         "no_self_paths"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "k_hop_2_more_than_1",
@@ -116,7 +136,11 @@
       "columnNames": [
         "positive"
       ],
-      "rows": []
+      "rows": [
+        [
+          "False"
+        ]
+      ]
     },
     {
       "name": "k_hop_max_hops_3_bound",
@@ -126,7 +150,11 @@
       "columnNames": [
         "bounded"
       ],
-      "rows": []
+      "rows": [
+        [
+          "True"
+        ]
+      ]
     },
     {
       "name": "delta_stepping_yields_rows",

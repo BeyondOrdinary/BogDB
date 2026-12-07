@@ -50,15 +50,7 @@ internal static class ListFunctions
         r["list_indexof"] = r["list_position"];
 
         // ── Slice ──────────────────────────────────────────────────────────────
-        r["list_slice"] = a =>
-        {
-            var list = AsList(a, 0); if (list == null || a.Length < 3) return null;
-            var start = (int)TypeCoercionHelper.ToInt64(a[1]) - 1; // 1-based
-            var end   = (int)TypeCoercionHelper.ToInt64(a[2]);
-            start = System.Math.Max(0, start);
-            end   = System.Math.Min(list.Count, end);
-            return (object?)list.Skip(start).Take(end - start).ToList();
-        };
+        r["list_slice"] = SubscriptFunctions.SliceArguments;
         r["array_slice"] = r["list_slice"];
         r["list_slice_from"] = a =>
         {

@@ -147,9 +147,14 @@ internal static class StringFunctions
         r["character_length"] = r["strlen"];
         // size() also counts the elements of a list (or the entries of a map), as in Cypher.
         // It used to measure the list's text form: size([1, 2]) was 5.
-        r["size"] = a => a.Length >= 1 && a[0] is System.Collections.IEnumerable items && a[0] is not string
-            ? (object?)(long)items.Cast<object?>().Count()
-            : Len(a);
+        r["size"] = a => a.FirstOrDefault() switch
+        {
+            null => null,
+            string text => (long)new System.Globalization.StringInfo(text).LengthInTextElements,
+            System.Collections.ICollection collection => (long)collection.Count,
+            System.Collections.IEnumerable items => items.Cast<object?>().LongCount(),
+            _ => Len(a)
+        };
         r["position"] = a =>
         {
             if (a.Length < 2) return null;
