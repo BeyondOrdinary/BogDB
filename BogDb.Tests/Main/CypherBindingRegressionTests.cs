@@ -185,6 +185,127 @@ public sealed class CypherBindingRegressionTests : IDisposable
         Run("CALL dynamic_rows() YIELD * WITH 1 AS k UNWIND [9] AS V RETURN V");
     }
 
+    private sealed class NoRows : ITableFunction
+    {
+        public string Name => "no_rows";
+        public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args) => [];
+    }
+
+    [Fact]
+    public void UnionDistinguishesAnUnobservedSchemaFromAnEmptyDictionary()
+    {
+        _db.FunctionRegistry.Register(new NoRows());
+        _db.FunctionRegistry.Register(new FunctionRows("empty_map", _ => new()));
+        const string rest = " YIELD * RETURN * UNION ALL RETURN 5 AS v";
+        var result = Run("CALL no_rows()" + rest);
+        Assert.Equal(new[] { "v" }, result.ColumnNames);
+        Assert.Equal(5L, Assert.Single(result).GetValue(0));
+        Assert.Contains("same number of columns", _conn.Query("CALL empty_map()" + rest).ErrorMessage);
+    }
+
+    [Fact]
+    public void EmptyUnionBranchesPreserveNamesAndValidateKnownWidths()
+    {
+        _db.FunctionRegistry.Register(new DynamicRows());
+        const string left = "CALL dynamic_rows() YIELD * RETURN *";
+        const string empty = left + " LIMIT 0 UNION ALL RETURN 5 AS first LIMIT 0";
+        var result = Run(empty);
+        Assert.Empty(result);
+        Assert.Equal(new[] { "first" }, result.ColumnNames);
+        var chained = Run(empty + " UNION ALL RETURN 6 AS last");
+        Assert.Equal(new[] { "first" }, chained.ColumnNames);
+        Assert.Equal(6L, Assert.Single(chained).GetValue(0));
+        Assert.Contains("same number of columns", _conn.Query(left + " UNION ALL RETURN 5 AS first LIMIT 0").ErrorMessage);
+        Assert.Contains("same number of columns", _conn.Query(
+            "RETURN 5 AS first UNION ALL CALL dynamic_rows() YIELD * WHERE v=0 RETURN *").ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnionAlignsImplicitAndExplicitTableFunctionColumns(bool implicitFirst)
+    {
+        _db.FunctionRegistry.Register(new DynamicRows());
+        const string implicitCall = "CALL dynamic_rows() RETURN *";
+        const string explicitCall = "CALL dynamic_rows() YIELD * RETURN *";
+        var result = Run(implicitFirst ? implicitCall + " UNION ALL " + explicitCall : explicitCall + " UNION ALL " + implicitCall);
+        Assert.Equal(new[] { "v", "extra" }, result.ColumnNames);
+        Assert.Equal(new object?[] { null, 3L, null, 3L }, result.Select(row => row.GetValue(1)));
+    }
+
+    [Fact]
+    public void UnionInferredNameCannotBeReusedByAnExplicitAlias()
+    {
+        _db.FunctionRegistry.Register(new DynamicRows());
+        var result = _conn.Query("CALL { CALL dynamic_rows() YIELD * RETURN * LIMIT 0 UNION ALL RETURN 7 AS u } " +
+            "CALL dynamic_rows() YIELD v AS u RETURN u");
+        Assert.Contains("already exists in scope", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("* RETURN b")]
+    [InlineData("b AS value RETURN value")]
+    [InlineData("* CALL { WITH * RETURN b AS value } RETURN value")]
+    public void SparseFieldLookaheadStopsBeforeUnneededSequenceAdvance(string projection)
+    {
+        var sparse = new FunctionRows("sparse_rows", args => new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] });
+        _db.FunctionRegistry.Register(sparse);
+        Run("CREATE SEQUENCE quota MAXVALUE 2");
+        var result = Run("UNWIND [1,2,3] AS k CALL sparse_rows(k,nextval('quota')) YIELD " + projection + " LIMIT 1");
+        Assert.Null(Assert.Single(result).GetValue(0));
+        Assert.Equal(2, sparse.Invocations);
+        Assert.Equal(2L, Run("RETURN currval('quota')").GetNext().GetValue(0));
+    }
+
+    [Fact]
+    public void LateWildcardFieldConflictsWithAnEarlierRowOfAnotherSource()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("first_rows", args => new() { [Equals(args[0], 1L) ? "a" : "x"] = 21L }));
+        _db.FunctionRegistry.Register(new FunctionRows("second_rows", args => new() { [Equals(args[0], 1L) ? "x" : "b"] = 10L }));
+        var result = _conn.Query("UNWIND [1,2] AS k CALL first_rows(k) YIELD * CALL second_rows(k) YIELD * RETURN x");
+        Assert.Contains("Variable x already exists in scope", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void QuantifierLocalDoesNotReserveTheOuterWildcardName()
+    {
+        _db.FunctionRegistry.Register(new DynamicRows());
+        var rows = Run("CALL dynamic_rows() YIELD * RETURN ANY(v IN [2] WHERE v=2) AS ok, v");
+        Assert.All(rows, row => Assert.Equal(true, row.GetValue(0)));
+        Assert.Equal(new object[] { 1L, 2L }, rows.Select(row => row.GetValue(1)));
+        var lambda = Run("CALL dynamic_rows() YIELD * RETURN list_reduce([2,3], (v,b) -> v+b), v");
+        Assert.All(lambda, row => Assert.Equal(5L, row.GetValue(0)));
+        Assert.Equal(new object[] { 1L, 2L }, lambda.Select(row => row.GetValue(1)));
+    }
+
+    [Fact]
+    public void ExistsPredicateInheritsTheSchemaOfASparseOuterRow()
+    {
+        Run("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
+        Run("CREATE (:P {id:1})");
+        _db.FunctionRegistry.Register(new DynamicRows());
+        var rows = Run("CALL dynamic_rows() YIELD * WHERE EXISTS { MATCH (p:P) WHERE extra IS NULL } RETURN v");
+        Assert.Equal(1L, Assert.Single(rows).GetValue(0));
+
+        var sparse = new FunctionRows("sparse_outer", args => new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] });
+        _db.FunctionRegistry.Register(sparse);
+        rows = Run("UNWIND [1,2] AS k CALL sparse_outer(k) YIELD * " +
+            "WHERE EXISTS { MATCH (p:P) WHERE b IS NULL } RETURN k");
+        Assert.Equal(1L, Assert.Single(rows).GetValue(0));
+        Assert.Equal(2, sparse.Invocations);
+    }
+
+    [Theory]
+    [InlineData("*")]
+    [InlineData("v")]
+    public void CorrelatedWithStarImportsTableFunctionFields(string yield)
+    {
+        _db.FunctionRegistry.Register(new DynamicRows());
+        var rows = Run("WITH 3 AS k CALL dynamic_rows() YIELD " + yield +
+            " CALL { WITH * RETURN v+k AS w } RETURN w");
+        Assert.Equal(new object[] { 4L, 5L }, rows.Select(row => row.GetValue(0)));
+    }
+
     [Fact]
     public void PreparedOrdinalsStopAtFirstInferredWildcard()
     {

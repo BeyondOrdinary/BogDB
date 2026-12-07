@@ -5,17 +5,19 @@ namespace BogDb.Core.Processor.Operator.UnionAll;
 /// <summary>A UNION with a runtime-width branch must align the expanded columns by position.</summary>
 internal sealed class PhysicalYieldUnion : PhysicalOperator
 {
+    private readonly IReadOnlyList<BoundProjectionItem> _leftItems;
     private readonly string[] _leftColumns;
     private readonly string[] _rightColumns;
     private IEnumerator<bool>? _rows;
 
-    internal PhysicalYieldUnion(PhysicalOperator left, PhysicalOperator right, string[] leftColumns,
-        string[] rightColumns, uint id) : base(PhysicalOperatorType.UNION_ALL_SCAN, id)
+    internal PhysicalYieldUnion(PhysicalOperator left, PhysicalOperator right, IReadOnlyList<BoundProjectionItem> leftItems,
+        IReadOnlyList<BoundProjectionItem> rightItems, uint id) : base(PhysicalOperatorType.UNION_ALL_SCAN, id)
     {
         Children.Add(left);
         Children.Add(right);
-        _leftColumns = leftColumns;
-        _rightColumns = rightColumns;
+        _leftItems = leftItems;
+        _leftColumns = leftItems.Select(item => item.ColumnName).ToArray();
+        _rightColumns = rightItems.Select(item => item.ColumnName).ToArray();
     }
 
     public override bool GetNextTuple(ExecutionContext context)
@@ -26,18 +28,25 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
 
     private IEnumerable<bool> ReadUnion(ExecutionContext context)
     {
-        YieldProjection? target = null;
         for (var branch = 0; branch < Children.Count; branch++)
         {
             var slots = branch == 0 ? _leftColumns : _rightColumns;
-            YieldProjection? source = null;
-            foreach (var row in ReadBranch(Children[branch], slots, context))
+            using var rows = ReadBranch(Children[branch], slots, context).GetEnumerator();
+            bool hasRow = rows.MoveNext();
+            var source = new YieldProjection(slots, context);
+
+            // A filtered branch may already know its schema. Even without a row it
+            // can supply names to an earlier branch or reveal an arity mismatch.
+            if (branch == 1 && source.IsResolved) InferEmptyLeftSchema(source, context);
+            var target = branch == 0 ? source : new YieldProjection(_leftColumns, context);
+            if (target.IsResolved && (source.Columns.Count > target.Columns.Count ||
+                ((hasRow || source.IsResolved) && source.Columns.Count != target.Columns.Count)))
+                throw new InvalidOperationException("UNION branches must return the same number of columns.");
+            while (hasRow)
             {
-                source ??= new YieldProjection(slots, context);
-                if (target == null && branch == 1) InferEmptyLeftSchema(source, context);
-                target ??= new YieldProjection(_leftColumns, context);
-                context.CurrentProjectionRow = target.Pack(source.Expand(row));
+                context.CurrentProjectionRow = target.Pack(source.Expand(rows.Current));
                 yield return true;
+                hasRow = rows.MoveNext();
             }
         }
     }
@@ -79,7 +88,8 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
         int index = Array.IndexOf(_leftColumns, slot);
         int before = new YieldProjection(_leftColumns[..index], context).Columns.Count;
         int after = new YieldProjection(_leftColumns[(index + 1)..], context).Columns.Count;
-        context.YieldColumns[slot] = source.Columns.Skip(before).Take(source.Columns.Count - before - after)
-            .Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var wildcard = (DynamicYieldExpression)_leftItems[index].Expression;
+        context.RegisterYieldColumns(wildcard, source.Columns.Skip(before)
+            .Take(source.Columns.Count - before - after).Select(column => column.Name));
     }
 }

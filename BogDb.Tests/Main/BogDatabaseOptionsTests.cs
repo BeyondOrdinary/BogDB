@@ -261,8 +261,10 @@ public sealed class BogDatabaseOptionsTests
         finally { Directory.Delete(path, true); }
     }
 
-    [Fact]
-    public async Task RelativeDatabaseRetainsSequenceAfterWorkingDirectoryChangeAndCrash()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SequenceCheckpointStaysWithOpenedDirectoryAfterPathChangesAndCrash(bool retargetLink)
     {
         var root = Directory.CreateTempSubdirectory().FullName;
         var first = Path.Combine(root, "first", "db");
@@ -279,8 +281,14 @@ public sealed class BogDatabaseOptionsTests
             using (var conn = new BogConnection(db))
                 Assert.True(conn.Query("CREATE SEQUENCE elsewhere START 55").IsSuccess);
 
-            using var child = StartProcessHost("advance-sequence-and-exit", first,
-                "RETURN nextval('issued')", Path.GetDirectoryName(second)!);
+            var link = Path.Combine(root, "current");
+            if (retargetLink)
+                Directory.CreateSymbolicLink(link, Path.GetDirectoryName(first)!);
+            using var child = retargetLink
+                ? StartProcessHost("advance-sequence-and-exit", Path.Combine(link, "db"),
+                    "RETURN nextval('issued')", link, Path.GetDirectoryName(second)!)
+                : StartProcessHost("advance-sequence-and-exit", first,
+                    "RETURN nextval('issued')", Path.GetDirectoryName(second)!);
             await WaitForExitAsync(child, 15000);
             Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
             Assert.Equal("33", (await child.StandardOutput.ReadToEndAsync()).Trim());

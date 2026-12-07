@@ -742,7 +742,7 @@ SkipConstantFold:
             _queryBinder.Scope.RemoveExpression(quantifier.VariableName);
         }
 
-        _queryBinder.Scope.AddExpression(
+        _queryBinder.Scope.AddLocalExpression(
             quantifier.VariableName,
             new VariableExpression(quantifier.VariableName, LogicalTypeID.ANY));
 
@@ -760,7 +760,7 @@ SkipConstantFold:
         {
             _queryBinder.Scope.RemoveExpression(quantifier.VariableName);
             if (hadPriorExpression && priorExpression != null)
-                _queryBinder.Scope.AddExpression(quantifier.VariableName, priorExpression);
+                _queryBinder.Scope.AddLocalExpression(quantifier.VariableName, priorExpression);
         }
     }
 
@@ -853,7 +853,7 @@ SkipConstantFold:
             Expression? prior = had ? _queryBinder.Scope.GetExpression(paramName) : null;
             if (had) _queryBinder.Scope.RemoveExpression(paramName);
             priors.Add((paramName, prior, had));
-            _queryBinder.Scope.AddExpression(
+            _queryBinder.Scope.AddLocalExpression(
                 paramName, new VariableExpression(paramName, LogicalTypeID.ANY));
         }
 
@@ -868,7 +868,7 @@ SkipConstantFold:
             {
                 _queryBinder.Scope.RemoveExpression(name);
                 if (had && expr != null)
-                    _queryBinder.Scope.AddExpression(name, expr);
+                    _queryBinder.Scope.AddLocalExpression(name, expr);
             }
         }
     }

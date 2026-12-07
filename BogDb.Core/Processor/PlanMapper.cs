@@ -531,8 +531,8 @@ public sealed class PlanMapper
         var left  = MapPipeline(logicalOperator.GetChild(0));
         var right = MapPipeline(logicalOperator.GetChild(1));
         var union = (LogicalUnionAll)logicalOperator;
-        if (union.LeftColumns?.Any(DynamicYieldExpression.IsSlot) == true ||
-            union.RightColumns?.Any(DynamicYieldExpression.IsSlot) == true)
+        if (union.LeftColumns?.Any(item => DynamicYieldExpression.IsSlot(item.ColumnName)) == true ||
+            union.RightColumns?.Any(item => DynamicYieldExpression.IsSlot(item.ColumnName)) == true)
             return new PhysicalYieldUnion(left, right, union.LeftColumns ?? [], union.RightColumns ?? [], GetNextOperatorID());
         return new PhysicalUnionAll(left, right, GetNextOperatorID());
     }
@@ -618,7 +618,11 @@ public sealed class PlanMapper
             logicalOperator.IsCorrelated || writes ? logicalOperator.InnerQueryText : null,
             _database,
             GetNextOperatorID(),
-            writes);
+            writes)
+        {
+            WildcardImportPlan = logicalOperator.CorrelatedVariables.Any(DynamicYieldExpression.IsSlot)
+                ? logicalOperator.InnerPlan?.LastOperator : null
+        };
     }
 
     private uint GetNextOperatorID() => _physicalOperatorIdCounter++;

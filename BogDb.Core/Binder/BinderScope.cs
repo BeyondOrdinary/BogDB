@@ -65,6 +65,12 @@ public class BinderScope
     public IEnumerable<string> GetAllNames() => _nameToExprIdx.Keys;
 
     public void AddExpression(string varName, Expression expression)
+        => AddExpression(varName, expression, reserveName: true);
+
+    internal void AddLocalExpression(string varName, Expression expression)
+        => AddExpression(varName, expression, reserveName: false);
+
+    private void AddExpression(string varName, Expression expression, bool reserveName)
     {
         if (_nameToExprIdx.ContainsKey(varName))
         {
@@ -72,12 +78,16 @@ public class BinderScope
         }
         // Inferred columns only become known when the function runs. Reserve the names
         // of later bindings while the wildcard is in scope. ORDER BY aliases are temporary.
-        if (expression is DynamicYieldExpression inferred)
+        if (reserveName && expression is DynamicYieldExpression inferred)
         {
-            foreach (var name in _nameToExprIdx.Keys.Where(name => !DynamicYieldExpression.IsSlot(name)))
+            foreach (var (name, existing) in GetAllExpressions())
+            {
                 inferred.ConflictingNames.Add(name);
+                if (existing is DynamicYieldExpression peer && peer != inferred)
+                    peer.ConflictingNames.Add(inferred.VariableName);
+            }
         }
-        else if (expression is not ProjectedColumnExpression && !DynamicYieldExpression.IsSlot(varName))
+        else if (reserveName && !DynamicYieldExpression.IsSlot(varName))
         {
             foreach (var (_, slot) in GetAllExpressions())
                 if (slot is DynamicYieldExpression wildcard) wildcard.ConflictingNames.Add(varName);

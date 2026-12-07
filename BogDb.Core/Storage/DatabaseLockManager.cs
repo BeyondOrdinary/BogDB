@@ -40,17 +40,19 @@ namespace BogDb.Core.Storage
         /// Throws <see cref="DatabaseBusyException"/> if another process already holds it.
         /// Returns null (no-op) for in-memory databases.
         /// </summary>
-        public static DatabaseLockManager? Acquire(string databasePath)
+        public static DatabaseLockManager? Acquire(string databasePath) => Acquire(databasePath, databasePath);
+
+        internal static DatabaseLockManager? Acquire(string databasePath, string requestedPath)
         {
             if (string.Equals(databasePath, ":memory:", StringComparison.OrdinalIgnoreCase))
                 return null;
 
             var manager = new DatabaseLockManager(databasePath);
-            manager.AcquireInternal();
+            manager.AcquireInternal(requestedPath);
             return manager;
         }
 
-        private void AcquireInternal()
+        private void AcquireInternal(string requestedPath)
         {
             Directory.CreateDirectory(_databasePath);
 
@@ -71,7 +73,7 @@ namespace BogDb.Core.Storage
             {
                 // Another process holds the lock — read its metadata for diagnostics
                 var (ownerPid, ownerTimestamp) = TryReadLockOwner();
-                throw new DatabaseBusyException(_databasePath, ownerPid, ownerTimestamp, ex);
+                throw new DatabaseBusyException(requestedPath, ownerPid, ownerTimestamp, ex);
             }
 
             // Write diagnostic metadata to a separate, readable info file

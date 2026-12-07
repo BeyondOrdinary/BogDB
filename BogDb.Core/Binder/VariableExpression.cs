@@ -28,12 +28,11 @@ internal sealed class ProjectedColumnExpression(string name, LogicalTypeID type,
 }
 
 /// <summary>The columns of a schemaless table function travel together until execution discovers their names.</summary>
-internal sealed class DynamicYieldExpression(string id, string[] outerNames)
+internal sealed class DynamicYieldExpression(string id)
     : VariableExpression(Prefix + id, LogicalTypeID.ANY)
 {
     private const string Prefix = "\0yield";
     internal static bool IsSlot(string name) => name.StartsWith(Prefix, StringComparison.Ordinal);
-    internal string[] OuterNames { get; } = outerNames;
     internal HashSet<string> ConflictingNames { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 

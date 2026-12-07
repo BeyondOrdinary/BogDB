@@ -250,7 +250,14 @@ public class Binder
 
         foreach (var clause in singleQuery.Clauses)
         {
-            if (clause is ReadingClause reading)
+            // An implicit CALL row projected by RETURN * needs the same positional
+            // schema as YIELD *, including when it becomes a branch of a UNION.
+            if (clause is InQueryCallClause call && call.YieldVariables.Count == 0 &&
+                !Scope.GetAllNames().Any() && clause == singleQuery.Clauses.Last() &&
+                singleQuery.HasReturnClause() &&
+                singleQuery.GetReturnClause().ProjectionBody.ProjectionExpressions.Any(expr => expr is ParsedStarExpression))
+                normalized.AddReadingClause(BindInQueryCall(call, projectAll: true));
+            else if (clause is ReadingClause reading)
                 normalized.AddReadingClause(BindReadingClause(reading));
             else if (clause is UpdatingClause updating)
                 normalized.AddUpdatingClause(BindUpdatingClause(updating));
@@ -280,7 +287,7 @@ public class Binder
         };
     }
 
-    private BoundInQueryCall BindInQueryCall(InQueryCallClause clause)
+    private BoundInQueryCall BindInQueryCall(InQueryCallClause clause, bool projectAll = false)
     {
         var boundFuncExpr = ExpressionBinder.BindExpression(clause.FunctionExpression);
         
@@ -290,11 +297,11 @@ public class Binder
         var columns = Database == null
             ? GraphDataScience.GdsRegistry.GetOutputColumns(functionName)
             : Database.GetTableFunctionColumns(functionName);
-        if (clause.YieldAll && columns != null)
+        if ((clause.YieldAll || projectAll) && columns != null)
             yields = columns.Select(column => new ParsedVariableExpression(column, column));
-        else if (clause.YieldAll)
+        else if (clause.YieldAll || projectAll)
         {
-            var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName), Scope.GetAllNames().ToArray());
+            var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName));
             outVars.Add(slot);
             Scope.AddExpression(slot.VariableName, slot);
         }
@@ -393,15 +400,18 @@ public class Binder
                 // The leading WITH clause imports outer variables
                 foreach (var expr in leadingWith.ProjectionBody.ProjectionExpressions)
                 {
-                    // Simple variable reference — the variable name is the correlation
-                    if (expr is ParsedVariableExpression pve &&
-                        (outerScopeNames.Contains(pve.VariableName) || outerScopeNames.Any(DynamicYieldExpression.IsSlot)))
+                    IEnumerable<string> imports = expr switch
                     {
-                        correlatedVars.Add(pve.VariableName);
-
-                        // Resolve metadata: node label and primary key property name
-                        var varInfo = ResolveCorrelatedVarInfo(pve.VariableName);
-                        correlatedVarInfos.Add(varInfo);
+                        ParsedStarExpression => outerScopeNames,
+                        ParsedVariableExpression variable when outerScopeNames.Contains(variable.VariableName) ||
+                            outerScopeNames.Any(DynamicYieldExpression.IsSlot) => [variable.VariableName],
+                        _ => []
+                    };
+                    foreach (var name in imports)
+                    {
+                        if (correlatedVars.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+                        correlatedVars.Add(name);
+                        correlatedVarInfos.Add(ResolveCorrelatedVarInfo(name));
                     }
                 }
             }
@@ -943,7 +953,7 @@ public class Binder
             prior = Scope.GetExpression(name);
             Scope.RemoveExpression(name);
         }
-        Scope.AddExpression(name, expression);
+        Scope.AddLocalExpression(name, expression);
         return prior;
     }
 
@@ -951,7 +961,7 @@ public class Binder
     {
         Scope.RemoveExpression(name);
         if (prior != null)
-            Scope.AddExpression(name, prior);
+            Scope.AddLocalExpression(name, prior);
     }
 
     private List<QueryRelConnection> BuildAllowedConnections(
@@ -1120,7 +1130,7 @@ public class Binder
                     else
                     {
                         priorBindings.Add(name, null);
-                        Scope.AddExpression(name, projected);
+                        Scope.AddLocalExpression(name, projected);
                     }
                 }
 

@@ -25,6 +25,8 @@ namespace BogDb.Core.Processor.Operator;
 /// </summary>
 public sealed class PhysicalCallSubquery : PhysicalOperator
 {
+    internal Planner.Operator.LogicalOperator? WildcardImportPlan { get; init; }
+
     private readonly PhysicalOperator _outerChild;
     private readonly PhysicalOperator _innerRoot;
     private readonly IReadOnlyList<string> _correlatedVariables;
@@ -166,6 +168,20 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     private List<ExecutionState> ExecuteInnerForOuterRow(
         ExecutionContext context, ExecutionState outerState)
     {
+        // WITH * imports the outer slots themselves. A fresh operator tree keeps
+        // their row values and lazy schema discovery available to the inner plan.
+        if (WildcardImportPlan != null)
+        {
+            var inner = new PlanMapper(_database).MapApplyInner(WildcardImportPlan, outerState);
+            var rows = new List<ExecutionState>();
+            try
+            {
+                while (inner.GetNextTuple(context))
+                    rows.Add(context.CaptureState());
+            }
+            finally { context.RestoreState(outerState); }
+            return rows;
+        }
         if (_database == null || string.IsNullOrEmpty(_innerQueryText))
             throw new InvalidOperationException("CALL subquery cannot run: its query text is not available.");
 

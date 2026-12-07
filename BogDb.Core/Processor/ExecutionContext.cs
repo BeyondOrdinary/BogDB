@@ -25,11 +25,25 @@ public class ExecutionContext
     public MemoryManager MemoryManager { get; }
     internal QueryMetricsContext? QueryMetrics { get; set; }
     internal Dictionary<string, HashSet<string>> YieldColumns { get; } = new();
-    internal Dictionary<string, Action> CompleteYieldSources { get; } = new();
+    internal Dictionary<string, Action<string>> CompleteYieldSources { get; } = new();
 
-    internal void CompleteYieldSource(string slot)
+    internal void DiscoverYieldColumns(string slot, string field)
     {
-        if (CompleteYieldSources.Remove(slot, out var complete)) complete();
+        if (CompleteYieldSources.TryGetValue(slot, out var discover)) discover(field);
+    }
+
+    internal void RegisterYieldColumns(Binder.DynamicYieldExpression slot, IEnumerable<string> names)
+    {
+        if (!YieldColumns.TryGetValue(slot.VariableName, out var columns))
+            YieldColumns[slot.VariableName] = columns = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var name in names)
+        {
+            if (slot.ConflictingNames.Contains(name) || slot.ConflictingNames.Any(peer =>
+                    YieldColumns.TryGetValue(peer, out var other) && other.Contains(name)))
+                throw new InvalidOperationException($"Variable {name} already exists in scope.");
+            columns.Add(name);
+        }
     }
     public object? CurrentNodeId { get; set; }
     public IReadOnlyDictionary<string, object?>? ParameterBindings { get; set; }

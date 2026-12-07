@@ -25,6 +25,11 @@ try
             var pending = writer.Query("CREATE (:Pending {id:1})");
             if (!pending.IsSuccess) throw new InvalidOperationException(pending.ErrorMessage);
             if (args.Length == 4) Environment.CurrentDirectory = args[3];
+            if (args.Length == 5)
+            {
+                Directory.Delete(args[3]);
+                Directory.CreateSymbolicLink(args[3], args[4]);
+            }
             var issuer = new BogConnection(db);
             var result = issuer.Query(args[2]);
             if (!result.IsSuccess) throw new InvalidOperationException(result.ErrorMessage);

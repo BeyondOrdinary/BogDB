@@ -227,6 +227,14 @@ internal static class ExpressionExecutionHelper
         {
             QueryMetrics = context.QueryMetrics
         };
+        // Inferred columns belong to the source, including fields absent in this row.
+        foreach (var slot in captured.CurrentScalarBindings?.Keys.Where(DynamicYieldExpression.IsSlot) ?? [])
+        {
+            if (context.YieldColumns.TryGetValue(slot, out var fields))
+                childContext.YieldColumns[slot] = fields;
+            if (context.CompleteYieldSources.TryGetValue(slot, out var discover))
+                childContext.CompleteYieldSources[slot] = discover;
+        }
         childContext.RestoreState(captured);
         childContext.ParameterBindings = context.ParameterBindings == null
             ? null
@@ -685,7 +693,7 @@ internal static class ExpressionExecutionHelper
         }
         foreach (var slot in field.Slots)
         {
-            context.CompleteYieldSource(slot);
+            context.DiscoverYieldColumns(slot, field.VariableName);
             if (context.YieldColumns.TryGetValue(slot, out var columns) && columns.Contains(field.VariableName))
                 return null;
         }

@@ -2696,6 +2696,25 @@ public class BogDatabase : IDisposable
         StandaloneTableFunctionRegistry.Register(new Function.ShowWarningsTableFunction());
     }
 
+    // Pin all components, including links in the target of another directory link.
+    // Later checkpoints must use the same directory as the database lock.
+    private static string ResolveDatabaseDirectory(string path, int linksFollowed = 0)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var current = root;
+        foreach (var component in path[root.Length..].Split(Path.DirectorySeparatorChar,
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parent = current;
+            current = Path.Combine(parent, component);
+            if (new DirectoryInfo(current).LinkTarget is not { } target) continue;
+            if (++linksFollowed > 64)
+                throw new IOException($"Too many directory links in database path '{path}'.");
+            current = ResolveDatabaseDirectory(Path.GetFullPath(target, parent), linksFollowed);
+        }
+        return current;
+    }
+
     /// <summary>
     /// Opens or creates a BogDbDB instance at the specified path.
     /// </summary>
@@ -2708,7 +2727,8 @@ public class BogDatabase : IDisposable
             return new BogDatabase(path, effectiveOptions);
         }
 
-        path = Path.GetFullPath(path);
+        var requestedPath = Path.GetFullPath(path);
+        path = ResolveDatabaseDirectory(requestedPath);
         if (effectiveOptions.ReadOnly)
         {
             if (!Directory.Exists(path))
@@ -2741,7 +2761,7 @@ public class BogDatabase : IDisposable
         }
 
         Directory.CreateDirectory(path);
-        var lockManager = Storage.DatabaseLockManager.Acquire(path);
+        var lockManager = Storage.DatabaseLockManager.Acquire(path, requestedPath);
 
         try
         {
