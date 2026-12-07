@@ -244,6 +244,37 @@ public sealed class CorrelatedMatchTests : IDisposable
         Assert.Equal(new[] { "4" }, Pairs(Rows("RETURN currval('s') AS v"), "v"));
     }
 
+    [Fact]
+    public void BulkLoad_KeyedByNestedFieldsAndSubscripts()
+    {
+        // row.e.src binds to struct_extract and row.ids[2] to a subscript. Both are pure, so the
+        // keyed lookup still applies (it used to scan the table once per row: ~100x slower).
+        static Dictionary<string, object?> Row(long src, long dst, long w) => new()
+        {
+            ["e"] = new Dictionary<string, object?> { ["src"] = src, ["w"] = w },
+            ["ids"] = new List<object?> { src, dst },
+        };
+        Rows("UNWIND $rows AS row MATCH (a:N {id: row.e.src}), (b:N {id: row.ids[2]}) CREATE (a)-[:R {w: row.e.w}]->(b)",
+            new Dictionary<string, object?> { ["rows"] = new List<object?> { Row(1, 2, 12), Row(3, 4, 34) } });
+        Assert.Equal(new[] { "1,2,12", "3,4,34" }, Edges());
+    }
+
+    [Fact]
+    public void KeyExpression_UsingADatabaseFunctionOverride_IsEvaluatedOncePerCandidate()
+    {
+        // A function the database registers under a built-in's name may not be pure.
+        var calls = 0;
+        _db.ScalarFunctionRegistry.Register("struct_extract", a =>
+        {
+            calls++;
+            return ((IDictionary<string, object?>)a[0]!)[(string)a[1]!];
+        });
+        var rows = Rows("MATCH (a:N {id: $p.id}) RETURN a.id AS id",
+            new Dictionary<string, object?> { ["p"] = new Dictionary<string, object?> { ["id"] = 2L } });
+        Assert.Equal(new[] { "2" }, Pairs(rows, "id"));
+        Assert.Equal(4, calls);
+    }
+
     [Theory]
     [InlineData("MATCH (:N {id:1}) UNWIND [2,3] AS i MATCH (:N {id:i}) RETURN i ORDER BY i")]
     [InlineData("UNWIND [2,3] AS i MATCH (:N {id:i}), (:N {id:i+1}) RETURN i ORDER BY i")]
