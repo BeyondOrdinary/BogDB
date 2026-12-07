@@ -92,6 +92,17 @@ Behavior-affecting — review before upgrading:
   such as `WHERE nextval('s') > 0` advances the counter only when it is evaluated.
 
 ### Fixed
+- **Graph algorithm CALLs in Cypher returned no rows.** `CALL pagerank() YIELD node, rank
+  RETURN ...` (and wcc, k_hop, variable_length_path, sssp, delta_stepping and their aliases) ran
+  mock computations on empty input and returned nothing; only the `CALL algo() YIELD *` shortcut
+  reached the real algorithms. They now run, with named arguments such as `maxHops := 2`
+  (`maxIterations`, `dampingFactor`, `source`, `weightProperty`, `direction`, `concurrency`) or
+  the shortcut's positional order (source, max iterations, damping factor, weight property,
+  direction). `page_rank` is accepted as Kùzu's name for `pagerank`.
+- **Parallel graph algorithms could fail or miss paths**: threads read the graph's adjacency
+  while another was still building it ("Collection was modified", or too few paths).
+- An unknown function in `CALL` now fails with "function NAME does not exist." (as in Kùzu)
+  instead of returning no rows.
 - **Property access on a map returned null.** `row.src` on an `UNWIND`/`WITH` map, nested
   `row.a.b`, `$param.key` and `{a: 1}.a` all evaluated to null, so a bulk load written as
   `UNWIND $rows AS row MATCH (a:N {id: row.src}), (b:N {id: row.dst}) CREATE (a)-[:R]->(b)` matched
