@@ -40,6 +40,17 @@ Behavior-affecting — review before upgrading:
 
   Subscripts used to be ignored (see Fixed), so queries ported from Neo4j that index from 0
   should be checked.
+- **`list_slice()` and `array_slice()` are Kùzu's `LIST_SLICE`**, the same function as
+  `x[a..b]`. Negative bounds now count from the end (they were clamped to the start, so
+  `list_slice([1, 2, 3, 4], -2, 4)` was the whole list and is now `[3, 4]`), a string is sliced by
+  character, and a call without exactly a list or string and two integer bounds fails with
+  Kùzu's "did not receive correct arguments" message (it returned null).
+- **`size()` follows Kùzu.** It counts a list's elements and a map's entries, and a string's
+  characters as grapheme clusters: `size('é')` is 1 even when `é` is written as `e` plus an
+  accent, and `size('😀')` is 1 (both were 2). `size(null)` is null (it was 0).
+- **`x.key` on a value that is not a map, node or relationship fails** with "Cannot read field
+  'key' from a value of type INT64." (for example `WITH 5 AS x RETURN x.key`); it returned null.
+  `struct_extract()` on such a value fails the same way. Kùzu rejects both when binding.
 - **`list_extract()` and `list_element()` are Kùzu's `LIST_EXTRACT`**, the same function as
   `x[i]`, with the same errors. Position 0 used to return the first element and is now an error,
   and an out-of-range position used to return null and is now an error. A string now gives a
@@ -97,12 +108,34 @@ Behavior-affecting — review before upgrading:
   `struct_extract()` now does the same. A missing key is null (Kùzu rejects it when binding,
   against the map's type). Properties of nodes collected into a list
   (`WITH collect(p) AS ps UNWIND ps AS q RETURN q.name`) also read correctly now, and `m.name` no
-  longer returns an unrelated variable that happens to be called `name`.
+  longer returns an unrelated variable that happens to be called `name`. A `WITH`/`UNWIND`
+  variable is always read from its own value. When it reused the name of a node from earlier in
+  the query, the property read that node instead: in
+  `MATCH (n:P {id: 1}) WITH {id: 2} AS n MATCH (t:P {id: n.id}) SET t.name = 'x'`, `n.id` was 1
+  and the wrong node was updated.
 - **Subscripts and slices were ignored.** `list[2]`, `'text'[1]` and `list[2..3]` (or
   `list[2:3]`) returned the whole value. They now evaluate as in Kùzu; see "Subscripts and slices
-  follow Kùzu" under Changed.
+  follow Kùzu" under Changed. A `UINT16` value can be a position or bound, and
+  `CAST(x AS UINT16)` works (it returned null).
+- **An aggregate inside an expression was evaluated row by row.** `RETURN size(collect(x))`,
+  `count(*) + 1`, `collect(x)[1]` and `CASE WHEN ... THEN count(*) END` treated the aggregate as
+  a per-row value, so `UNWIND [1, 2, 3] AS x RETURN size(collect(x))` returned one row per input
+  instead of `3`, and over no input rows such an expression returned no rows instead of one
+  (`... RETURN count(*) > 0` gave nothing). Aggregates are now computed first and the expression
+  is evaluated from each group's results. A grouping key used again inside it reads the group's
+  key: `RETURN r.d AS d, r.d + toString(count(*))` gives `'a2'`, and `RETURN x % 2, (x % 2) *
+  100 + count(*)` uses each group's `x % 2`.
+- **Expressions in one `RETURN`/`WITH` could read aliases defined beside them.** In
+  `WITH {id: 2} AS m, m.id AS prior`, `prior` read the new `m` (2) instead of the incoming one.
+  Every item now reads the clause's input.
+- **Escaped names as map keys kept their backticks**: ``{`a b`: 1}`` had the key `` `a b` ``,
+  so ``m.`a b` `` found nothing. A doubled backtick inside an escaped name now decodes to one.
+- **A function registered on the database under a built-in's name** (`list_contains`,
+  `starts_with`, ...) was bypassed by index planning and constant folding, which used the
+  built-in; queries could give different results with and without an index. Overridden names
+  are now left to run time.
 - **`size()` of a list returned the length of its text form**: `size([1, 2])` was 5. It now
-  counts the elements. `size()` of a string is unchanged.
+  counts the elements; see "`size()` follows Kùzu" under Changed.
 - **A constant condition next to an indexed equality could be dropped.** With an index on
   `p.name`, the planner folds `WHERE p.name = 'Ann' AND <constant>` and drops a constant that is
   true. It evaluated list and map literals and functions registered on the database
