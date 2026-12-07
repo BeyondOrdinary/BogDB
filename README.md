@@ -321,7 +321,7 @@ conn.Query("CALL QUERY_FTS_INDEX('art_idx', 'graph database', 10) RETURN *");
 BogDB ships three first-class MCP servers so agents can talk to a live graph without bespoke glue:
 
 - **`BogDb.Mcp.Server`** — read-only query surface (`bogdb_query`), schema introspection (`bogdb_schema`, `bogdb_tables`, `bogdb_table_info`), and handoff resource coordination. `ReadOnlyQueryGuard` enforces read-only semantics at the boundary.
-- **`BogDb.Acop.Mcp.Server`** — the ACOP (Agentic Code Orchestration Protocol) layer for multi-agent handoff coordination, acceptance verification, and durable ingest receipts. See [`docs/acop/`](docs/acop/) for the v1.0 protocol, schemas, and fixtures.
+- **`BogDb.Acop.Mcp.Server`** — the ACOP (Agentic Code Orchestration Protocol) layer for multi-agent handoff coordination, acceptance verification, and durable ingest receipts. The protocol itself is specified in a separate, vendor-neutral repository: [bojake/ACOP](https://github.com/bojake/ACOP). BogDB implements ACOP core v1.0; it does not define it.
 - **`BogDb.Mcp.Codegen.Server`** — code generation tools backed by the graph.
 
 The handoff index contract carries `protocol_version`, `artifact_id`, `handoff_kind`, `target_agent_uid`, `blocker_codes`, and `actionability_score` — designed so orchestrators can filter, batch, and prioritize agent work against a graph-backed source of truth.
@@ -412,7 +412,7 @@ End-to-end sample apps live alongside the engine and double as integration cover
 | `BogDb.Samples.*` | End-to-end sample apps (Console + Blazor) |
 | `BogDb.Tests` | xUnit suite spanning parser, planner, optimizer, processor, storage, persistence, end-to-end |
 | `BogDb.Tests.ProcessHost` | Test process host utilities |
-| `docs/acop/` | ACOP v1.0 protocol, schemas, examples, compliance fixtures |
+| `docs/acop/` | Pointer to the ACOP specification, which now lives at [bojake/ACOP](https://github.com/bojake/ACOP) |
 
 ---
 
@@ -434,5 +434,5 @@ End-to-end sample apps live alongside the engine and double as integration cover
 
 1. **Live SDK wiring for some external connectors:** Postgres, DuckDB, and SQLite extensions are present; some live SDK integrations are still being hardened against production workloads.
 2. **C API:** native-style `c_api` parity is intentionally out of scope; the supported public surface is the C# API and the MCP servers.
-3. **Feature parity matrix:** ACOP documentation under `docs/acop/` is the canonical contract reference; a unified feature-matrix document is not yet published at the repo root.
+3. **Feature parity matrix:** the [ACOP specification](https://github.com/bojake/ACOP) is the canonical contract reference; a unified feature-matrix document is not yet published at the repo root.
 4. **Index durability & compaction:** vector (HNSW) and FTS index structures are maintained incrementally, persisted at checkpoint, and restored on open (validated by a row-count stamp; rebuilt on mismatch). Residual limitations: the stamp catches inserts/deletes but not an in-place property update made after the last checkpoint but before a crash (a `rebuild_*` fixes it — the stamp is a fast validity check, not a full content hash); bulk `COPY` applies one incremental update per row; and HNSW deletes are tombstones that only a rebuild compacts.

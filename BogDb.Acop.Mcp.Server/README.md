@@ -1,7 +1,7 @@
 # BogDb.Acop.Mcp.Server
 
 `BogDb.Acop.Mcp.Server` is the reference Model Context Protocol server for
-the [Agentic Code Orchestration Protocol (ACOP)](../docs/acop/README.md). It
+the [Agentic Code Orchestration Protocol (ACOP)](https://github.com/bojake/ACOP). It
 exposes the ACOP write-side coordination tools — claim a work item, update a
 claim, create a work item, accept a handoff, post a blackboard entry — over
 stdio JSON-RPC so any MCP-capable agent (Claude Code, Codex, custom
@@ -30,9 +30,12 @@ hosts the write tools.
 | `acop_accept_handoff`      | Accept a handoff; triggers downstream release-policy evaluation.                 |
 | `acop_post_blackboard`     | Append a blackboard entry against a work item.                                   |
 
-See [docs/acop/acop.md](../docs/acop/acop.md) for full semantics and
-[docs/acop/acop.schema.json](../docs/acop/acop.schema.json) for field
-contracts.
+See [acop.md](https://github.com/bojake/ACOP/blob/main/acop.md) for full
+semantics and
+[acop.schema.json](https://github.com/bojake/ACOP/blob/main/acop.schema.json)
+for field contracts. This server targets ACOP core **v1.0**; the
+specification versions independently of BogDB, and where the two disagree
+the specification is correct.
 
 ## Running
 
