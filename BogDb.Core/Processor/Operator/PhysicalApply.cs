@@ -14,20 +14,20 @@ namespace BogDb.Core.Processor.Operator;
 internal sealed class PhysicalApply : PhysicalOperator
 {
     private readonly PhysicalOperator _outer;
-    private readonly LogicalOperator _inner;
-    private readonly bool _optional;
+    private readonly LogicalApply _apply;
     private readonly Main.BogDatabase? _database;
 
     private ExecutionState? _outerState;
-    private List<ExecutionState>? _innerRows;
-    private int _innerIndex;
+    private ExecutionState? _inputBindings;
+    private PhysicalOperator? _inner;
+    private ExecutionState? _innerState;
+    private bool _matched;
 
-    public PhysicalApply(PhysicalOperator outer, LogicalOperator inner, bool optional, Main.BogDatabase? database, uint id)
+    public PhysicalApply(PhysicalOperator outer, LogicalApply apply, Main.BogDatabase? database, uint id)
         : base(PhysicalOperatorType.APPLY, outer, id)
     {
         _outer = outer;
-        _inner = inner;
-        _optional = optional;
+        _apply = apply;
         _database = database;
     }
 
@@ -35,61 +35,73 @@ internal sealed class PhysicalApply : PhysicalOperator
     {
         while (true)
         {
-            if (_innerRows != null && _innerIndex < _innerRows.Count)
+            if (_inner == null)
             {
-                context.RestoreState(ExecutionState.Merge(_outerState!, _innerRows[_innerIndex++]));
+                if (_outerState != null)
+                    context.RestoreState(_outerState);
+                if (!_outer.GetNextTuple(context))
+                    return false;
+
+                _outerState = context.CaptureState();
+                // WITH can drop a name that the pattern introduces again. Projections retain
+                // intermediate slots for ORDER BY, so remove any stale value under that name.
+                var shadowed = false;
+                foreach (var name in _apply.NewVariables)
+                {
+                    shadowed |= context.CurrentVariableIds?.Remove(name) == true;
+                    shadowed |= context.CurrentVariableProperties?.Remove(name) == true;
+                    shadowed |= context.CurrentScalarBindings?.Remove(name) == true;
+                }
+                _inputBindings = shadowed ? context.CaptureState() : _outerState;
+                _inner = new PlanMapper(_database).MapApplyInner(_apply.Inner, _inputBindings);
+                _matched = false;
+            }
+            else if (_innerState != null)
+            {
+                // Downstream operators may have overwritten bindings since our last yield.
+                context.RestoreState(_innerState);
+            }
+
+            while (_inner.GetNextTuple(context))
+            {
+                if (!AgreesOnSharedVariables(context, _outerState!))
+                    continue;
+
+                _matched = true;
+                _innerState = context.CaptureState();
+                context.RestoreState(ExecutionState.Merge(_inputBindings!, _innerState));
                 context.CurrentProjectionRow = null;
                 return true;
             }
 
-            // Hand the outer side back its own last row, not the merged row emitted above.
-            // Operators such as UNWIND update only their own binding on the next pull, so the
-            // previous inner bindings would otherwise leak into the next outer row.
-            if (_outerState != null)
-                context.RestoreState(_outerState);
-            if (!_outer.GetNextTuple(context))
+            _inner = null;
+            _innerState = null;
+            if (_apply.Optional && !_matched)
+            {
+                context.RestoreState(_outerState!);
+                foreach (var name in _apply.NewVariables)
+                {
+                    // An explicit null also distinguishes this variable from a new CREATE target.
+                    (context.CurrentVariableIds ??= new())[name] = null!;
+                    context.CurrentVariableProperties?.Remove(name);
+                    (context.CurrentScalarBindings ??= new())[name] = null;
+                }
+                context.CurrentProjectionRow = null;
+                return true;
+            }
+        }
+    }
+
+    private bool AgreesOnSharedVariables(ExecutionContext context, ExecutionState outer)
+    {
+        foreach (var name in _apply.SharedVariables)
+        {
+            if (outer.CurrentVariableIds?.TryGetValue(name, out var id) != true)
+                continue;
+            if (id == null || context.CurrentVariableIds?.TryGetValue(name, out var innerId) != true || !Equals(id, innerId))
                 return false;
-
-            _outerState = context.CaptureState();
-            _innerRows = RunInner(context, _outerState);
-            _innerIndex = 0;
-
-            if (_innerRows.Count == 0 && _optional)
-            {
-                // OPTIONAL MATCH: keep the outer row; the inner variables stay unbound (null).
-                context.RestoreState(_outerState);
-                context.CurrentProjectionRow = null;
-                _innerRows = null;
-                return true;
-            }
-        }
-    }
-
-    private List<ExecutionState> RunInner(ExecutionContext context, ExecutionState outerState)
-    {
-        var root = new PlanMapper(_database).MapApplyInner(_inner, outerState);
-        var rows = new List<ExecutionState>();
-        context.RestoreState(outerState);
-        while (root.GetNextTuple(context))
-        {
-            var row = context.CaptureState();
-            // A variable bound outside and re-matched inside (MATCH (a) ... MATCH (a)-[]->(b))
-            // must refer to the same entity, as a join on that variable would require.
-            if (AgreesOnSharedVariables(outerState, row))
-                rows.Add(row);
-        }
-        context.RestoreState(outerState);
-        return rows;
-    }
-
-    private static bool AgreesOnSharedVariables(ExecutionState outer, ExecutionState inner)
-    {
-        if (outer.CurrentVariableIds == null || inner.CurrentVariableIds == null)
-            return true;
-
-        foreach (var (name, id) in outer.CurrentVariableIds)
-        {
-            if (inner.CurrentVariableIds.TryGetValue(name, out var innerId) && !Equals(id, innerId))
+            if (outer.CurrentVariableProperties?.GetValueOrDefault(name) is Main.NodeProperties node &&
+                !string.Equals(node.TableName, Main.NodeProperties.Owner(context, name), System.StringComparison.OrdinalIgnoreCase))
                 return false;
         }
         return true;

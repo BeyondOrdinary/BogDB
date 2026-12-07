@@ -99,9 +99,6 @@
       "rows": [
         [
           "EdgeKey { From = 1, To = 2 }"
-        ],
-        [
-          "EdgeKey { From = 1, To = 3 }"
         ]
       ]
     },

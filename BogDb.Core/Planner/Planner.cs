@@ -194,6 +194,7 @@ public sealed class Planner
             if (clause is BoundUpdatingClause update)
             {
                 ApplyPendingFilter();
+                current = BufferCorrelatedReads(current);
                 current = PlanUpdatingClause(update, current);
                 pendingWrites = true;
                 continue;
@@ -212,7 +213,7 @@ public sealed class Planner
                     var optionalPlan = BuildMatchClausePlan(matchClause, preBoundVariables);
                     var left = current ?? new Operator.LogicalSingleRow();
                     current = current != null && ReadsOuterVariables(matchClause)
-                        ? new Operator.LogicalApply(left, optionalPlan, optional: true)
+                        ? new Operator.LogicalApply(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph), optional: true)
                         : BuildOptionalJoinBetween(left, optionalPlan, currentVars, CollectVariables(matchClause.QueryGraph));
                     currentVars.UnionWith(CollectVariables(matchClause.QueryGraph));
                     continue;
@@ -222,7 +223,7 @@ public sealed class Planner
                 {
                     // The pattern reads variables bound by earlier clauses: evaluate it per row.
                     ApplyPendingFilter();
-                    current = new Operator.LogicalApply(current!, BuildMatchClausePlan(matchClause, preBoundVariables), optional: false);
+                    current = new Operator.LogicalApply(current!, BuildMatchClausePlan(matchClause, preBoundVariables), currentVars, CollectVariables(matchClause.QueryGraph), optional: false);
                     currentVars.UnionWith(CollectVariables(matchClause.QueryGraph));
                     continue;
                 }
@@ -305,6 +306,10 @@ public sealed class Planner
                 }
 
                 current = PlanProjectionBody(withClause.ProjectionBody, current);
+                currentVars = withClause.ProjectionBody.ProjectionItems
+                    .Select(item => item.Expression is VariableExpression variable &&
+                        (variable.QueryNode != null || variable.QueryRel != null) ? variable.VariableName : item.ColumnName)
+                    .ToHashSet(StringComparer.Ordinal);
                 if (withClause.WherePredicate != null)
                 {
                     // WHERE after WITH acts as a new filter natively
@@ -325,6 +330,7 @@ public sealed class Planner
             {
                 // UNWIND — creates a LogicalUnwind that iterates the collection and exposes each element via alias
                 current = new Operator.LogicalUnwind(unwindClause.Expression, unwindClause.Alias, current);
+                currentVars.Add(unwindClause.Alias);
             }
             else if (clause is BoundCallSubquery callSubquery)
             {
@@ -332,6 +338,8 @@ public sealed class Planner
                 if (pendingWrites && current != null)
                     current = BufferWrites(current);
                 pendingWrites = callSubquery.BoundInnerQuery.HasUpdates();
+                if (pendingWrites)
+                    current = BufferCorrelatedReads(current);
 
                 // CALL { subquery } — plan the inner query and wrap it
                 var innerPlanner = new Planner(_database);
@@ -367,6 +375,15 @@ public sealed class Planner
 
         return current ?? new Operator.LogicalScanNodeProperty(new NodeExpression("empty"), "", new List<PropertyExpression>());
     }
+
+    // Finish correlated reads before downstream writes can change their remaining matches.
+    private static Operator.LogicalOperator? BufferCorrelatedReads(Operator.LogicalOperator? input)
+        => input != null && HasStreamingApply(input)
+            ? new Operator.LogicalAccumulate(AccumulateType.REGULAR, Array.Empty<Expression>(), null, input)
+            : input;
+
+    private static bool HasStreamingApply(Operator.LogicalOperator op)
+        => op is Operator.LogicalApply || (op is not Operator.LogicalAccumulate && op.Children.Any(HasStreamingApply));
 
     private static Operator.LogicalAccumulate BufferWrites(Operator.LogicalOperator writes)
         => new(AccumulateType.WRITE, Array.Empty<Expression>(), null, writes);
@@ -808,27 +825,9 @@ public sealed class Planner
     private static bool ReadsOuterVariables(BoundMatchClause match)
     {
         var own = CollectVariables(match.QueryGraph);
-        foreach (var part in match.QueryGraph.GetPatternParts())
-        {
-            if (part.HasPathVariableName())
-                own.Add(part.GetPathVariableName());
-        }
-
         var referenced = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var node in match.QueryGraph.GetQueryNodes())
-        {
-            foreach (var (_, value) in node.InlineProperties)
-                CollectReferencedVariables(value, referenced, locals: null);
-            if (node.InlinePropertyBag != null)
-                CollectReferencedVariables(node.InlinePropertyBag, referenced, locals: null);
-        }
-        foreach (var rel in match.QueryGraph.GetQueryRels())
-        {
-            foreach (var (_, value) in rel.InlineProperties)
-                CollectReferencedVariables(value, referenced, locals: null);
-            if (rel.InlinePropertyBag != null)
-                CollectReferencedVariables(rel.InlinePropertyBag, referenced, locals: null);
-        }
+        foreach (var part in match.QueryGraph.GetPatternParts())
+            referenced.UnionWith(ReferencedVariables(part));
         if (match.WherePredicate != null)
             CollectReferencedVariables(match.WherePredicate, referenced, locals: null);
 
@@ -853,6 +852,13 @@ public sealed class Planner
                 CollectReferencedVariables(value, referenced, locals: null);
             if (rel.InlinePropertyBag != null)
                 CollectReferencedVariables(rel.InlinePropertyBag, referenced, locals: null);
+            if (rel.PerHopPredicate != null)
+            {
+                var locals = new HashSet<string>(StringComparer.Ordinal);
+                if (rel.PerHopRelVariable != null) locals.Add(rel.PerHopRelVariable);
+                if (rel.PerHopNodeVariable != null) locals.Add(rel.PerHopNodeVariable);
+                CollectReferencedVariables(rel.PerHopPredicate, referenced, locals);
+            }
         }
         referenced.ExceptWith(CollectVariables(part));
         return referenced;
@@ -860,7 +866,7 @@ public sealed class Planner
 
     /// <summary>
     /// Collects the variables an expression reads. Names bound inside it (lambda parameters,
-    /// quantifier variables) are excluded. Subqueries plan their own correlation.
+    /// quantifier variables) are excluded. Subquery imports also make the enclosing MATCH correlated.
     /// </summary>
     private static void CollectReferencedVariables(Expression expression, HashSet<string> names, HashSet<string>? locals)
     {
@@ -872,6 +878,11 @@ public sealed class Planner
 
         switch (expression)
         {
+            case BoundSubqueryExpression subquery:
+                foreach (var name in CollectExpressionVariableReferences(subquery.BoundQuery, includePatternVariables: true))
+                    if (subquery.OuterScope.Contains(name))
+                        Add(name);
+                break;
             case VariableExpression variable:
                 Add(variable.VariableName);
                 break;
@@ -1052,7 +1063,7 @@ public sealed class Planner
             else
             {
                 current = ReferencedVariables(selectedPart).Overlaps(currentVars)
-                    ? new Operator.LogicalApply(current, partPlan, optional: false)
+                    ? new Operator.LogicalApply(current, partPlan, currentVars, partVars, optional: false)
                     : BuildJoinBetween(current, partPlan, currentVars, partVars);
                 currentVars.UnionWith(partVars);
             }
@@ -1093,6 +1104,8 @@ public sealed class Planner
     private static HashSet<string> CollectVariables(QueryPatternPart part)
     {
         var variables = new HashSet<string>(StringComparer.Ordinal);
+        if (part.HasPathVariableName())
+            variables.Add(part.GetPathVariableName());
         foreach (var node in part.GetNodes())
         {
             if (!string.IsNullOrEmpty(node.VariableName))
@@ -1113,6 +1126,9 @@ public sealed class Planner
     private static HashSet<string> CollectVariables(QueryGraph graph)
     {
         var variables = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var part in graph.GetPatternParts())
+            if (part.HasPathVariableName())
+                variables.Add(part.GetPathVariableName());
         foreach (var node in graph.GetQueryNodes())
         {
             if (!string.IsNullOrEmpty(node.VariableName))
@@ -1298,6 +1314,9 @@ public sealed class Planner
     {
         switch (op)
         {
+            case Operator.LogicalApply apply:
+                CollectLogicalPlanVariablesRecursive(apply.Inner, variables);
+                break;
             case Operator.LogicalScanNodeProperty scan:
                 if (!string.IsNullOrEmpty(scan.Node.VariableName))
                     variables.Add(scan.Node.VariableName);
@@ -1342,7 +1361,7 @@ public sealed class Planner
     /// This includes WHERE predicates in reading clauses, which may reference
     /// outer-scope variables via correlated references.
     /// </summary>
-    private static HashSet<string> CollectExpressionVariableReferences(BoundRegularQuery query)
+    private static HashSet<string> CollectExpressionVariableReferences(BoundRegularQuery query, bool includePatternVariables = false)
     {
         var vars = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
@@ -1350,43 +1369,18 @@ public sealed class Planner
             var sq = query.GetSingleQuery(i);
             foreach (var clause in sq.Clauses)
             {
-                if (clause is BoundMatchClause matchClause && matchClause.WherePredicate != null)
-                    CollectExpressionVariableReferencesRecursive(matchClause.WherePredicate, vars);
+                if (clause is BoundMatchClause matchClause)
+                {
+                    if (includePatternVariables)
+                        vars.UnionWith(CollectVariables(matchClause.QueryGraph));
+                    foreach (var part in matchClause.QueryGraph.GetPatternParts())
+                        vars.UnionWith(ReferencedVariables(part));
+                    if (matchClause.WherePredicate != null)
+                        CollectReferencedVariables(matchClause.WherePredicate, vars, locals: null);
+                }
             }
         }
         return vars;
-    }
-
-    private static void CollectExpressionVariableReferencesRecursive(Expression expr, HashSet<string> vars)
-    {
-        switch (expr)
-        {
-            case VariableExpression varExpr:
-                if (!string.IsNullOrEmpty(varExpr.VariableName))
-                    vars.Add(varExpr.VariableName);
-                break;
-
-            case PropertyExpression propExpr:
-                if (!string.IsNullOrEmpty(propExpr.NodeVariableName))
-                    vars.Add(propExpr.NodeVariableName);
-                break;
-
-            case BoundBooleanExpression boolExpr:
-                CollectExpressionVariableReferencesRecursive(boolExpr.Left, vars);
-                if (boolExpr.Right != null)
-                    CollectExpressionVariableReferencesRecursive(boolExpr.Right, vars);
-                break;
-
-            case BoundComparisonExpression cmpExpr:
-                CollectExpressionVariableReferencesRecursive(cmpExpr.Left, vars);
-                CollectExpressionVariableReferencesRecursive(cmpExpr.Right, vars);
-                break;
-
-            case BoundFunctionExpression funcExpr:
-                foreach (var arg in funcExpr.Arguments)
-                    CollectExpressionVariableReferencesRecursive(arg, vars);
-                break;
-        }
     }
 
     private static Operator.LogicalOperator PlanUpdatingClause(BoundUpdatingClause clause, Operator.LogicalOperator? current)
@@ -1492,6 +1486,9 @@ public sealed class Planner
             var current = stack.Pop();
             switch (current)
             {
+                case Operator.LogicalApply apply:
+                    stack.Push(apply.Inner);
+                    break;
                 case Operator.LogicalTraverseRel traverseRel:
                     if (!string.IsNullOrEmpty(traverseRel.QueryRel.VariableName))
                         relVars.Add(traverseRel.QueryRel.VariableName);
@@ -2110,7 +2107,12 @@ public sealed class Planner
             rel.InlinePropertyBag,
             rel.LowerBound,
             rel.UpperBound,
-            rel.PathVariableName);
+            rel.PathVariableName)
+        {
+            PerHopPredicate = rel.PerHopPredicate,
+            PerHopRelVariable = rel.PerHopRelVariable,
+            PerHopNodeVariable = rel.PerHopNodeVariable
+        };
     }
 
     private static BogDb.Core.Parser.ArrowDirection ReverseArrowDirection(

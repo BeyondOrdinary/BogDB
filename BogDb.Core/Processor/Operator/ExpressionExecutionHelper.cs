@@ -45,6 +45,9 @@ internal static class ExpressionExecutionHelper
                 : null;
         }
 
+        if (context.CurrentVariableIds?.TryGetValue(property.NodeVariableName, out var id) == true && id == null)
+            return null;
+
         // Fallback: after a WITH aggregation the node variable goes out of scope; the property
         // value was captured in CurrentScalarBindings by PhysicalAggregate (e.g. "dept" → "Eng").
         if (context.CurrentScalarBindings != null &&

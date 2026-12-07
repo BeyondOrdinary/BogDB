@@ -310,8 +310,7 @@ public sealed class PlanMapper
     private PhysicalOperator MapLogicalApplyToPhysical(Planner.Operator.LogicalApply logicalOperator)
         => new PhysicalApply(
             MapOperator(logicalOperator.GetChild(0)),
-            logicalOperator.Inner,
-            logicalOperator.Optional,
+            logicalOperator,
             _database,
             GetNextOperatorID());
 
