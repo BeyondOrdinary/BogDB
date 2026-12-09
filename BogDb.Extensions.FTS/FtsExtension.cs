@@ -516,23 +516,11 @@ internal sealed class CreateFtsIndexTableFunction : ITableFunction
 
         var definition = new FtsIndexDefinition(tableName, indexName, props, k1, b);
 
-        // Build the inverted index from current table data. Scan failures (e.g. an invalid table or
-        // property) are surfaced as a result-row error, matching the rest of this function.
-        FtsIndex? index = null;
-        string? buildError = null;
-        try { index = _ext.BuildAndRegister(_db, definition); }
-        catch (Exception ex) { buildError = ex.Message; }
-
-        if (buildError != null)
-        {
-            yield return Error(buildError);
-            yield break;
-        }
-
+        var index = _ext.BuildAndRegister(_db, definition);
         _ext.SaveDefinitions(_db);
         yield return new Dictionary<string, object?>
         {
-            ["result"] = $"FTS index '{indexName}' created on {tableName}({string.Join(", ", props)}) with {index!.DocumentCount} documents, {index.TermCount} unique terms"
+            ["result"] = $"FTS index '{indexName}' created on {tableName}({string.Join(", ", props)}) with {index.DocumentCount} documents, {index.TermCount} unique terms"
         };
     }
 

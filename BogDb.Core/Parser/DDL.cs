@@ -20,10 +20,13 @@ public class CreateTableInfo
     public string TableName { get; }
     public IReadOnlyList<DeclaredColumnDefinition> PropertyDefinitions { get; }
 
-    public CreateTableInfo(string tableName, List<DeclaredColumnDefinition> properties)
+    public bool IfNotExists { get; }
+
+    public CreateTableInfo(string tableName, List<DeclaredColumnDefinition> properties, bool ifNotExists = false)
     {
         TableName = tableName;
         PropertyDefinitions = properties;
+        IfNotExists = ifNotExists;
     }
 }
 

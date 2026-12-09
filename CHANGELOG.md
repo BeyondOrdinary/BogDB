@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Concurrent scans, direct reads, graph algorithms, and full-text and vector searches use the reader’s transaction snapshot while another connection changes data.
 - A failed schema commit takes the open database handle out of service. Close it and reopen the database before continuing. Extension index definitions now commit atomically with the catalog. Existing FTS and vector definition files are read until the first change to that extension's indexes.
 - DDL inside an explicit transaction now raises an error. Run table, sequence and index DDL as its own statement outside the transaction. Other work in the open transaction can still commit or roll back.
+- Duplicate Cypher node and relationship table creation now fails unless `IF NOT EXISTS` is specified. Creating an FTS index on a missing property reports a query error.
 - A commit succeeds once its WAL record is flushed. If the checkpoint that follows fails, the commit still reports success and the checkpoint stays pending; later commits, `Checkpoint()` and close retry it. An explicit `Checkpoint()` still throws the storage error. Read `CheckpointStatus` to detect a checkpoint that keeps failing.
 - Database-level catalog calls such as `BogDatabase.CreateIndex` no longer fail while another connection has a read transaction open. While another connection has a write in progress, including a short auto-commit write, they fail immediately with an error naming that cause. Retry once the write finishes.
 - File-backed writes sync the graph log once per transaction before publishing its WAL commit marker. This reduces the cost of bulk inserts.
@@ -47,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   NuGet picks the right one for the consuming project. The test suite runs on both.
 
 ### Changed
+
+- Duplicate Cypher node and relationship table creation now fails unless `IF NOT EXISTS` is specified. Creating an FTS index on a missing property reports a query error.
 
 Behavior-affecting — review before upgrading:
 
@@ -254,6 +257,8 @@ each covered by a regression test in `BogDb.Tests/Adversarial/AdversarialFinding
 `F##` tags below are those tests).
 
 ### Changed
+
+- Duplicate Cypher node and relationship table creation now fails unless `IF NOT EXISTS` is specified. Creating an FTS index on a missing property reports a query error.
 
 Behavior-affecting corrections — review before upgrading:
 
