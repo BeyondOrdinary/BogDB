@@ -69,11 +69,10 @@ public sealed class BogConnection : IDisposable
         if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
-        ClientContext.Commit();
-        _database.PersistState();
+        ClientContext.CommitAndCheckpoint();
         
         // In a full implementation, we flush WAL and update Catalog isolation version
-        _database.Catalog.IncrementVersion();
+        _database.Catalog.InvalidateQueryCache();
         _database.MetricsRegistry.RecordCommit();
     }
 
@@ -110,9 +109,8 @@ public sealed class BogConnection : IDisposable
 
             if (startedLocalTransaction)
             {
-                ClientContext.Commit();
-                _database.PersistState();
-                _database.Catalog.IncrementVersion();
+                ClientContext.CommitAndCheckpoint();
+                _database.Catalog.InvalidateQueryCache();
                 _database.MetricsRegistry.RecordCommit();
             }
         }
@@ -138,9 +136,8 @@ public sealed class BogConnection : IDisposable
         if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
-        ClientContext.Commit();
-        _database.PersistState();
-        _database.Catalog.IncrementVersion();
+        ClientContext.CommitAndCheckpoint();
+        _database.Catalog.InvalidateQueryCache();
         _database.MetricsRegistry.RecordCommit();
     }
 
@@ -384,8 +381,7 @@ public sealed class BogConnection : IDisposable
             {
                 if (startedLocalTransaction)
                 {
-                    ClientContext.Commit();
-                    _database.PersistState();
+                    ClientContext.CommitAndCheckpoint();
                     startedLocalTransaction = false;
                 }
 
@@ -424,8 +420,7 @@ public sealed class BogConnection : IDisposable
 
                 if (startedLocalTransaction)
                 {
-                    ClientContext.Commit();
-                    _database.PersistState();
+                    ClientContext.CommitAndCheckpoint();
                     startedLocalTransaction = false;
                 }
 
@@ -461,8 +456,7 @@ public sealed class BogConnection : IDisposable
 
             if (startedLocalTransaction)
             {
-                ClientContext.Commit();
-                _database.PersistState();
+                ClientContext.CommitAndCheckpoint();
                 startedLocalTransaction = false;
             }
 
@@ -561,8 +555,7 @@ public sealed class BogConnection : IDisposable
                         : BogDb.Core.Transaction.TransactionType.WRITE);
                     break;
                 case TransactionCommand.COMMIT:
-                    ClientContext.Commit();
-                    _database.PersistState();
+                    ClientContext.CommitAndCheckpoint();
                     _database.MetricsRegistry.RecordCommit();
                     break;
                 case TransactionCommand.ROLLBACK:
@@ -1266,6 +1259,7 @@ public sealed class BogConnection : IDisposable
         _database.NodeTables[tableName] = table;
         
         _database.StorageManager.GetWAL().LogCreateTableRecord(checked((uint)entry.TableID), entry);
+        transaction.LoggedSchemaChanges++;
     }
 
     public void EnsureRelTable(string tableName, string fromTable, string toTable)
@@ -1301,6 +1295,7 @@ public sealed class BogConnection : IDisposable
         _database.RelTables[tableName] = table;
         
         _database.StorageManager.GetWAL().LogCreateTableRecord(checked((uint)entry.TableID), entry);
+        transaction.LoggedSchemaChanges++;
     }
 
     public void UpsertNode(string tableName, object id, Dictionary<string, object> properties)

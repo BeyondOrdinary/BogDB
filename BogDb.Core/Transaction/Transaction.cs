@@ -74,6 +74,8 @@ public sealed class Transaction
     public ulong RecoveryWalOffset { get; private set; }
     public ulong RecoveryGraphLogOffset { get; private set; }
 
+    internal ulong LoggedSchemaChanges { get; set; }
+
     // Flags
     public bool ForceCheckpoint { get; private set; }
 

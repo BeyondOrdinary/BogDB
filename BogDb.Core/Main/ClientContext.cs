@@ -19,6 +19,7 @@ namespace BogDb.Core.Main;
 public sealed class ClientContext : IDisposable
 {
     private readonly BogConnection _connection;
+    private ulong _catalogVersionAtStart;
     public Transaction.Transaction ActiveTransaction { get; private set; }
     internal QueryMetricsContext? CurrentQueryMetrics { get; set; }
     
@@ -35,6 +36,7 @@ public sealed class ClientContext : IDisposable
         if (ActiveTransaction != null)
             throw new InvalidOperationException("Transaction already active.");
         ActiveTransaction = _connection.Database.TransactionManager.BeginTransaction(this, type);
+        _catalogVersionAtStart = _connection.Database.Catalog.SchemaVersion;
     }
 
     public void Commit()
@@ -44,6 +46,21 @@ public sealed class ClientContext : IDisposable
             _connection.Database.TransactionManager.Commit(this, ActiveTransaction);
             ActiveTransaction = null;
         }
+    }
+
+    internal void CommitAndCheckpoint()
+    {
+        var db = _connection.Database;
+        // Some non-transactional catalog changes (notably ALTER) have no WAL redo.
+        // Their existing checkpoint error is meaningful: a marker alone cannot recover them.
+        if (ActiveTransaction is not { } tx) return;
+        bool requiresCatalogSnapshot = !tx.IsReadOnly() &&
+            db.Catalog.SchemaVersion - _catalogVersionAtStart != tx.LoggedSchemaChanges;
+        db.TransactionManager.Commit(this, tx, () =>
+        {
+            ActiveTransaction = null;
+            db.CheckpointAfterCommit(requiresCatalogSnapshot);
+        });
     }
 
     public void Rollback()
