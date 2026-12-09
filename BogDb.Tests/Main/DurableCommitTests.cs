@@ -25,7 +25,7 @@ public sealed class DurableCommitTests
         var path = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            using var db = BogDatabase.Open(path);
+            using var db = BogDatabase.Open(path, new BogDatabaseOptions().WithCheckpointThresholdBytes(0));
             using var conn = new BogConnection(db);
             const string create = "CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))";
             if (drop) Ok(conn, create);
@@ -50,7 +50,7 @@ public sealed class DurableCommitTests
         var path = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            using var db = BogDatabase.Open(path);
+            using var db = BogDatabase.Open(path, new BogDatabaseOptions().WithCheckpointThresholdBytes(0));
             using var conn = new BogConnection(db);
             Ok(conn, "CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
             var blocker = Directory.CreateDirectory(Path.Combine(path, "catalog.bin.tmp"));
@@ -127,7 +127,7 @@ public sealed class DurableCommitTests
         var path = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            using (var db = BogDatabase.Open(path))
+            using (var db = BogDatabase.Open(path, new BogDatabaseOptions().WithCheckpointThresholdBytes(0)))
             using (var conn = new BogConnection(db))
             {
                 Ok(conn, "CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");

@@ -43,7 +43,7 @@ internal static class ColumnarTableSerializer
 
         WriteNodeSection(writer, nodeTables);
         WriteRelSection(writer, relTables);
-        if (replayPosition.Offset > 0 || replayPosition.WalOffset > 0)
+        if (replayPosition.Generation != Guid.Empty)
         {
             writer.Write(ReplayPositionMagic);
             writer.Write(replayPosition.Generation.ToByteArray());

@@ -156,7 +156,7 @@ public class FtsExtension : IExtension
         }
     }
 
-    private const int IndexFileVersion = 1;
+    private const int IndexFileVersion = 2;
 
     /// <summary>
     /// Persists every fresh (fingerprint-current) inverted index at checkpoint, each stamped with the table's
@@ -184,6 +184,7 @@ public class FtsExtension : IExtension
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         using var writer = new BinaryWriter(stream);
         writer.Write(IndexFileVersion);
+        writer.Write(database.GraphSnapshotVersion ?? string.Empty);
         writer.Write(fresh.Count);
         foreach (var (definition, index, stamp) in fresh)
         {
@@ -219,7 +220,8 @@ public class FtsExtension : IExtension
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = new BinaryReader(stream);
-        if (stream.Length == 0 || reader.ReadInt32() != IndexFileVersion)
+        if (stream.Length == 0 || reader.ReadInt32() != IndexFileVersion ||
+            reader.ReadString() != database.GraphSnapshotVersion)
             return;
 
         var count = reader.ReadInt32();

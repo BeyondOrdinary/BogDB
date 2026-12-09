@@ -11,6 +11,17 @@ public sealed class BogDatabaseOptions
 
     public long BufferPoolSizeBytes { get; private set; } = DefaultBufferPoolSizeBytes;
     public long MaxMappedDatabaseSizeBytes { get; private set; } = DefaultMaxMappedDatabaseSizeBytes;
+    public const long DefaultCheckpointThresholdBytes = 16 * 1024 * 1024;
+    /// <summary>Combined WAL and graph-log bytes that trigger an automatic checkpoint after a write.</summary>
+    public long CheckpointThresholdBytes { get; private set; } = DefaultCheckpointThresholdBytes;
+
+    public BogDatabaseOptions WithCheckpointThresholdBytes(long bytes)
+    {
+        if (bytes < 0) throw new ArgumentOutOfRangeException(nameof(bytes));
+        CheckpointThresholdBytes = bytes;
+        return this;
+    }
+
     public bool ReadOnly { get; private set; }
     public bool ReadCommittedRecoveryState { get; private set; }
 
@@ -48,6 +59,7 @@ public sealed class BogDatabaseOptions
         => new BogDatabaseOptions()
             .WithBufferPoolSizeBytes(BufferPoolSizeBytes)
             .WithMaxMappedDatabaseSizeBytes(MaxMappedDatabaseSizeBytes)
+            .WithCheckpointThresholdBytes(CheckpointThresholdBytes)
             .WithReadOnly(ReadOnly)
             .WithReadCommittedRecoveryState(ReadCommittedRecoveryState);
 }

@@ -65,7 +65,7 @@ public sealed class ClientContext : IDisposable
         db.TransactionManager.Commit(this, tx, () =>
         {
             ActiveTransaction = null;
-            db.CheckpointAfterCommit(requiresCatalogSnapshot);
+            if (!tx.IsReadOnly()) db.CheckpointAfterCommit(requiresCatalogSnapshot);
         });
     }
 

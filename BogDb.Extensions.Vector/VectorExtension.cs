@@ -225,7 +225,7 @@ namespace BogDb.Extensions.Vector
                 return (graph, nodeIdMap);
 
             var primaryKey = ResolvePrimaryKeyName(entry);
-            foreach (var row in database.EnumerateNodeRows(definition.TableName))
+            foreach (var row in database.EnumerateVisibleNodeRows(definition.TableName, null))
             {
                 var properties = row.Value;
                 if (!properties.TryGetValue(definition.PropertyName, out var embeddingValue) || embeddingValue is null)
@@ -375,7 +375,7 @@ namespace BogDb.Extensions.Vector
             }
         }
 
-        private const int GraphFileVersion = 1;
+        private const int GraphFileVersion = 2;
 
         /// <summary>
         /// Persists every fresh (fingerprint-current) HNSW graph to disk at checkpoint, each stamped with the
@@ -404,6 +404,7 @@ namespace BogDb.Extensions.Vector
             using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
             using var writer = new BinaryWriter(stream);
             writer.Write(GraphFileVersion);
+            writer.Write(database.GraphSnapshotVersion ?? string.Empty);
             writer.Write(fresh.Count);
             foreach (var (definition, graph, stamp) in fresh)
             {
@@ -439,7 +440,8 @@ namespace BogDb.Extensions.Vector
 
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var reader = new BinaryReader(stream);
-            if (stream.Length == 0 || reader.ReadInt32() != GraphFileVersion)
+            if (stream.Length == 0 || reader.ReadInt32() != GraphFileVersion ||
+                reader.ReadString() != database.GraphSnapshotVersion)
                 return;
 
             var count = reader.ReadInt32();

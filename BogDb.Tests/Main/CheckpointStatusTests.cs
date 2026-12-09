@@ -32,7 +32,7 @@ public class CheckpointStatusTests
         var path = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            using var db = BogDatabase.Open(path);
+            using var db = BogDatabase.Open(path, new BogDatabaseOptions().WithCheckpointThresholdBytes(0));
             using var conn = new BogConnection(db);
             Assert.True(conn.Query("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))").IsSuccess);
             var previous = db.CheckpointStatus;
