@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Database-level catalog calls such as `BogDatabase.CreateIndex` no longer fail while another connection has a read transaction open. While another connection has a write in progress, including a short auto-commit write, they fail immediately with an error naming that cause. Retry once the write finishes.
 - File-backed writes sync the graph log once per transaction before publishing its WAL commit marker. This reduces the cost of bulk inserts.
 - Equality filters and inline patterns can seek a declared primary key. EXPLAIN identifies primary-key lookups for reads and writes.
+- Opening a database appends checkpointed column values directly. Replaying a deletion trims the removed row’s version entries without scanning every row in the column.
 - File-backed reads skip checkpointing. Writes checkpoint when the combined WAL and graph log reach 16 MiB, on explicit checkpoint, or on close. Configure the threshold with `WithCheckpointThresholdBytes`. Unlogged catalog changes still publish their required snapshot immediately. Repeated checkpoints reuse column overflow pages.
 
 ### Fixed

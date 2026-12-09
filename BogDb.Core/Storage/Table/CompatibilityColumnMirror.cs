@@ -30,6 +30,37 @@ internal sealed class CompatibilityColumnMirror
         ApplyValues(rowIndex, rowCount, properties);
     }
 
+    // A recovered row already has its committed values. Append them once so chunk
+    // statistics and MVCC baselines can be maintained incrementally.
+    public void AppendCommittedRow(int rowCount, Dictionary<string, object> properties)
+    {
+        if (!properties.Comparer.Equals(StringComparer.OrdinalIgnoreCase))
+        {
+            var values = new Dictionary<string, object>(properties.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in properties) values[name] = value;
+            properties = values;
+        }
+        foreach (var name in properties.Keys)
+        {
+            if (!_columns.ContainsKey(name))
+            {
+                var column = new List<object?>(rowCount);
+                for (int i = 1; i < rowCount; i++) column.Add(null);
+                _columns.Add(name, column);
+            }
+            if (!_columnStores.ContainsKey(name))
+            {
+                var store = _columnFactory?.CreateColumn(name) ?? new Column(name);
+                for (int i = 1; i < rowCount; i++) store.Append(null);
+                _columnStores.Add(name, store);
+            }
+        }
+        foreach (var (name, column) in _columns)
+            column.Add(properties.GetValueOrDefault(name));
+        foreach (var (name, store) in _columnStores)
+            store.AppendCommitted(properties.GetValueOrDefault(name), VersionInfo.AlwaysInsertedVersion);
+    }
+
     public void OverwriteRow(int rowIndex, int rowCount, Dictionary<string, object> properties)
     {
         foreach (var column in _columns.Values)
