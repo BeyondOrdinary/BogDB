@@ -14,7 +14,7 @@ namespace BogDb.Core.Function.Gds;
 ///
 /// After running:
 ///   CALL pagerank() YIELD *
-/// the results are cached in <see cref="PhysicalGdsCall"/>'s static result store,
+/// the results are cached on the executing connection,
 /// and these scalar functions can retrieve per-node values from that cache:
 ///   RETURN pagerank_score('0:0')
 ///
@@ -45,16 +45,25 @@ public static class GdsFunctions
     /// </summary>
     public static void SetDatabaseContext(BogDatabase db) => _db = db;
 
-    internal static IDisposable EnterDatabaseContext(BogDatabase database)
+    [ThreadStatic] private static GdsResultCache? _results;
+    internal static GdsResultCache? CurrentResults => _results;
+
+    internal static IDisposable EnterDatabaseContext(BogConnection connection)
     {
         var previous = _db;
-        _db = database;
-        return new DatabaseContext(previous);
+        var previousResults = _results;
+        _db = connection.Database;
+        _results = connection.GdsResults;
+        return new DatabaseContext(previous, previousResults);
     }
 
-    private sealed class DatabaseContext(BogDatabase? previous) : IDisposable
+    private sealed class DatabaseContext(BogDatabase? previous, GdsResultCache? previousResults) : IDisposable
     {
-        public void Dispose() => _db = previous;
+        public void Dispose()
+        {
+            _db = previous;
+            _results = previousResults;
+        }
     }
 
     public static void Register(Dictionary<string, Func<object?[], object?>> funcs)
@@ -155,10 +164,7 @@ public static class GdsFunctions
         };
 
         // ── k_hop_count(nodeId, k?) ────────────────────────────────────────────
-        // k_hop stores scalar = reachable node count for given source.
-        // After CALL k_hop() the cache contains per-(source,target) rows;
-        // GetLastScalar returns the count column for the source node id directly
-        // if the algorithm stored it, otherwise we do a live BFS count.
+        // Each cached source stores the count of reachable nodes from that run.
         funcs["k_hop_count"] = args =>
         {
             if (args.Length < 1 || args[0] == null) return 0L;
@@ -225,7 +231,7 @@ public static class GdsFunctions
 
     // ── Node ID parsing ───────────────────────────────────────────────────────
 
-    private static NodeId? ParseNodeId(object? value)
+    internal static NodeId? ParseNodeId(object? value)
     {
         if (value == null) return null;
         if (value is long l)  return new NodeId((ulong)l, 0);

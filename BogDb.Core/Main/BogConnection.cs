@@ -283,7 +283,7 @@ public sealed class BogConnection : IDisposable
         // P1-053: wire DB catalog into scalar table-function stubs.
         Function.Table.TableFunctions.SetCatalogContext(_database);
         // Wire DB into GDS scalar functions (node_degree, has_path, graph_density, k_hop_count).
-        using var graphContext = Function.Gds.GdsFunctions.EnterDatabaseContext(_database);
+        using var graphContext = Function.Gds.GdsFunctions.EnterDatabaseContext(this);
 
         var trimmed = query.Trim();
 
@@ -1058,7 +1058,7 @@ public sealed class BogConnection : IDisposable
         try
         {
             using var schemaRead = ReadSchema();
-            var op   = new PhysicalGdsCall(_database, algoName, opts, GetReadSnapshot());
+            var op   = new PhysicalGdsCall(_database, algoName, opts, GetReadSnapshot(), GdsResults);
             var cols = op.OutputColumns;
             var rows = new List<Dictionary<string, object?>>();
             while (op.Next(out var row)) rows.Add(row);
@@ -1632,6 +1632,8 @@ public sealed class BogConnection : IDisposable
         return true;
     }
 
+    internal GdsResultCache GdsResults { get; } = new();
+
     public void Dispose()
     {
         // Roll back any transaction still open at dispose time. Without this, disposing a connection with
@@ -1645,6 +1647,7 @@ public sealed class BogConnection : IDisposable
             catch { /* releasing the slot is best-effort; Dispose cannot propagate an exception */ }
         }
 
+        GdsResults.Clear();
         ClientContext.Dispose();
     }
 

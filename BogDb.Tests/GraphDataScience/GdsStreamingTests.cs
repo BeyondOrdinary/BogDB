@@ -334,7 +334,7 @@ public class GdsStreamingTests
             while (op.Next(out _)) { }  // exhaust stream
 
             // After running, scalar cache should have a value for node 0:0
-            var v = PhysicalGdsCall.GetLastScalar("wcc", new NodeId(0, 0));
+            var v = op.GetScalar(new NodeId(0, 0));
             Assert.NotNull(v);
         }
     }
