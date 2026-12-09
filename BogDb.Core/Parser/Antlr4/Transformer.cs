@@ -137,7 +137,7 @@ public class Transformer
                 props.Add(new DeclaredColumnDefinition(keyName, typeName));
             }
         }
-        return new CreateNodeTable(new CreateTableInfo(tableName, props));
+        return new CreateNodeTable(new CreateTableInfo(tableName, props, ctx.kU_IfNotExists() != null));
     }
 
     private CreateRelTable TransformCreateRelTable(CypherParser.KU_CreateRelTableContext ctx)
@@ -160,7 +160,7 @@ public class Transformer
             }
         }
 
-        return new CreateRelTable(new CreateTableInfo(tableName, props), srcTable, dstTable);
+        return new CreateRelTable(new CreateTableInfo(tableName, props, ctx.kU_IfNotExists() != null), srcTable, dstTable);
     }
 
     private Statement TransformDrop(CypherParser.KU_DropContext ctx)

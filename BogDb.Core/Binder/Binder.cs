@@ -124,6 +124,10 @@ public class Binder
 
     private BoundCreateTableBase BindCreateTable(DdlStatement createTable)
     {
+        if (createTable is CreateNodeTable { Info.IfNotExists: false } or CreateRelTable { Info.IfNotExists: false } &&
+            _catalog.ContainsTable(null, createTable.TableName))
+            throw new InvalidOperationException($"Table '{createTable.TableName}' already exists.");
+
         if (createTable is CreateNodeTable nodeTable)
         {
             var props = new List<BoundColumnDefinition>();
