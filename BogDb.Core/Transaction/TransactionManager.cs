@@ -37,6 +37,9 @@ namespace BogDb.Core.Transaction
             _prepareNextWriter = prepareNextWriter;
             _lastTransactionID = Transaction.START_TRANSACTION_ID;
             _lastTimestamp = 1;
+            // Writable recovery retains committed WAL until the next checkpoint.
+            if (storageManager.GetWAL().GetFileSize() != 0)
+                _checkpointStatus = new(true, null, null);
         }
 
         public Transaction BeginTransaction(ClientContext clientContext, TransactionType type)
@@ -117,7 +120,8 @@ namespace BogDb.Core.Transaction
                             throw;
                         }
 
-                        CheckpointPending = !_storageManager.IsInMemory;
+                        if (!_storageManager.IsInMemory && !_checkpointStatus.IsPending)
+                            _checkpointStatus = _checkpointStatus with { IsPending = true };
                         transaction.Commit(++_lastTimestamp);
                         transaction.CommitVersionedChanges();
                         var shouldCheckpoint = transaction.ForceCheckpoint; // Emulate Checkpointer::canAutoCheckpoint
@@ -166,7 +170,8 @@ namespace BogDb.Core.Transaction
             }
         }
 
-        internal bool CheckpointPending { get; private set; }
+        private volatile CheckpointStatus _checkpointStatus = new(false, null, null);
+        internal CheckpointStatus CheckpointStatus => _checkpointStatus;
 
         internal bool TryPersistSnapshot(Action persist, bool afterCommit = false)
         {
@@ -177,14 +182,15 @@ namespace BogDb.Core.Transaction
                 try
                 {
                     persist();
-                    CheckpointPending = false;
+                    _checkpointStatus = new(false, null, DateTimeOffset.UtcNow);
                     return true;
                 }
-                catch (Exception ex) when (afterCommit && ex is not OutOfMemoryException)
+                catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
                     // The commit is durable. Explicit CHECKPOINT still surfaces storage
                     // errors; subsequent commits and close retry the snapshot.
-                    CheckpointPending = true;
+                    _checkpointStatus = new(true, ex.Message, _checkpointStatus.LastSucceededUtc);
+                    if (!afterCommit) throw;
                     System.Diagnostics.Trace.TraceWarning($"Checkpoint pending: {ex.Message}");
                     return false;
                 }
