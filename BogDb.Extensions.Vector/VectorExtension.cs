@@ -217,7 +217,7 @@ namespace BogDb.Extensions.Vector
             var graph = new HnswGraph(
                 m: definition.Mu,
                 efConstruction: definition.Efc,
-                distanceFunc: ResolveDistance(definition.Metric));
+                distanceFunc: ResolveDistance(definition.Metric), cosine: definition.Metric == "cosine");
 
             var rows = VectorSnapshotIndex.Read(database, definition, snapshot, out _);
             foreach (var row in rows)
@@ -229,7 +229,7 @@ namespace BogDb.Extensions.Vector
         internal static Func<float[], float[], double> ResolveDistance(string metric) => metric switch
         {
             "cosine" => (a, b) => 1.0 - SimilaritySearch.CosineSimilarity(a, b),
-            "dotproduct" => (a, b) => -Convert.ToDouble(VectorScalarFunctions.InnerProduct(new object?[] { a, b })),
+            "dotproduct" => (a, b) => VectorMetric.Distance("dotproduct", a, b),
             _ => (a, b) =>
             {
                 var sum = 0.0;
@@ -342,7 +342,7 @@ namespace BogDb.Extensions.Vector
             }
         }
 
-        private const int GraphFileVersion = 2;
+        private const int GraphFileVersion = 3;
 
         /// <summary>
         /// Persists every fresh (fingerprint-current) HNSW graph to disk at checkpoint, each stamped with the
@@ -420,7 +420,7 @@ namespace BogDb.Extensions.Vector
                 if (_definitions.TryGetValue(BuildKey(tableName, indexName), out var definition))
                 {
                     var graph = HnswGraph.ReadFrom(reader, definition.Mu, definition.Efc,
-                        HnswIndexBuilder.ResolveDistance(definition.Metric));
+                        HnswIndexBuilder.ResolveDistance(definition.Metric), cosine: definition.Metric == "cosine");
 
                     try
                     {

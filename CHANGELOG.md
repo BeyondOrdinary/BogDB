@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HNSW construction and search retain the closest beam candidates. Existing vector index files rebuild from table rows on open. Spatial index maintenance builds replacement trees outside transaction commits.
+
 - Deleting a node removes its incident relationship rows. Relationships created in multi-connection tables retain both endpoint table identities across checkpoint and recovery.
 
 - Graph algorithms resolve relationship endpoints against visible node keys and preserve node offsets across deletions in the query snapshot.

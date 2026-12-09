@@ -644,8 +644,10 @@ namespace BogDb.Tests.Extension
             Assert.Equal("keep", after.GetNext().GetString(1));
         }
 
-        [Fact]
-        public void Reopen_RestoresPersistedHnswGraphFromDisk()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Reopen_RestoresOrRebuildsPersistedGraph(bool legacyGraph)
         {
             var path = Path.Combine(Path.GetTempPath(), $"bogdb-vec-persist-{Guid.NewGuid():N}");
             Directory.CreateDirectory(path);
@@ -675,6 +677,8 @@ namespace BogDb.Tests.Extension
                 var graphFile = Path.Combine(path, "extensions", "vector.graphs.bin");
                 Assert.True(File.Exists(graphFile));
                 Assert.True(new FileInfo(graphFile).Length > 0);
+                // The incompatible graph must be discarded before reading its payload.
+                if (legacyGraph) File.WriteAllBytes(graphFile, BitConverter.GetBytes(2));
 
                 using (var reopened = BogDatabase.Open(path))
                 {
