@@ -454,7 +454,7 @@ public sealed class PlanMapper
     {
         var left = MapOperator(logicalOperator.GetChild(0));
         var right = MapOperator(logicalOperator.GetChild(1));
-        return new CrossProduct(left, right, GetNextOperatorID());
+        return new CrossProduct(left, right, GetNextOperatorID()) { DisjointScopes = logicalOperator.DisjointScopes };
     }
 
     private PhysicalOperator MapLogicalOptionalJoinToPhysical(LogicalOptionalJoin logicalOperator)

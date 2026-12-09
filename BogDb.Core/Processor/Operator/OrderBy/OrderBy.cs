@@ -603,7 +603,9 @@ public sealed class OrderBy : PhysicalOperator
                 return;
             }
 
-            writer.Write(dictionary is Main.NodeProperties node ? node.TableName : string.Empty);
+            var node = dictionary as Main.NodeProperties;
+            writer.Write(node?.TableName ?? string.Empty);
+            if (node != null) WriteValue(writer, node.NodeId);
             var items = new List<KeyValuePair<string, object?>>();
             foreach (var pair in dictionary)
             {
@@ -628,10 +630,11 @@ public sealed class OrderBy : PhysicalOperator
             }
 
             string owner = reader.ReadString();
+            var nodeId = owner.Length == 0 ? null : ReadValue(reader);
             var count = reader.ReadInt32();
             var result = owner.Length == 0
                 ? new Dictionary<string, object>(count, StringComparer.Ordinal)
-                : new Main.NodeProperties(owner, count);
+                : new Main.NodeProperties(owner, count) { NodeId = nodeId };
             for (var i = 0; i < count; i++)
             {
                 var key = reader.ReadString();
