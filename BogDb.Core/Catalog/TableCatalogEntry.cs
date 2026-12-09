@@ -27,12 +27,22 @@ public abstract class TableCatalogEntry : CatalogEntry
         _propertyCollection = new PropertyDefinitionCollection();
     }
 
+    internal override void AttachMutationGuard(Func<IDisposable>? enter)
+    {
+        base.AttachMutationGuard(enter);
+        foreach (var property in GetProperties()) property.AttachMutationGuard(enter);
+    }
+
     public ulong TableID => OID;
 
     public abstract TableType GetTableType();
 
     public string GetComment() => _comment;
-    public void SetComment(string comment) => _comment = comment;
+    public void SetComment(string comment)
+    {
+        using var mutation = EnterMutation?.Invoke();
+        _comment = comment;
+    }
 
     public int GetNumProperties() => _propertyCollection.Size;
     public bool ContainsProperty(string propertyName) => _propertyCollection.Contains(propertyName);
@@ -44,6 +54,8 @@ public abstract class TableCatalogEntry : CatalogEntry
 
     public void AddProperty(PropertyDefinition propertyDefinition)
     {
+        using var mutation = EnterMutation?.Invoke();
+        if (EnterMutation != null) propertyDefinition.AttachMutationGuard(EnterMutation);
         _propertyCollection.Add(propertyDefinition);
     }
 
@@ -52,11 +64,13 @@ public abstract class TableCatalogEntry : CatalogEntry
 
     public void DropProperty(string propertyName)
     {
+        using var mutation = EnterMutation?.Invoke();
         _propertyCollection.Drop(propertyName);
     }
 
     public virtual void RenameProperty(string propertyName, string newName)
     {
+        using var mutation = EnterMutation?.Invoke();
         _propertyCollection.Rename(propertyName, newName);
     }
 

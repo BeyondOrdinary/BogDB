@@ -42,33 +42,42 @@ public abstract class CatalogEntry
         HasParent = false;
     }
 
+    internal Func<IDisposable>? EnterMutation { get; private set; }
+    internal virtual void AttachMutationGuard(Func<IDisposable>? enter) => EnterMutation = enter;
+
     public virtual void Rename(string newName)
     {
+        using var mutation = EnterMutation?.Invoke();
         Name = newName;
     }
 
     public void SetOID(ulong oid)
     {
+        using var mutation = EnterMutation?.Invoke();
         OID = oid;
     }
 
     public void SetTimestamp(ulong timestamp)
     {
+        using var mutation = EnterMutation?.Invoke();
         Timestamp = timestamp;
     }
 
     public void SetDeleted(bool deleted)
     {
+        using var mutation = EnterMutation?.Invoke();
         IsDeleted = deleted;
     }
 
     public void SetHasParent(bool hasParent)
     {
+        using var mutation = EnterMutation?.Invoke();
         HasParent = hasParent;
     }
 
     public void SetPrev(CatalogEntry? prev)
     {
+        using var mutation = EnterMutation?.Invoke();
         Prev = prev;
         if (Prev != null)
         {

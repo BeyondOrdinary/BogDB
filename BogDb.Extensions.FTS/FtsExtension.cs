@@ -425,6 +425,9 @@ internal sealed class CreateFtsIndexTableFunction : ITableFunction
     public string Name => "CREATE_FTS_INDEX";
 
     public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+        => _db.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+    private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
     {
         // Expected: CREATE_FTS_INDEX('table_name', 'index_name', ['prop1', 'prop2', ...] [, k1 := 1.5] [, b := 0.75])
         // Separate positional arguments from optional named BM25 parameters (k1, b).
@@ -553,6 +556,9 @@ internal sealed class DropFtsIndexTableFunction : ITableFunction
     public string Name => "DROP_FTS_INDEX";
 
     public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+        => _db.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+    private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
     {
         if (args.Count < 1 || args[0] is null)
         {

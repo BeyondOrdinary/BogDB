@@ -12,13 +12,11 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
-        conn.Commit();
 
         using var prepared = conn.Prepare("MATCH (p:Person) WHERE p.name = $name RETURN p.name AS name");
 
@@ -155,14 +153,12 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING,
             ["age"] = LogicalTypeID.INT64
         });
-        conn.Commit();
 
         using var prepared = conn.Prepare(
             "MATCH (p:Person) WHERE p.name = $name AND p.age > $min_age RETURN p.name AS name LIMIT $limit");
@@ -394,12 +390,12 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object>
         {
             ["id"] = "p1",
@@ -432,12 +428,12 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
         conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Grace" });
         conn.Commit();
@@ -459,16 +455,16 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
         conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Grace" });
-        conn.CreateIndex("Person", "name");
         conn.Commit();
+        conn.CreateIndex("Person", "name");
 
         using var prepared = conn.Prepare("MATCH (p:Person) WHERE p.name = $name RETURN p.id AS id");
 
@@ -487,16 +483,16 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
         conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Grace" });
-        conn.CreateIndex("Person", "name");
         conn.Commit();
+        conn.CreateIndex("Person", "name");
 
         using var prepared = conn.Prepare("MATCH (p:Person) WHERE p.name = CAST($name AS STRING) RETURN p.id AS id");
 
@@ -515,16 +511,16 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
         conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Grace" });
-        conn.CreateIndex("Person", "name");
         conn.Commit();
+        conn.CreateIndex("Person", "name");
 
         using var prepared = conn.Prepare("MATCH (p:Person) WHERE p.name = CAST($name AS STRING) AND 1 = 1 RETURN p.id AS id");
 
@@ -543,16 +539,16 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
         conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Grace" });
-        conn.CreateIndex("Person", "name");
         conn.Commit();
+        conn.CreateIndex("Person", "name");
 
         using var prepared = conn.Prepare("MATCH (p:Person) WHERE p.name = CAST($name AS STRING) OR 1 = 0 RETURN p.id AS id");
 
@@ -571,12 +567,12 @@ public sealed class PreparedStatementTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
         conn.Commit();
 

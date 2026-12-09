@@ -814,6 +814,9 @@ namespace BogDb.Extensions.Vector
             };
 
         public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+            => _database.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+        private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
         {
             var (positional, optional) = VectorOptionalArguments.Parse(
                 args,
@@ -901,6 +904,9 @@ namespace BogDb.Extensions.Vector
             };
 
         public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+            => _database.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+        private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
         {
             var (positional, optional) = VectorOptionalArguments.Parse(args, "skip_if_not_exists");
 

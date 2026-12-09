@@ -122,13 +122,11 @@ public class IndexScanVisibilityTests
         using var conn = new BogConnection(db);
         using var oldConn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
-        conn.Commit();
 
         conn.UpsertNodeById("Person", "n1", new Dictionary<string, object> { ["name"] = "Alice" });
         conn.CreateIndex("Person", "name");
@@ -169,12 +167,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "alice", new Dictionary<string, object>
         {
             ["id"] = "alice",
@@ -199,12 +197,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "p1", new Dictionary<string, object>
         {
             ["id"] = "p1",
@@ -249,12 +247,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("City", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["country"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("City", "nyc", new Dictionary<string, object>
         {
             ["id"] = "nyc",
@@ -294,12 +292,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Fruit", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Fruit", "a", new Dictionary<string, object> { ["id"] = "a", ["name"] = "Apple" });
         conn.UpsertNode("Fruit", "b", new Dictionary<string, object> { ["id"] = "b", ["name"] = "Banana" });
         conn.UpsertNode("Fruit", "c", new Dictionary<string, object> { ["id"] = "c", ["name"] = "Cherry" });
@@ -324,12 +322,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("City", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("City", "c1", new Dictionary<string, object> { ["id"] = "c1", ["name"] = "San Francisco" });
         conn.UpsertNode("City", "c2", new Dictionary<string, object> { ["id"] = "c2", ["name"] = "San Jose" });
         conn.UpsertNode("City", "c3", new Dictionary<string, object> { ["id"] = "c3", ["name"] = "Seattle" });
@@ -354,12 +352,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Item", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["description"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Item", "i1", new Dictionary<string, object> { ["id"] = "i1", ["description"] = "red widget" });
         conn.UpsertNode("Item", "i2", new Dictionary<string, object> { ["id"] = "i2", ["description"] = "blue gadget" });
         conn.UpsertNode("Item", "i3", new Dictionary<string, object> { ["id"] = "i3", ["description"] = "red gadget" });
@@ -383,12 +381,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("File", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("File", "f1", new Dictionary<string, object> { ["id"] = "f1", ["name"] = "readme.md" });
         conn.UpsertNode("File", "f2", new Dictionary<string, object> { ["id"] = "f2", ["name"] = "data.csv" });
         conn.UpsertNode("File", "f3", new Dictionary<string, object> { ["id"] = "f3", ["name"] = "notes.md" });
@@ -412,12 +410,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Animal", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["species"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNode("Animal", "a1", new Dictionary<string, object> { ["id"] = "a1", ["species"] = "Cat" });
         conn.UpsertNode("Animal", "a2", new Dictionary<string, object> { ["id"] = "a2", ["species"] = "Dog" });
@@ -451,12 +449,12 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("City", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("City", "c1", new Dictionary<string, object> { ["id"] = "c1", ["name"] = "New York" });
         conn.UpsertNode("City", "c2", new Dictionary<string, object> { ["id"] = "c2", ["name"] = "New Orleans" });
         conn.UpsertNode("City", "c3", new Dictionary<string, object> { ["id"] = "c3", ["name"] = "Newark" });
@@ -487,13 +485,13 @@ public class IndexScanVisibilityTests
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["age"] = BogDb.Core.Common.LogicalTypeID.INT64
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Alice", ["age"] = 30L });
         conn.UpsertNode("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Alice", ["age"] = 25L });
         conn.UpsertNode("Person", "p3", new Dictionary<string, object> { ["id"] = "p3", ["name"] = "Bob", ["age"] = 30L });

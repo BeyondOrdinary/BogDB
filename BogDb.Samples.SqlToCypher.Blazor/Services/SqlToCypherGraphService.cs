@@ -895,8 +895,6 @@ public sealed class SqlToCypherGraphService
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
-
         // ── E-commerce ──────────────────────────────────────────────────────
         _conn.EnsureNodeTable("Customer", new()
         {
@@ -987,8 +985,6 @@ public sealed class SqlToCypherGraphService
         _conn.EnsureRelTable("ACTED_IN", "Person", "Movie", new() { ["role"] = LogicalTypeID.STRING });
         _conn.EnsureRelTable("DIRECTED", "Person", "Movie", new());
         _conn.EnsureRelTable("IN_GENRE", "Movie",  "Genre", new());
-
-        _conn.Commit();
     }
 
     // ── Seed data ─────────────────────────────────────────────────────────────

@@ -20,7 +20,6 @@ public class MultiRelScanTests
         var db   = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"]   = LogicalTypeID.INT64,
@@ -31,6 +30,7 @@ public class MultiRelScanTests
         conn.EnsureRelTable("LIKES",   "Person", "Person", new Dictionary<string, LogicalTypeID>
             { ["weight"] = LogicalTypeID.DOUBLE });
         conn.EnsureRelTable("BLOCKED", "Person", "Person", new Dictionary<string, LogicalTypeID>());
+        conn.BeginWriteTransaction();
 
         // Nodes: Alice(1), Bob(2), Carol(3)
         conn.UpsertNodeById("Person", "1", new Dictionary<string, object> { ["id"] = 1L, ["name"] = "Alice" });

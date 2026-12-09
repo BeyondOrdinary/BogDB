@@ -18,12 +18,12 @@ public class CopyRelTests
             using var database = BogDatabase.Open(":memory:");
             using var connection = new BogConnection(database);
 
-            connection.BeginWriteTransaction();
             connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
             {
                 { "id", BogDb.Core.Common.LogicalTypeID.INT64 }
             });
             connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+            connection.BeginWriteTransaction();
             connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>());
             connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object>());
             connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object>());

@@ -15,7 +15,6 @@ public sealed class RelSetDeleteTests
         db = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id", LogicalTypeID.INT64 },
@@ -26,7 +25,6 @@ public sealed class RelSetDeleteTests
             { "since", LogicalTypeID.INT64 },
             { "note", LogicalTypeID.STRING }
         });
-        conn.Commit();
 
         conn.BeginWriteTransaction();
         conn.UpsertNode("Person", 1L, new Dictionary<string, object> { ["id"] = 1L, ["age"] = 25L });

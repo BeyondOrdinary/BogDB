@@ -18,12 +18,12 @@ public sealed class McpServerHostIntegrationTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Person", "p1", new Dictionary<string, object>
                 {
                     ["id"] = "p1",
@@ -90,12 +90,12 @@ public sealed class McpServerHostIntegrationTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["id"] = "p1", ["name"] = "Ada" });
                 conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["id"] = "p2", ["name"] = "Grace" });
                 conn.UpsertNodeById("Person", "p3", new Dictionary<string, object> { ["id"] = "p3", ["name"] = "Linus" });
@@ -166,14 +166,12 @@ public sealed class McpServerHostIntegrationTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING,
                     ["age"] = LogicalTypeID.INT64
                 });
-                conn.Commit();
             }
 
             var tableInfoJson =
@@ -2360,8 +2358,6 @@ public sealed class McpServerHostIntegrationTests
         using var db = BogDatabase.Open(dbPath);
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("OrchestrationFlow", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
@@ -2419,6 +2415,7 @@ public sealed class McpServerHostIntegrationTests
         conn.EnsureRelTable("RELEASES", "OrchestrationGate", "OrchestrationStage", new());
         conn.EnsureRelTable("ACCEPTS", "AcceptanceRecord", "OrchestrationLane", new());
         conn.EnsureRelTable("IMPLEMENTS_FLOW_UNIT", "WorkItem", "OrchestrationLane", new());
+        conn.BeginWriteTransaction();
 
         conn.UpsertNodeById("OrchestrationFlow", "flow1", new Dictionary<string, object>
         {
@@ -2501,8 +2498,6 @@ public sealed class McpServerHostIntegrationTests
         using var db = BogDatabase.Open(dbPath);
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("OrchestrationFlow", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
@@ -2549,6 +2544,7 @@ public sealed class McpServerHostIntegrationTests
         conn.EnsureRelTable("HAS_LANE", "OrchestrationStage", "OrchestrationLane", new());
         conn.EnsureRelTable("ACCEPTS", "AcceptanceRecord", "OrchestrationLane", new());
         conn.EnsureRelTable("IMPLEMENTS_FLOW_UNIT", "WorkItem", "OrchestrationLane", new());
+        conn.BeginWriteTransaction();
 
         conn.UpsertNodeById("OrchestrationFlow", "flow1", new Dictionary<string, object>
         {

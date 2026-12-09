@@ -244,7 +244,6 @@ ORDER BY m.cost_per_1m_in ASC"),
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
         _conn.EnsureNodeTable("Organisation", new Dictionary<string, LogicalTypeID>
             { ["name"] = LogicalTypeID.STRING, ["country"] = LogicalTypeID.STRING, ["tier"] = LogicalTypeID.STRING });
         _conn.EnsureNodeTable("Model", new Dictionary<string, LogicalTypeID>
@@ -261,7 +260,6 @@ ORDER BY m.cost_per_1m_in ASC"),
             { ["on_benchmark"] = LogicalTypeID.STRING, ["by_margin"] = LogicalTypeID.DOUBLE });
         _conn.EnsureRelTable("SCORED_ON", "Model", "Benchmark",  new Dictionary<string, LogicalTypeID>
             { ["score"] = LogicalTypeID.DOUBLE, ["method"] = LogicalTypeID.STRING });
-        _conn.Commit();
     }
 
     private void SeedData()

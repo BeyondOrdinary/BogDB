@@ -156,12 +156,12 @@ public class HashIndexTests
         using var db = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "alice", new Dictionary<string, object>
         {
             ["id"] = "alice",
@@ -181,12 +181,12 @@ public class HashIndexTests
         using var db = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "alice", new Dictionary<string, object>
         {
             ["id"] = "alice",

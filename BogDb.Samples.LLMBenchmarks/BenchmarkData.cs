@@ -16,8 +16,6 @@ public static class SchemaBuilder
 {
     public static void Setup(BogConnection conn)
     {
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("Organisation", new Dictionary<string, LogicalTypeID>
         {
             ["name"]    = LogicalTypeID.STRING,
@@ -52,8 +50,6 @@ public static class SchemaBuilder
             ["score"]   = LogicalTypeID.DOUBLE,
             ["method"]  = LogicalTypeID.STRING,
         });
-
-        conn.Commit();
     }
 }
 

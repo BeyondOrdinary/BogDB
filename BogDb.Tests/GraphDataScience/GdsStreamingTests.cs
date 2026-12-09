@@ -29,13 +29,13 @@ public class GdsStreamingTests
         var db   = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"]   = LogicalTypeID.INT64,
             ["name"] = LogicalTypeID.STRING,
         });
         conn.EnsureRelTable("KNOWS", "Person", "Person", new Dictionary<string, LogicalTypeID>());
+        conn.BeginWriteTransaction();
 
         conn.UpsertNodeById("Person", "0", new Dictionary<string, object> { ["id"]=0L, ["name"]="Alice" });
         conn.UpsertNodeById("Person", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="Bob"   });

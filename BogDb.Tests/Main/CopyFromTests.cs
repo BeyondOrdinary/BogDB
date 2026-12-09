@@ -47,14 +47,12 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
             { "name", LogicalTypeID.STRING },
             { "age",  LogicalTypeID.INT64  },
         });
-        conn.Commit();
 
         // Act — COPY FROM (Tier B engine path)
         var copyResult = conn.Query($"COPY Person FROM '{csvPath}'");
@@ -90,14 +88,12 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
             { "name", LogicalTypeID.STRING },
             { "age",  LogicalTypeID.INT64  },
         });
-        conn.Commit();
 
         conn.Query($"COPY Person FROM '{csvPath}'");
 
@@ -122,14 +118,12 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
             { "name", LogicalTypeID.STRING },
             { "age",  LogicalTypeID.INT64  },
         });
-        conn.Commit();
 
         conn.Query($"COPY Person FROM '{csvPath}'");
 
@@ -154,14 +148,12 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
             { "name", LogicalTypeID.STRING },
             { "age",  LogicalTypeID.INT64  },
         });
-        conn.Commit();
 
         conn.Query($"COPY Person FROM '{csvPath}'");
 
@@ -195,7 +187,6 @@ public sealed class CopyFromTests
         using var conn = new BogConnection(db);
 
         // Set up schema and load nodes first (programmatic, confirmed working)
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
@@ -206,7 +197,6 @@ public sealed class CopyFromTests
         {
             { "since", LogicalTypeID.INT64 },
         });
-        conn.Commit();
 
         // Load nodes via COPY (Tier B)
         var nodeResult = conn.Query($"COPY Person FROM '{personCsv}'");
@@ -240,7 +230,6 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
@@ -251,7 +240,6 @@ public sealed class CopyFromTests
         {
             { "since", LogicalTypeID.INT64 },
         });
-        conn.Commit();
 
         conn.Query($"COPY Person FROM '{personCsv}'");
         conn.Query($"COPY Knows FROM '{knowsCsv}'");
@@ -290,7 +278,6 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
@@ -301,7 +288,6 @@ public sealed class CopyFromTests
         {
             { "since", LogicalTypeID.INT64 },
         });
-        conn.Commit();
 
         conn.Query($"COPY Person FROM '{personCsv}'");
         conn.Query($"COPY Knows FROM '{knowsCsv}'");
@@ -338,7 +324,6 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
@@ -349,7 +334,6 @@ public sealed class CopyFromTests
         {
             { "since", LogicalTypeID.INT64 },
         });
-        conn.Commit();
 
         conn.Query($"COPY Person FROM '{personCsv}'");
         conn.Query($"COPY Knows FROM '{knowsCsv}'");
@@ -389,14 +373,12 @@ public sealed class CopyFromTests
         using var db   = OpenDb();
         using var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id",   LogicalTypeID.INT64  },
             { "name", LogicalTypeID.STRING },
             { "age",  LogicalTypeID.INT64  },
         });
-        conn.Commit();
 
         var result = conn.Query("COPY Person FROM '/tmp/this_file_does_not_exist_bogdb_test.csv'");
 

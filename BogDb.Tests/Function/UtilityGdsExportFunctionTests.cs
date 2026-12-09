@@ -124,9 +124,9 @@ public class UtilityGdsExportFunctionTests
     {
         var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person");
         conn.EnsureRelTable("KNOWS", "Person", "Person");
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("Person", "alice", new Dictionary<string, object> { ["name"] = "Alice" });
         conn.UpsertNodeById("Person", "bob",   new Dictionary<string, object> { ["name"] = "Bob" });
         conn.Commit();

@@ -357,6 +357,7 @@ public sealed class BogConnection : IDisposable
                 return ExecuteTransactionStatement((TransactionStatement)statement);
             }
 
+            GuardCatalogStatement(statement);
             bool requiresWrite = RequiresWriteTransaction(statement);
             if (requiresWrite && ClientContext.ActiveTransaction?.IsReadOnly() == true)
                 throw new InvalidOperationException("Cannot execute a write in a read-only transaction.");
@@ -614,6 +615,39 @@ public sealed class BogConnection : IDisposable
         return Task.Run(() => Query(query, parameters, metricsOptions));
     }
 
+    private void GuardCatalogStatement(Statement statement)
+    {
+        if (ClientContext.ActiveTransaction is { IsAutoCommit: false } && IsCatalogStatement(statement))
+            throw new InvalidOperationException(Transaction.Transaction.CatalogTransactionError);
+    }
+
+    private static bool IsCatalogStatement(Statement statement)
+    {
+        if (statement.GetStatementType() is StatementType.CREATE_TABLE or StatementType.ALTER or
+            StatementType.DROP or StatementType.CREATE_SEQUENCE) return true;
+        if (statement is StandaloneCallFunction { FunctionExpression: ParsedFunctionExpression function })
+            return IsIndexProcedure(function.FunctionName);
+        if (statement is RegularQuery query)
+        {
+            for (int i = 0; i < query.GetNumSingleQueries(); i++)
+            {
+                var branch = query.GetSingleQuery(i);
+                for (int j = 0; j < branch.GetNumReadingClauses(); j++)
+                {
+                    var clause = branch.GetReadingClause(j);
+                    if (clause is Parser.Query.InQueryCallClause call && IsIndexProcedure(call.FunctionExpression.FunctionName) ||
+                        clause is ParsedCallSubquery nested && IsCatalogStatement(nested.InnerQuery))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool IsIndexProcedure(string name) => name.ToUpperInvariant() is
+        "CREATE_INDEX" or "DROP_INDEX" or "CREATE_FTS_INDEX" or "DROP_FTS_INDEX" or
+        "CREATE_VECTOR_INDEX" or "DROP_VECTOR_INDEX";
+
     private static bool RequiresWriteTransaction(Statement statement)
     {
         switch (statement.GetStatementType())
@@ -634,7 +668,7 @@ public sealed class BogConnection : IDisposable
                 return true;
         }
 
-        return statement is RegularQuery regularQuery && QueryWrites(regularQuery);
+        return IsCatalogStatement(statement) || statement is RegularQuery regularQuery && QueryWrites(regularQuery);
     }
 
     /// <summary>
@@ -842,6 +876,7 @@ public sealed class BogConnection : IDisposable
         var statement = statements[0];
         if (statement.GetStatementType() == StatementType.TRANSACTION)
             throw new InvalidOperationException("Transaction statements cannot be prepared.");
+        GuardCatalogStatement(statement);
 
         var binder = new BogDb.Core.Binder.Binder(
             _database.Catalog,
@@ -1172,7 +1207,7 @@ public sealed class BogConnection : IDisposable
     public void CreateIndex(string tableName, string propertyName)
     {
         EnsureDatabaseWritable();
-        _database.CreateIndex(tableName, propertyName);
+        RunStandaloneSchemaChange(() => _database.CreateIndex(tableName, propertyName));
         _database.MetricsRegistry.AddIndexLookups(1);
     }
 
@@ -1187,7 +1222,29 @@ public sealed class BogConnection : IDisposable
             propertyDefinitions.Add(new PropertyDefinition(new ColumnDefinition(prop.Key, prop.Value)));
         }
 
-        EnsureNodeTableWithDefinitions(tableName, propertyDefinitions);
+        RunStandaloneSchemaChange(() => EnsureNodeTableWithDefinitions(tableName, propertyDefinitions));
+    }
+
+    private void RunStandaloneSchemaChange(Action action)
+    {
+        ClientContext.ActiveTransaction?.GuardCatalogMutation();
+        if (ClientContext.ActiveTransaction != null)
+        {
+            action();
+            return;
+        }
+        BeginWriteTransaction();
+        ClientContext.ActiveTransaction.IsAutoCommit = true;
+        try
+        {
+            action();
+            CommitSchemaOnly();
+        }
+        catch
+        {
+            if (ClientContext.ActiveTransaction != null) Rollback();
+            throw;
+        }
     }
 
     private void EnsureNodeTableWithDefinitions(string tableName, IReadOnlyList<PropertyDefinition> properties)
@@ -1222,7 +1279,7 @@ public sealed class BogConnection : IDisposable
             propertyDefinitions.Add(new PropertyDefinition(new ColumnDefinition(prop.Key, prop.Value)));
         }
 
-        EnsureRelTableWithDefinitions(tableName, fromTable, toTable, propertyDefinitions);
+        RunStandaloneSchemaChange(() => EnsureRelTableWithDefinitions(tableName, fromTable, toTable, propertyDefinitions));
     }
 
     private void EnsureRelTableWithDefinitions(string tableName, string fromTable, string toTable, IReadOnlyList<PropertyDefinition> properties)

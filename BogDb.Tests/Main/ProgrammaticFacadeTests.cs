@@ -20,7 +20,6 @@ public class ProgrammaticFacadeTests
             using var conn = new BogConnection(db);
 
             // Act
-            conn.BeginWriteTransaction();
 
             // 1. Create table schema
             var schema = new Dictionary<string, LogicalTypeID>
@@ -29,6 +28,7 @@ public class ProgrammaticFacadeTests
                 {"age", LogicalTypeID.INT32}
             };
             conn.EnsureNodeTable("Person", schema);
+            conn.BeginWriteTransaction();
 
             // 2. Insert mapped dictionary
             var props = new Dictionary<string, object>

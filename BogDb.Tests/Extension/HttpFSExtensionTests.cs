@@ -267,14 +267,12 @@ namespace BogDb.Tests.Extension
                     }))));
 
             using var conn = new BogConnection(db);
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
             {
                 ["id"] = BogDb.Core.Common.LogicalTypeID.INT64,
                 ["name"] = BogDb.Core.Common.LogicalTypeID.STRING,
                 ["age"] = BogDb.Core.Common.LogicalTypeID.INT64
             });
-            conn.Commit();
 
             var copyResult = conn.Query("COPY Person FROM 'http://example.test/people.csv'");
             Assert.True(copyResult.IsSuccess, copyResult.ErrorMessage);
@@ -304,7 +302,6 @@ namespace BogDb.Tests.Extension
                     }))));
 
             using var conn = new BogConnection(db);
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
             {
                 ["id"] = BogDb.Core.Common.LogicalTypeID.INT64,
@@ -315,7 +312,6 @@ namespace BogDb.Tests.Extension
             {
                 ["since"] = BogDb.Core.Common.LogicalTypeID.INT64
             });
-            conn.Commit();
 
             var nodeCopyResult = conn.Query("COPY Person FROM 'http://example.test/people.csv'");
             Assert.True(nodeCopyResult.IsSuccess, nodeCopyResult.ErrorMessage);

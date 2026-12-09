@@ -128,12 +128,12 @@ public class WALIntegrationTests
             using (var db = BogDatabase.Open(dir))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 {
                     ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
                     ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["name"] = "Ada" });
                 conn.Commit();
 

@@ -43,8 +43,6 @@ public sealed class OrchestrationAcceptanceToolService
         {
             using var database = BogDatabase.Open(databasePath);
             using var connection = new BogConnection(database);
-            connection.BeginWriteTransaction();
-
             connection.EnsureNodeTable("AcceptanceRecord", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -57,6 +55,7 @@ public sealed class OrchestrationAcceptanceToolService
                 ["source_work_item_id"] = LogicalTypeID.STRING,
                 ["notes"] = LogicalTypeID.STRING
             });
+            connection.BeginWriteTransaction();
 
             connection.UpsertNodeById("AcceptanceRecord", acceptanceId, new Dictionary<string, object?>
             {

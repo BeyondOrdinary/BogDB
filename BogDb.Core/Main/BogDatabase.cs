@@ -2552,6 +2552,13 @@ public class BogDatabase : IDisposable
             SyncRelTableEndpoints(table, relEntry);
     }
 
+    /// <summary>Runs a standalone catalog change for a database extension under the schema mutation lock.</summary>
+    public T ExecuteCatalogChange<T>(Func<T> change)
+    {
+        using var mutation = TransactionManager.EnterCatalogMutation();
+        return change();
+    }
+
     /// <summary>
     /// Create an index on <paramref name="propertyName"/> for <paramref name="tableName"/>
     /// and (re)build it from the current node data (in-memory or GraphStore).
@@ -2559,6 +2566,7 @@ public class BogDatabase : IDisposable
     /// </summary>
     public void CreateIndex(string tableName, string propertyName)
     {
+        using var mutation = TransactionManager.EnterCatalogMutation();
         var propIdx = GetNodePropertyIndex(tableName);
 
         if (!_isInMemory)
@@ -2663,6 +2671,7 @@ public class BogDatabase : IDisposable
         TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
+        Catalog.AttachMutationGuard(TransactionManager.EnterCatalogMutation);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
@@ -2749,7 +2758,7 @@ public class BogDatabase : IDisposable
             if (effectiveOptions.ReadCommittedRecoveryState)
             {
                 var walReplayer = new WALReplayer(path);
-                var replayedWalRecords = walReplayer.ReadCommittedRecordsWithoutTruncation();
+                var replayedWalRecords = RecoveryTableIdentity.Check(path, walReplayer, catalog, nodeTables, relTables, replayStart);
                 ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
 
                 var maxCommittedGraphLogOffset = GetMaxCommittedGraphLogOffset(replayedWalRecords);
@@ -2769,11 +2778,18 @@ public class BogDatabase : IDisposable
         }
 
         Directory.CreateDirectory(path);
-        var lockManager = Storage.DatabaseLockManager.Acquire(path, requestedPath);
+        void ValidateRecovery()
+        {
+            var walFile = new System.IO.FileInfo(Path.Combine(path, "data.wal"));
+            if (!walFile.Exists || walFile.Length == 0) return;
+            var schema = LoadCatalog(path) ?? new CatalogModel();
+            var (nodes, rels, start) = LoadGraphData(path);
+            RecoveryTableIdentity.Check(path, new WALReplayer(path), schema, nodes, rels, start);
+        }
+        var lockManager = Storage.DatabaseLockManager.Acquire(path, requestedPath, ValidateRecovery);
 
         try
         {
-            // Ensure WAL is replayed/truncated before loading persisted metadata.
             var walReplayer = new WALReplayer(path);
             var replayedWalRecords = walReplayer.Replay();
             var shouldApplyGraphLog = ShouldApplyGraphLogFromRecords(path, replayedWalRecords);
@@ -2813,9 +2829,7 @@ public class BogDatabase : IDisposable
         {
             if (record is Transaction.CreateCatalogEntryWALRecord createRecord && createRecord.SerializedEntry.Length > 0)
             {
-                using var ms = new System.IO.MemoryStream(createRecord.SerializedEntry);
-                using var br = new System.IO.BinaryReader(ms);
-                var entry = BogDb.Core.Catalog.CatalogEntry.Deserialize(br);
+                var entry = createRecord.ReadEntry();
                 if (!catalog.ContainsTable(null, entry.Name))
                 {
                     if (entry is not BogDb.Core.Catalog.TableCatalogEntry tableEntry)
@@ -3130,6 +3144,7 @@ public class BogDatabase : IDisposable
     {
         if (entry is not BogDb.Core.Catalog.TableCatalogEntry tableEntry)
             return;
+        using var mutation = TransactionManager.EnterCatalogMutation();
         if (Catalog.ContainsTable(null, entry.Name))
             return;
 
@@ -3277,7 +3292,7 @@ public class BogDatabase : IDisposable
     internal void BindTablePersistenceSurface(string tableName, NodeTableData table)
     {
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
-        var tableId = (uint)(entry?.OID ?? 0);
+        var tableId = (uint)(entry?.OID ?? uint.MaxValue);
         _columnFactory?.BeginTable(tableName);
         table.BindPersistenceSurface(tableName, GraphLog, StorageManager.GetWAL(), tableId, _columnFactory,
             (entry as Catalog.NodeTableCatalogEntry)?.GetPrimaryKeyName());
@@ -3286,7 +3301,7 @@ public class BogDatabase : IDisposable
     internal void BindTablePersistenceSurface(string tableName, RelTableData table)
     {
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
-        var tableId = (uint)(entry?.OID ?? 0);
+        var tableId = (uint)(entry?.OID ?? uint.MaxValue);
         _columnFactory?.BeginTable(tableName);
         table.BindPersistenceSurface(tableName, GraphLog, StorageManager.GetWAL(), tableId, _columnFactory);
     }

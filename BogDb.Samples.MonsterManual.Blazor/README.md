@@ -80,7 +80,7 @@ The same pattern powers the Dungeon Planner's roster table and threat-level mete
 | `EnsureRelTable` | `IN_DUNGEON` (Monster → Dungeon, no edge properties) |
 | `UpsertNodeById` | Per-monster ingest from parsed GitHub JSON; default dungeon seed |
 | `UpsertRelationshipById` | "Add to Dungeon" action in the Manual page |
-| `BeginWriteTransaction()` / `Commit()` | Schema setup + bulk ingest + per-action edge writes |
+| `BeginWriteTransaction()` / `Commit()` | Bulk ingest and per-action edge writes after schema setup |
 | `conn.Query(cypher)` | Stats counts, ability-score filtering, dungeon aggregation, edge deletion |
 | `MATCH … WHERE … AND …` | Six-way ability-score range filter in the Monster Manual page |
 | `MATCH (a)-[:IN_DUNGEON]->(b)` | Dungeon roster + total-XP aggregation |

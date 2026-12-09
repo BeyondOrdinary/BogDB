@@ -16,7 +16,6 @@ public class QueryResultErrorPropagationTests
         var db   = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         // Use helpers instead of Cypher CREATE to avoid syntax quirks
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
@@ -31,6 +30,7 @@ public class QueryResultErrorPropagationTests
         });
         conn.EnsureRelTable("KNOWS", "Person", "Person",
             new Dictionary<string, LogicalTypeID> { ["since"] = LogicalTypeID.INT64 });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNodeById("Person", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="Alice", ["age"]=30L });
         conn.UpsertNodeById("Person", "2", new Dictionary<string, object> { ["id"]=2L, ["name"]="Bob",   ["age"]=25L });

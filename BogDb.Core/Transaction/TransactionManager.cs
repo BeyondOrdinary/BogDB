@@ -210,6 +210,31 @@ namespace BogDb.Core.Transaction
             }
         }
 
+        internal IDisposable EnterCatalogMutation()
+        {
+            Monitor.Enter(_mtxForSerializingPublicFunctionCalls);
+            try
+            {
+                // A standalone database API has no caller connection. An auto-commit
+                // writer owns its schema statement; otherwise require explicit transactions
+                // to finish before changing shared catalog state.
+                if (!_activeTransactions.Any(tx => tx.IsWriteTransaction() && tx.IsAutoCommit &&
+                    tx.CreatingThreadId == Environment.CurrentManagedThreadId))
+                    foreach (var tx in _activeTransactions) tx.GuardCatalogMutation();
+                return new CatalogMutationLock(_mtxForSerializingPublicFunctionCalls);
+            }
+            catch
+            {
+                Monitor.Exit(_mtxForSerializingPublicFunctionCalls);
+                throw;
+            }
+        }
+
+        private sealed class CatalogMutationLock(object mutex) : IDisposable
+        {
+            public void Dispose() => Monitor.Exit(mutex);
+        }
+
         private void EnsureActive(Transaction transaction)
         {
             if (!_activeTransactions.Contains(transaction))

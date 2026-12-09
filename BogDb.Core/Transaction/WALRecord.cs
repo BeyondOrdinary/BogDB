@@ -184,6 +184,15 @@ public sealed class CreateCatalogEntryWALRecord : WALRecordBase
         writer.Write(SerializedEntry);
     }
 
+    internal Catalog.CatalogEntry ReadEntry()
+    {
+        using var reader = new BinaryReader(new MemoryStream(SerializedEntry));
+        // LogCreateTableRecord prefixes the serialized catalog entry with its WAL type.
+        if (reader.ReadByte() != EntryType)
+            throw new InvalidDataException("CREATE TABLE WAL entry has a mismatched type.");
+        return Catalog.CatalogEntry.Deserialize(reader);
+    }
+
     public static CreateCatalogEntryWALRecord DeserializeBody(BinaryReader reader) => new()
     {
         TableId = reader.ReadUInt32(),

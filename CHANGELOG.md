@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Procedure calls accept `YIELD *` in a query pipeline and `WHERE` after a yield list, including aliased columns.
 - `CREATE SEQUENCE` supports ascending and descending increments, bounds, cycling and `IF NOT EXISTS`. Declared sequences retain their definitions and current values on reopen and can be removed with `DROP SEQUENCE`.
 
+### Changed
+
+- DDL inside an explicit transaction now raises an error. Run table, sequence and index DDL as its own statement outside the transaction. Other work in the open transaction can still commit or roll back.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
@@ -280,11 +284,7 @@ Behavior-affecting corrections — review before upgrading:
 
 ### Notes
 
-- **`ROLLBACK` of a `DROP TABLE` does not restore the table — by design.** BogDB's catalog DDL
-  (CREATE / ALTER / DROP TABLE, index creation) is non-transactional: it mutates the catalog
-  immediately and registers no undo, so a DDL statement cannot be rolled back. Do not wrap DDL in a
-  transaction you might roll back. Tracked as F18 (a skipped test with the rationale in its doc
-  comment); implementing transactional DDL is a separate effort and is not planned.
+- Catalog DDL was historically allowed in explicit transactions and survived rollback. Starting with the release documented under Unreleased, run DDL outside an explicit transaction.
 
 ## [1.3.3] - 2026-07-24
 

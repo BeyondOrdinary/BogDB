@@ -87,13 +87,11 @@ public sealed class ObservabilityMetricsTests
 
         connection.Query("RETURN 1 AS v");
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.INT64,
             ["name"] = LogicalTypeID.STRING
         });
-        connection.Commit();
 
         var after = database.GetMetricsSnapshot();
         Assert.True(after.QueryCount >= before.QueryCount + 1);
@@ -119,12 +117,12 @@ public sealed class ObservabilityMetricsTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.INT64,
             ["name"] = LogicalTypeID.STRING
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new Dictionary<string, object>
         {
             ["id"] = 1L,
@@ -148,7 +146,6 @@ public sealed class ObservabilityMetricsTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.INT64,
@@ -160,6 +157,7 @@ public sealed class ObservabilityMetricsTests
             ["name"] = LogicalTypeID.STRING
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new Dictionary<string, LogicalTypeID>());
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new Dictionary<string, object>
         {
             ["id"] = 1L,

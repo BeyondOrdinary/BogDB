@@ -25,7 +25,6 @@ public sealed class CodeIntelligenceQueryServiceTests
         using var conn = new BogConnection(db);
 
         // Schema
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("File", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
@@ -60,7 +59,6 @@ public sealed class CodeIntelligenceQueryServiceTests
             ["confidence"] = LogicalTypeID.STRING
         });
         conn.EnsureRelTable("HAS_RPS", "File", "RefactorPressureScore", new Dictionary<string, LogicalTypeID> { ["id"] = LogicalTypeID.STRING });
-        conn.Commit();
 
         // Data
         conn.BeginWriteTransaction();
