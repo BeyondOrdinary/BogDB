@@ -23,6 +23,7 @@ public enum WALLogicalRecordType : byte
     CREATE_CATALOG_ENTRY_RECORD = 14,
     DROP_CATALOG_ENTRY_RECORD = 16,
     ALTER_TABLE_ENTRY_RECORD = 17,
+    ALTER_TABLE_ENTRY_WITH_SCHEMA = 20,
     UPDATE_SEQUENCE_RECORD = 18,
     PAGE_UPDATE_RECORD = 19,
 
@@ -75,6 +76,7 @@ public struct WALFileHeader
 /// </summary>
 public abstract class WALRecordBase
 {
+    internal long EndOffset { get; set; }
     public abstract WALLogicalRecordType RecordType { get; }
 
     public void SerializeWithHeader(BinaryWriter writer)
@@ -108,6 +110,7 @@ public abstract class WALRecordBase
             WALLogicalRecordType.CHECKPOINT_RECORD => CheckpointWALRecord.DeserializeBody(reader),
             WALLogicalRecordType.CREATE_CATALOG_ENTRY_RECORD => CreateCatalogEntryWALRecord.DeserializeBody(reader),
             WALLogicalRecordType.DROP_CATALOG_ENTRY_RECORD => DropCatalogEntryWALRecord.DeserializeBody(reader),
+            WALLogicalRecordType.ALTER_TABLE_ENTRY_WITH_SCHEMA => AlterTableEntryWALRecord.DeserializeBody(reader, true),
             WALLogicalRecordType.ALTER_TABLE_ENTRY_RECORD => AlterTableEntryWALRecord.DeserializeBody(reader),
             WALLogicalRecordType.TABLE_INSERTION_RECORD => TableInsertionWALRecord.DeserializeBody(reader),
             WALLogicalRecordType.NODE_DELETION_RECORD => NodeDeletionWALRecord.DeserializeBody(reader),
@@ -234,7 +237,13 @@ public sealed class AlterTableEntryWALRecord : WALRecordBase
     public byte PropertyTypeId { get; init; }
     public byte[] DefaultValuePayload { get; init; } = Array.Empty<byte>();
 
-    public override WALLogicalRecordType RecordType => WALLogicalRecordType.ALTER_TABLE_ENTRY_RECORD;
+    internal string TableName { get; init; } = "";
+    internal bool IsRelationship { get; init; }
+    internal string DeclaredType { get; init; } = "";
+    internal string DefaultExpression { get; init; } = "";
+
+    public override WALLogicalRecordType RecordType => TableName.Length == 0
+        ? WALLogicalRecordType.ALTER_TABLE_ENTRY_RECORD : WALLogicalRecordType.ALTER_TABLE_ENTRY_WITH_SCHEMA;
 
     protected override void Serialize(BinaryWriter writer)
     {
@@ -245,9 +254,18 @@ public sealed class AlterTableEntryWALRecord : WALRecordBase
         writer.Write(PropertyTypeId);
         writer.Write(DefaultValuePayload.Length);
         writer.Write(DefaultValuePayload);
+        if (TableName.Length != 0)
+        {
+            writer.Write(TableName);
+            writer.Write(IsRelationship);
+            writer.Write(DeclaredType);
+            writer.Write(DefaultExpression);
+        }
     }
 
-    public static AlterTableEntryWALRecord DeserializeBody(BinaryReader reader) => new()
+    public static AlterTableEntryWALRecord DeserializeBody(BinaryReader reader) => DeserializeBody(reader, false);
+
+    internal static AlterTableEntryWALRecord DeserializeBody(BinaryReader reader, bool extended) => new()
     {
         TableId = reader.ReadUInt32(),
         AlterType = reader.ReadByte(),
@@ -255,6 +273,10 @@ public sealed class AlterTableEntryWALRecord : WALRecordBase
         NewName = ReadUtf8String(reader),
         PropertyTypeId = reader.ReadByte(),
         DefaultValuePayload = reader.ReadBytes(reader.ReadInt32()),
+        TableName = extended ? reader.ReadString() : "",
+        IsRelationship = extended && reader.ReadBoolean(),
+        DeclaredType = extended ? reader.ReadString() : "",
+        DefaultExpression = extended ? reader.ReadString() : "",
     };
 }
 

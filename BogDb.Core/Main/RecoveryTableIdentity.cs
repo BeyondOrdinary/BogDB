@@ -37,7 +37,13 @@ internal static class RecoveryTableIdentity
 
         // A recorded DROP/CREATE may reuse a name. Keep both recorded IDs so that
         // a later snapshot cannot hide the ID named by an earlier commit.
-        var byName = tables.ToLookup(t => t.Name, StringComparer.OrdinalIgnoreCase);
+        var identities = tables.Select(t => (t.Name, t.OID, Rel: t is RelGroupCatalogEntry)).ToList();
+        foreach (var alter in records.OfType<AlterTableEntryWALRecord>().Where(a => a.TableName.Length > 0))
+        {
+            identities.Add((alter.TableName, alter.TableId, alter.IsRelationship));
+            if (alter.AlterType == 0) identities.Add((alter.NewName, alter.TableId, alter.IsRelationship));
+        }
+        var byName = identities.ToLookup(t => t.Name, StringComparer.OrdinalIgnoreCase);
 
         // A checkpoint has a section even for an empty table. A populated orphan
         // alongside a missing catalog table of the same kind can be a cut rename.
@@ -80,7 +86,7 @@ internal static class RecoveryTableIdentity
                         bool rel = GraphLogFormat.HasSecondId(row.Type);
                         var ids = rel ? relIds : nodeIds;
                         if (ids.Count == 0) continue; // Older graph-only records carry a name.
-                        var named = byName[row.TableName].Where(t => rel == (t is RelGroupCatalogEntry));
+                        var named = byName[row.TableName].Where(t => rel == t.Rel);
                         if (named.Any())
                         {
                             var owners = named.Select(t => checked((uint)t.OID)).Distinct().Count(ids.Contains);

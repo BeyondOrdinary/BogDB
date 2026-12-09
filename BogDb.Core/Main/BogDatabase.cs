@@ -81,7 +81,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (string.Equals(propertyName, newPropertyName, StringComparison.OrdinalIgnoreCase))
             return;
         if (!_columnStores.TryGetValue(propertyName, out var columnStore))
-            throw new KeyNotFoundException($"Property {propertyName} not found.");
+            return; // A declared but entirely-null property may have no physical column.
         if (_columnStores.ContainsKey(newPropertyName))
             throw new InvalidOperationException($"Property {newPropertyName} already exists.");
 
@@ -820,7 +820,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         if (string.Equals(propertyName, newPropertyName, StringComparison.OrdinalIgnoreCase))
             return;
         if (!_columnStores.TryGetValue(propertyName, out var columnStore))
-            throw new KeyNotFoundException($"Property {propertyName} not found.");
+            return; // A declared but entirely-null property may have no physical column.
         if (_columnStores.ContainsKey(newPropertyName))
             throw new InvalidOperationException($"Property {newPropertyName} already exists.");
 
@@ -1737,7 +1737,7 @@ public sealed record NodeRow(object Id, Dictionary<string, object> Properties, l
 /// Core database object. Owns the catalog, buffer manager, transaction manager,
 /// storage layer, graph log/store, and now node property indexes.
 /// </summary>
-public class BogDatabase : IDisposable
+public partial class BogDatabase : IDisposable
 {
     private readonly DatabaseMetricsRegistry _metricsRegistry = new();
 
@@ -2381,39 +2381,17 @@ public class BogDatabase : IDisposable
         if (entry.ContainsProperty(propertyName))
             return;
 
-        entry.AddProperty(new BogDb.Core.Catalog.PropertyDefinition(
-            new BogDb.Core.Catalog.ColumnDefinition(propertyName, type, declaredType),
-            defaultExpressionName));
-        Catalog.IncrementVersion();
-
-        if (entry is BogDb.Core.Catalog.NodeTableCatalogEntry)
-            NodeTables[tableName].AddProperty(propertyName, defaultValue);
-        else if (entry is BogDb.Core.Catalog.RelGroupCatalogEntry)
-            RelTables[tableName].AddProperty(propertyName, defaultValue);
+        var record = NewAlter(entry, AlterKind.AddProperty, propertyName, declaredType: declaredType,
+            type: type, defaultValue: defaultValue, expression: defaultExpressionName);
+        ExecuteAlter(transaction, record);
     }
 
     internal void AlterTableDropProperty(Transaction.Transaction transaction, string tableName, string propertyName)
     {
         var entry = Catalog.GetTableCatalogEntry(transaction, tableName)
             ?? throw new KeyNotFoundException($"Table {tableName} not found.");
-
-        if (!entry.ContainsProperty(propertyName))
-            return;
-
-        if (Catalog.ContainsIndexEntry(tableName, propertyName))
-        {
-            Catalog.DropIndexEntry(transaction, tableName, propertyName);
-            if (NodeIndexes.TryGetValue(tableName, out var index))
-                index.DropIndex(propertyName);
-        }
-
-        entry.DropProperty(propertyName);
-        Catalog.IncrementVersion();
-
-        if (entry is BogDb.Core.Catalog.NodeTableCatalogEntry)
-            NodeTables[tableName].DropProperty(propertyName);
-        else if (entry is BogDb.Core.Catalog.RelGroupCatalogEntry)
-            RelTables[tableName].DropProperty(propertyName);
+        if (entry.ContainsProperty(propertyName))
+            ExecuteAlter(transaction, NewAlter(entry, AlterKind.DropProperty, propertyName));
     }
 
     internal void AlterTableRename(Transaction.Transaction transaction, string tableName, string newTableName)
@@ -2422,67 +2400,18 @@ public class BogDatabase : IDisposable
             ?? throw new KeyNotFoundException($"Table {tableName} not found.");
         if (Catalog.ContainsTable(transaction, newTableName))
             throw new InvalidOperationException($"Table {newTableName} already exists.");
-
-        Catalog.RenameTableEntry(transaction, tableName, newTableName);
-        Catalog.RenameIndexEntriesForTable(transaction, tableName, newTableName);
-
-        if (entry is BogDb.Core.Catalog.NodeTableCatalogEntry)
-        {
-            var table = NodeTables[tableName];
-            NodeTables.Remove(tableName);
-            NodeTables[newTableName] = table;
-            BindTablePersistenceSurface(newTableName, table);
-
-            if (NodeIndexes.TryGetValue(tableName, out var index))
-            {
-                NodeIndexes.Remove(tableName);
-                NodeIndexes[newTableName] = index;
-            }
-
-            foreach (var relEntryBase in Catalog.GetRelTableEntries())
-            {
-                var relEntry = (BogDb.Core.Catalog.RelGroupCatalogEntry)relEntryBase;
-                relEntry.RenameEndpointTable(tableName, newTableName);
-                if (RelTables.TryGetValue(relEntry.Name, out var relTable))
-                    relTable.SetEndpointTables(relEntry.SrcTableName, relEntry.DstTableName);
-            }
-        }
-        else if (entry is BogDb.Core.Catalog.RelGroupCatalogEntry)
-        {
-            var table = RelTables[tableName];
-            RelTables.Remove(tableName);
-            RelTables[newTableName] = table;
-            BindTablePersistenceSurface(newTableName, table);
-        }
+        ExecuteAlter(transaction, NewAlter(entry, AlterKind.RenameTable, "", newTableName));
     }
 
     internal void AlterTableRenameProperty(Transaction.Transaction transaction, string tableName, string propertyName, string newPropertyName)
     {
         var entry = Catalog.GetTableCatalogEntry(transaction, tableName)
             ?? throw new KeyNotFoundException($"Table {tableName} not found.");
-
         if (!entry.ContainsProperty(propertyName))
             throw new KeyNotFoundException($"Property {propertyName} not found.");
         if (entry.ContainsProperty(newPropertyName))
             throw new InvalidOperationException($"Property {newPropertyName} already exists.");
-
-        var hadIndex = Catalog.ContainsIndexEntry(tableName, propertyName);
-        if (hadIndex)
-            Catalog.RenameIndexEntry(transaction, tableName, propertyName, tableName, newPropertyName);
-
-        entry.RenameProperty(propertyName, newPropertyName);
-        Catalog.IncrementVersion();
-
-        if (entry is BogDb.Core.Catalog.NodeTableCatalogEntry)
-        {
-            NodeTables[tableName].RenameProperty(propertyName, newPropertyName);
-            if (NodeIndexes.TryGetValue(tableName, out var index))
-                index.RenameIndex(propertyName, newPropertyName);
-        }
-        else if (entry is BogDb.Core.Catalog.RelGroupCatalogEntry)
-        {
-            RelTables[tableName].RenameProperty(propertyName, newPropertyName);
-        }
+        ExecuteAlter(transaction, NewAlter(entry, AlterKind.RenameProperty, propertyName, newPropertyName));
     }
 
     internal void AlterTableConnectionChange(
@@ -2510,8 +2439,6 @@ public class BogDatabase : IDisposable
                     return;
                 throw new InvalidOperationException($"{fromTableName}->{toTableName} already exists in {tableName} table.");
             }
-
-            relEntry.AddConnection(fromTableName, toTableName);
         }
         else
         {
@@ -2527,14 +2454,10 @@ public class BogDatabase : IDisposable
                 foreach (var edge in new List<EdgeKey>(GetMatchingConnectionEdges(relTable, fromTableName, toTableName)))
                     relTable.Remove(transaction, edge);
             }
-
-            relEntry.DropConnection(fromTableName, toTableName);
         }
 
-        Catalog.IncrementVersion();
-
-        if (RelTables.TryGetValue(tableName, out var table))
-            SyncRelTableEndpoints(table, relEntry);
+        ExecuteAlter(transaction, NewAlter(relEntry, isAdd ? AlterKind.AddConnection : AlterKind.DropConnection,
+            fromTableName, toTableName));
     }
 
     /// <summary>Runs a standalone catalog change for a database extension under the schema mutation lock.</summary>
@@ -2736,22 +2659,16 @@ public class BogDatabase : IDisposable
             if (!Directory.Exists(path))
                 throw new DirectoryNotFoundException($"Database directory '{path}' does not exist.");
 
-            var catalog = LoadCatalog(path) ?? new CatalogModel();
-            var (nodeTables, relTables, replayStart) = LoadGraphData(path);
+            var catalog = LoadCatalog(path, out var catalogStart) ?? new CatalogModel();
+            var (nodeTables, relTables, replayStart, graphWalStart) = LoadGraphData(path);
 
             bool replayedGraph = false;
             if (effectiveOptions.ReadCommittedRecoveryState)
             {
                 var walReplayer = new WALReplayer(path);
                 var replayedWalRecords = RecoveryTableIdentity.Check(path, walReplayer, catalog, nodeTables, relTables, replayStart);
-                ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
-
-                var maxCommittedGraphLogOffset = GetMaxCommittedGraphLogOffset(replayedWalRecords);
-                if (maxCommittedGraphLogOffset > replayStart)
-                {
-                    Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, maxCommittedGraphLogOffset, replayStart);
-                    replayedGraph = true;
-                }
+                replayedGraph = ReplayCommittedChanges(path, catalog, nodeTables, relTables, replayedWalRecords,
+                    catalogStart, graphWalStart, replayStart);
             }
 
             BackfillRelTableMetadata(catalog, relTables);
@@ -2767,8 +2684,8 @@ public class BogDatabase : IDisposable
         {
             var walFile = new System.IO.FileInfo(Path.Combine(path, "data.wal"));
             if (!walFile.Exists || walFile.Length == 0) return;
-            var schema = LoadCatalog(path) ?? new CatalogModel();
-            var (nodes, rels, start) = LoadGraphData(path);
+            var schema = LoadCatalog(path, out var catalogStart) ?? new CatalogModel();
+            var (nodes, rels, start, _) = LoadGraphData(path);
             RecoveryTableIdentity.Check(path, new WALReplayer(path), schema, nodes, rels, start);
         }
         var lockManager = Storage.DatabaseLockManager.Acquire(path, requestedPath, ValidateRecovery);
@@ -2779,16 +2696,11 @@ public class BogDatabase : IDisposable
             var replayedWalRecords = walReplayer.Replay();
             var shouldApplyGraphLog = ShouldApplyGraphLogFromRecords(path, replayedWalRecords);
             SanitizeGraphLogFromRecords(path, shouldApplyGraphLog, replayedWalRecords);
-            var catalog = LoadCatalog(path) ?? new CatalogModel();
-            var (nodeTables, relTables, replayStart) = LoadGraphData(path);
+            var catalog = LoadCatalog(path, out var catalogStart) ?? new CatalogModel();
+            var (nodeTables, relTables, replayStart, graphWalStart) = LoadGraphData(path);
 
-            ApplyRecoveredCatalogRecords(catalog, nodeTables, relTables, replayedWalRecords);
-
-            bool replayedGraph = shouldApplyGraphLog && GetMaxCommittedGraphLogOffset(replayedWalRecords) > replayStart;
-            if (replayedGraph)
-            {
-                Storage.GraphLogReader.ApplyLog(path, nodeTables, relTables, long.MaxValue, replayStart);
-            }
+            bool replayedGraph = ReplayCommittedChanges(path, catalog, nodeTables, relTables, replayedWalRecords,
+                catalogStart, graphWalStart, replayStart);
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables, lockManager);
             lockManager = null;
@@ -2804,49 +2716,48 @@ public class BogDatabase : IDisposable
         }
     }
 
-    private static void ApplyRecoveredCatalogRecords(
-        CatalogModel catalog,
-        Dictionary<string, NodeTableData> nodeTables,
-        Dictionary<string, RelTableData> relTables,
-        IReadOnlyList<WALRecordBase> replayedWalRecords)
+    private static bool ReplayCommittedChanges(string path, CatalogModel catalog, Dictionary<string, NodeTableData> nodes,
+        Dictionary<string, RelTableData> rels, IReadOnlyList<WALRecordBase> records, long catalogStart, long graphWalStart, long graphStart)
     {
-        foreach (var record in replayedWalRecords)
+        var tx = Transaction.Transaction.DUMMY_TRANSACTION;
+        if (records.Count == 0) return false;
+        using var graph = GraphLogReader.OpenAt(path, graphStart);
+        bool changed = false;
+        // Catalog and graph snapshots publish separately. Each skips the WAL prefix
+        // it already contains, even for a schema-only commit with no new graph bytes.
+        foreach (var record in records)
         {
-            if (record is Transaction.CreateCatalogEntryWALRecord createRecord && createRecord.SerializedEntry.Length > 0)
+            bool schema = record.EndOffset > catalogStart, data = record.EndOffset > graphWalStart;
+            switch (record)
             {
-                var entry = createRecord.ReadEntry();
-                if (!catalog.ContainsTable(null, entry.Name))
-                {
-                    if (entry is not BogDb.Core.Catalog.TableCatalogEntry tableEntry)
-                        continue;
-
-                    catalog.CreateTableEntry(Transaction.Transaction.DUMMY_TRANSACTION, tableEntry);
-                    if (entry is BogDb.Core.Catalog.NodeTableCatalogEntry)
-                        nodeTables[entry.Name] = new NodeTableData();
-                    else if (entry is BogDb.Core.Catalog.RelGroupCatalogEntry relGroup)
-                        relTables[entry.Name] = new RelTableData(relGroup.SrcTableName, relGroup.DstTableName);
-                }
-            }
-            else if (record is Transaction.DropCatalogEntryWALRecord dropRecord)
-            {
-                ApplyDroppedTableRecord(catalog, nodeTables, relTables, dropRecord.EntryId);
+                case CreateCatalogEntryWALRecord create when create.SerializedEntry.Length > 0:
+                    if (create.ReadEntry() is not Catalog.TableCatalogEntry table) break;
+                    if (schema && !catalog.ContainsTable(null, table.Name))
+                        catalog.CreateTableEntry(tx, table);
+                    if (data && table is Catalog.RelGroupCatalogEntry rel)
+                        rels.TryAdd(table.Name, new RelTableData(rel.SrcTableName, rel.DstTableName));
+                    else if (data && table is Catalog.NodeTableCatalogEntry)
+                        nodes.TryAdd(table.Name, new NodeTableData());
+                    break;
+                case DropCatalogEntryWALRecord drop:
+                    if (schema) ApplyDroppedTableRecord(catalog, nodes, rels, drop.EntryId);
+                    break;
+                case AlterTableEntryWALRecord alter when schema || data:
+                    if (alter.TableName.Length == 0 && catalog.GetTableCatalogEntryByOID(alter.TableId) is { } existing)
+                        alter = WithTableIdentity(alter, existing);
+                    if (schema) ApplyAlterCatalog(catalog, tx, alter);
+                    if (data) ApplyAlterData(nodes, rels, alter);
+                    changed = true;
+                    break;
+                case CommitWALRecord commit when commit.GraphLogCommittedOffset > graphStart:
+                    GraphLogReader.ApplyUntil(graph, commit.GraphLogCommittedOffset, nodes, rels);
+                    graphStart = commit.GraphLogCommittedOffset;
+                    changed = true;
+                    break;
             }
         }
-    }
-
-    private static long GetMaxCommittedGraphLogOffset(IReadOnlyList<WALRecordBase> replayedWalRecords)
-    {
-        long maxCommittedOffset = -1;
-        foreach (var record in replayedWalRecords)
-        {
-            if (record is Transaction.CommitWALRecord commitRecord &&
-                commitRecord.GraphLogCommittedOffset > maxCommittedOffset)
-            {
-                maxCommittedOffset = commitRecord.GraphLogCommittedOffset;
-            }
-        }
-
-        return maxCommittedOffset;
+        if (records.OfType<AlterTableEntryWALRecord>().Any()) SyncRecoveredEndpoints(catalog, rels);
+        return changed;
     }
 
     /// <summary>Alias for Open in embedded/in-process mode.</summary>
@@ -2980,6 +2891,12 @@ public class BogDatabase : IDisposable
         using (var writer = new BinaryWriter(stream))
         {
             Catalog.Serialize(writer);
+            var wal = StorageManager.GetWAL();
+            if (wal.GetFileSize() > 0)
+            {
+                writer.Write(wal.DatabaseId.ToByteArray());
+                writer.Write(wal.GetFileSize());
+            }
             writer.Flush();
             stream.Flush(true);
         }
@@ -2995,7 +2912,7 @@ public class BogDatabase : IDisposable
         // Publish the graph and its replay position together. A checkpoint interrupted
         // before log retirement may be followed by more commits in the same WAL.
         var position = new ColumnarTableSerializer.ReplayPosition(StorageManager.GetWAL().DatabaseId,
-            checked((long)GraphLog.GetFileSize()));
+            checked((long)GraphLog.GetFileSize()), checked((long)StorageManager.GetWAL().GetFileSize()));
         var staged = graphDataPath + ".tmp";
         try
         {
@@ -3021,7 +2938,7 @@ public class BogDatabase : IDisposable
 
     private void PrepareNextWriter()
     {
-        // Later graph writes may depend on a rename or other schema change without redo.
+        // Later graph writes may depend on an unlogged catalog change.
         if (_catalogCheckpointRequired) PersistState();
         else FinishLogRetirement();
     }
@@ -3047,23 +2964,28 @@ public class BogDatabase : IDisposable
         GraphLog.Truncate(transaction.RecoveryGraphLogOffset);
     }
 
-    private static CatalogModel? LoadCatalog(string databasePath)
+    private static CatalogModel? LoadCatalog(string databasePath, out long walStart)
     {
+        walStart = 0;
         var catalogPath = Path.Combine(databasePath, CatalogFileName);
         if (!File.Exists(catalogPath)) return null;
 
         using var stream = new FileStream(catalogPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = new BinaryReader(stream);
-        return CatalogModel.Deserialize(reader);
+        var catalog = CatalogModel.Deserialize(reader);
+        if (stream.Length - stream.Position == 24 && new Guid(reader.ReadBytes(16)) == WAL.ReadGeneration(databasePath))
+            walStart = reader.ReadInt64();
+        return catalog;
     }
 
-    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables, long replayStart) LoadGraphData(string databasePath)
+    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables, long replayStart, long walStart) LoadGraphData(string databasePath)
     {
         var nodeTables = new Dictionary<string, NodeTableData>();
         var relTables  = new Dictionary<string, RelTableData>();
         var graphDataPath = Path.Combine(databasePath, GraphDataFileName);
         ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables, out var position);
-        return (nodeTables, relTables, position.StartIn(databasePath));
+        return (nodeTables, relTables, position.StartIn(databasePath),
+            position.WalOffset != 0 && WAL.ReadGeneration(databasePath) == position.Generation ? position.WalOffset : 0);
     }
 
     private static bool ShouldApplyGraphLogFromRecords(string databasePath, IReadOnlyList<WALRecordBase> replayedWalRecords)

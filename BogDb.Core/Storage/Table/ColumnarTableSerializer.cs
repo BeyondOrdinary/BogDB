@@ -23,7 +23,7 @@ internal static class ColumnarTableSerializer
 
     // Optional trailer on v2 snapshots. Old snapshots start replay at byte zero.
     private const int ReplayPositionMagic = 0x504C4742;
-    internal readonly record struct ReplayPosition(Guid Generation, long Offset)
+    internal readonly record struct ReplayPosition(Guid Generation, long Offset, long WalOffset = 0)
     {
         public long StartIn(string dbPath)
             => Offset > 0 && Transaction.WAL.ReadGeneration(dbPath) == Generation ? Offset : 0;
@@ -43,11 +43,12 @@ internal static class ColumnarTableSerializer
 
         WriteNodeSection(writer, nodeTables);
         WriteRelSection(writer, relTables);
-        if (replayPosition.Offset > 0)
+        if (replayPosition.Offset > 0 || replayPosition.WalOffset > 0)
         {
             writer.Write(ReplayPositionMagic);
             writer.Write(replayPosition.Generation.ToByteArray());
             writer.Write(replayPosition.Offset);
+            writer.Write(replayPosition.WalOffset);
         }
         writer.Flush();
         stream.Flush(flushToDisk: true);
@@ -264,7 +265,8 @@ internal static class ColumnarTableSerializer
             }
 
             if (stream.Position < stream.Length && reader.ReadInt32() == ReplayPositionMagic)
-                replayPosition = new ReplayPosition(new Guid(reader.ReadBytes(16)), reader.ReadInt64());
+                replayPosition = new ReplayPosition(new Guid(reader.ReadBytes(16)), reader.ReadInt64(),
+                    stream.Length - stream.Position >= sizeof(long) ? reader.ReadInt64() : 0);
             return true;
         }
         catch
