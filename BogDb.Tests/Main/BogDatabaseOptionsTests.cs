@@ -443,6 +443,13 @@ public sealed class BogDatabaseOptionsTests
             var nearest = reader.Query("CALL query_vector_index('D','v',[1.0,2.0],1) RETURN *").Single();
             Assert.Equal(2L, nearest.GetInt64(1));
             Assert.Equal(0d, nearest.GetDouble(2));
+            reader.Query("BEGIN TRANSACTION READ ONLY").ThrowIfFailed();
+            using var writer = new BogConnection(recovered);
+            writer.Query("MATCH (d:D {id:2}) SET d.body='changed'").ThrowIfFailed();
+            Assert.Equal(2L, reader.Query("CALL QUERY_FTS_INDEX('f','final') RETURN *").Single().GetInt64(0));
+            reader.Commit();
+            Assert.Empty(reader.Query("CALL QUERY_FTS_INDEX('f','final') RETURN *"));
+            Assert.Equal(2L, reader.Query("CALL QUERY_FTS_INDEX('f','changed') RETURN *").Single().GetInt64(0));
         }
         finally { Directory.Delete(path, true); }
     }

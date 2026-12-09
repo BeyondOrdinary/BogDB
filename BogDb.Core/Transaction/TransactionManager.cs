@@ -453,11 +453,28 @@ namespace BogDb.Core.Transaction
             _retiredPostings[key] = (version, pending.Actions);
         }
 
+        private readonly Queue<(ulong Version, Action Remove)> _retiredIndexVersions = new();
+
+        /// <summary>Release an extension's pre-commit index version after its last reader finishes.
+        /// Register from a versioned commit action.</summary>
+        public void RetireIndexVersion(Transaction writer, Action remove)
+        {
+            lock (_mtxForSerializingPublicFunctionCalls)
+            {
+                EnsureActive(writer);
+                if (writer.CommitTS == 0 || !writer.IsWriteTransaction())
+                    throw new InvalidOperationException("Index retirement requires a committing writer.");
+                _retiredIndexVersions.Enqueue((writer.CommitTS, remove));
+            }
+        }
+
         private void ClearTransactionNoLock(ulong transactionID)
         {
             _activeTransactions.RemoveAll(t => t.ID == transactionID);
-            if (_retiredPostings.Count == 0 || HasActiveWriteTransactionNoLock()) return;
+            if ((_retiredPostings.Count == 0 && _retiredIndexVersions.Count == 0) || HasActiveWriteTransactionNoLock()) return;
             var oldest = _activeTransactions.Count == 0 ? ulong.MaxValue : _activeTransactions.Min(t => t.StartTS);
+            while (_retiredIndexVersions.TryPeek(out var revision) && revision.Version <= oldest)
+                _retiredIndexVersions.Dequeue().Remove();
             while (_retirementOrder.TryPeek(out var candidate) && candidate.Version <= oldest)
             {
                 _retirementOrder.Dequeue();

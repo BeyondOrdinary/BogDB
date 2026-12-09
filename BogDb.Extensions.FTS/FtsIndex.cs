@@ -30,18 +30,18 @@ public sealed class FtsIndex
     /// <summary>BM25 document-length normalization parameter (b), in [0, 1]. Default 0.75.</summary>
     public double B => _b;
 
-    // Inverted index: term → list of (docId, termFrequency)
-    private readonly Dictionary<string, List<(long docId, int tf)>> _postings = new();
+    private sealed record Document(int Length, Dictionary<string, List<int>> Positions);
+    private sealed record Revision(ulong Commit, int Count, long TotalLength)
+    {
+        internal Dictionary<long, Document?> Before { get; } = new();
+    }
 
-    // Positional index: (docId, term) → list of positions (for phrase queries)
-    private readonly Dictionary<(long docId, string term), List<int>> _positions = new();
-
-    // Per-document: docId → document length (total tokens)
-    private readonly Dictionary<long, int> _docLengths = new();
-
-    // Total documents indexed
-    private int _totalDocs;
-    private double _avgDocLength;
+    private readonly Dictionary<long, Document> _documents = new();
+    private readonly Dictionary<string, Dictionary<long, Document>> _postings = new();
+    private readonly LinkedList<Revision> _revisions = new();
+    private long _totalLength;
+    internal ulong BuiltAt { get; set; }
+    internal int RetainedRevisions => _revisions.Count;
 
     private readonly FtsTokenizer _tokenizer;
 
@@ -74,142 +74,119 @@ public sealed class FtsIndex
     internal void WriteTo(BinaryWriter writer)
     {
         writer.Write(_postings.Count);
-        foreach (var (term, list) in _postings)
+        foreach (var (term, postings) in _postings)
         {
             writer.Write(term);
-            writer.Write(list.Count);
-            foreach (var (docId, tf) in list)
+            writer.Write(postings.Count);
+            foreach (var (id, doc) in postings)
             {
-                writer.Write(docId);
-                writer.Write(tf);
+                writer.Write(id);
+                writer.Write(doc.Positions[term].Count);
             }
         }
 
-        writer.Write(_positions.Count);
-        foreach (var (key, positions) in _positions)
+        writer.Write(_documents.Values.Sum(d => d.Positions.Count));
+        foreach (var (id, doc) in _documents)
+        foreach (var (term, positions) in doc.Positions)
         {
-            writer.Write(key.docId);
-            writer.Write(key.term);
+            writer.Write(id);
+            writer.Write(term);
             writer.Write(positions.Count);
-            foreach (var position in positions)
-                writer.Write(position);
+            foreach (var position in positions) writer.Write(position);
         }
 
-        writer.Write(_docLengths.Count);
-        foreach (var (docId, length) in _docLengths)
+        writer.Write(_documents.Count);
+        foreach (var (id, doc) in _documents)
         {
-            writer.Write(docId);
-            writer.Write(length);
+            writer.Write(id);
+            writer.Write(doc.Length);
         }
     }
 
-    /// <summary>Restores an index written by <see cref="WriteTo"/>, rebinding configuration from the definition.</summary>
-    internal static FtsIndex ReadFrom(
-        BinaryReader reader,
-        string name,
-        string tableName,
-        IReadOnlyList<string> properties,
-        FtsTokenizer tokenizer,
-        double k1,
-        double b)
+    internal static FtsIndex ReadFrom(BinaryReader reader, string name, string tableName,
+        IReadOnlyList<string> properties, FtsTokenizer tokenizer, double k1, double b)
     {
         var index = new FtsIndex(name, tableName, properties, tokenizer, k1, b);
-
-        var postingCount = reader.ReadInt32();
-        for (var i = 0; i < postingCount; i++)
+        // Existing checkpoints store the term frequencies as well as the positions.
+        // Positions contain all the information needed to reconstruct the postings.
+        int terms = reader.ReadInt32();
+        for (int i = 0; i < terms; i++)
         {
-            var term = reader.ReadString();
-            var entryCount = reader.ReadInt32();
-            var list = new List<(long, int)>(entryCount);
-            for (var k = 0; k < entryCount; k++)
-                list.Add((reader.ReadInt64(), reader.ReadInt32()));
-            index._postings[term] = list;
+            reader.ReadString();
+            int count = reader.ReadInt32();
+            for (int j = 0; j < count; j++)
+            {
+                reader.ReadInt64();
+                reader.ReadInt32();
+            }
         }
 
-        var positionKeyCount = reader.ReadInt32();
-        for (var i = 0; i < positionKeyCount; i++)
+        var docs = new Dictionary<long, Dictionary<string, List<int>>>();
+        int pairs = reader.ReadInt32();
+        for (int i = 0; i < pairs; i++)
         {
-            var docId = reader.ReadInt64();
-            var term = reader.ReadString();
-            var positionCount = reader.ReadInt32();
-            var positions = new List<int>(positionCount);
-            for (var k = 0; k < positionCount; k++)
-                positions.Add(reader.ReadInt32());
-            index._positions[(docId, term)] = positions;
+            long id = reader.ReadInt64();
+            string term = reader.ReadString();
+            int count = reader.ReadInt32();
+            var positions = new List<int>(count);
+            for (int j = 0; j < count; j++) positions.Add(reader.ReadInt32());
+            if (!docs.TryGetValue(id, out var termsByDoc)) docs[id] = termsByDoc = new();
+            termsByDoc.Add(term, positions);
         }
-
-        var docLengthCount = reader.ReadInt32();
-        for (var i = 0; i < docLengthCount; i++)
+        int documents = reader.ReadInt32();
+        for (int i = 0; i < documents; i++)
         {
-            var docId = reader.ReadInt64();
-            index._docLengths[docId] = reader.ReadInt32();
+            long id = reader.ReadInt64();
+            index.Add(id, new Document(reader.ReadInt32(), docs.GetValueOrDefault(id) ?? new()));
         }
-
-        // Derived aggregates (kept in sync with RemoveDocument's invariant).
-        index._totalDocs = index._docLengths.Count;
-        index._avgDocLength = index._totalDocs > 0 ? index._docLengths.Values.Average() : 0;
         return index;
     }
 
-    /// <summary>
-    /// Adds a document to the index.
-    /// </summary>
-    /// <param name="docId">Internal BogDb row ID (offset).</param>
-    /// <param name="text">Concatenated text of all indexed properties.</param>
+    // Called once per changed document during commit under the extension lock. Keep the first
+    // before-image even when a transaction changes one document several times.
+    internal Action? Remember(ulong commit, long id)
+    {
+        var revision = _revisions.Last;
+        bool first = revision == null || revision.Value.Commit != commit;
+        if (first) revision = _revisions.AddLast(new Revision(commit, DocumentCount, _totalLength));
+        revision!.Value.Before.TryAdd(id, _documents.GetValueOrDefault(id));
+        return first ? () => _revisions.Remove(revision) : null;
+    }
+
     public void AddDocument(long docId, string text)
     {
         var tokens = _tokenizer.Tokenize(text);
-        _docLengths[docId] = tokens.Count;
-
-        // Count term frequencies and record positions for this doc
-        var termCounts = new Dictionary<string, int>();
-        for (var i = 0; i < tokens.Count; i++)
+        var terms = new Dictionary<string, List<int>>();
+        for (int i = 0; i < tokens.Count; i++)
         {
-            var token = tokens[i];
-            termCounts.TryGetValue(token, out var c);
-            termCounts[token] = c + 1;
-
-            // Record positional data for phrase queries
-            var posKey = (docId, token);
-            if (!_positions.TryGetValue(posKey, out var posList))
-            {
-                posList = new List<int>();
-                _positions[posKey] = posList;
-            }
-            posList.Add(i);
+            if (!terms.TryGetValue(tokens[i], out var positions)) terms[tokens[i]] = positions = new();
+            positions.Add(i);
         }
-
-        // Add to postings
-        foreach (var (term, tf) in termCounts)
-        {
-            if (!_postings.TryGetValue(term, out var list))
-            {
-                list = new List<(long, int)>();
-                _postings[term] = list;
-            }
-            list.Add((docId, tf));
-        }
-
-        _totalDocs++;
-        _avgDocLength = _docLengths.Values.Average();
+        RemoveDocument(docId);
+        Add(docId, new Document(tokens.Count, terms));
     }
 
-    /// <summary>
-    /// Removes a document from the index.
-    /// </summary>
-    public void RemoveDocument(long docId)
+    private void Add(long id, Document doc)
     {
-        foreach (var list in _postings.Values)
-            list.RemoveAll(e => e.docId == docId);
+        _documents.Add(id, doc);
+        _totalLength += doc.Length;
+        foreach (var term in doc.Positions.Keys)
+        {
+            if (!_postings.TryGetValue(term, out var list)) _postings[term] = list = new();
+            list.Add(id, doc);
+        }
+    }
 
-        // Clean up positional index
-        var keysToRemove = _positions.Keys.Where(k => k.docId == docId).ToList();
-        foreach (var key in keysToRemove)
-            _positions.Remove(key);
-
-        _docLengths.Remove(docId);
-        _totalDocs = _docLengths.Count;
-        _avgDocLength = _totalDocs > 0 ? _docLengths.Values.Average() : 0;
+    public void RemoveDocument(long id)
+    {
+        if (!_documents.Remove(id, out var doc)) return;
+        _totalLength -= doc.Length;
+        foreach (var term in doc.Positions.Keys)
+        {
+            var postings = _postings[term];
+            postings.Remove(id);
+            if (postings.Count == 0) _postings.Remove(term);
+        }
     }
 
     /// <summary>
@@ -223,32 +200,39 @@ public sealed class FtsIndex
     /// <param name="conjunctive">If true, all terms must match (AND); false = any term (OR).</param>
     public List<(long docId, double score)> Query(string queryText, int topK = 10, bool conjunctive = false)
     {
-        if (_totalDocs == 0) return new List<(long, double)>();
+        return QueryAt(ulong.MaxValue, queryText, topK, conjunctive);
+    }
+
+    internal List<(long docId, double score)> QueryAt(ulong snapshot, string queryText, int topK, bool conjunctive)
+    {
+        Dictionary<long, Document?>? before = null;
+        int count = DocumentCount;
+        long length = _totalLength;
+        for (var node = _revisions.Last; node != null && node.Value.Commit > snapshot; node = node.Previous)
+        {
+            before ??= new();
+            foreach (var (id, doc) in node.Value.Before) before[id] = doc;
+            count = node.Value.Count;
+            length = node.Value.TotalLength;
+        }
+        if (count == 0 || topK <= 0) return new();
+        double average = (double)length / count;
 
         // Extract phrases (quoted strings) and individual terms
         var (phrases, plainTerms) = ExtractPhrases(queryText);
-        var queryTerms = _tokenizer.Tokenize(string.Join(" ", plainTerms));
-        if (queryTerms.Count == 0 && phrases.Count == 0) return new List<(long, double)>();
+        var queryTerms = _tokenizer.Tokenize(string.Join(" ", plainTerms)).Distinct().ToArray();
+        if (queryTerms.Length == 0 && phrases.Count == 0) return new();
+        if (queryTerms.Length == 1 && phrases.Count == 0)
+            return BestMatches(ScoreTerm(queryTerms[0], before, count, average), topK);
 
         var scores = new Dictionary<long, double>();
         var termMatchCounts = new Dictionary<long, int>();
 
         // Score individual terms with BM25
-        foreach (var term in queryTerms.Distinct())
+        foreach (var term in queryTerms)
         {
-            if (!_postings.TryGetValue(term, out var postings)) continue;
-
-            // IDF: inverse document frequency
-            double df = postings.Count;
-            double idf = Math.Log((_totalDocs - df + 0.5) / (df + 0.5) + 1.0);
-
-            foreach (var (docId, tf) in postings)
+            foreach (var (docId, termScore) in ScoreTerm(term, before, count, average))
             {
-                int docLen = _docLengths[docId];
-                // BM25 TF normalization
-                double tfNorm = (tf * (_k1 + 1)) / (tf + _k1 * (1 - _b + _b * docLen / _avgDocLength));
-                double termScore = idf * tfNorm;
-
                 scores.TryGetValue(docId, out var existing);
                 scores[docId] = existing + termScore;
 
@@ -266,9 +250,9 @@ public sealed class FtsIndex
                 var phraseTokens = _tokenizer.Tokenize(phrase);
                 if (phraseTokens.Count == 0) continue;
 
-                foreach (var docId in _docLengths.Keys)
+                foreach (var (docId, doc) in VisiblePostings(phraseTokens[0], _postings.GetValueOrDefault(phraseTokens[0]), before))
                 {
-                    if (MatchesPhrase(docId, phraseTokens))
+                    if (MatchesPhrase(doc, phraseTokens))
                     {
                         phraseMatchedDocs.Add(docId);
                         // Boost phrase matches with a significant score bonus
@@ -293,28 +277,72 @@ public sealed class FtsIndex
         IEnumerable<KeyValuePair<long, double>> filtered = scores;
         if (conjunctive && phrases.Count == 0)
         {
-            var uniqueTermCount = queryTerms.Distinct().Count();
+            var uniqueTermCount = queryTerms.Length;
             filtered = scores.Where(kv =>
                 termMatchCounts.TryGetValue(kv.Key, out var mc) && mc >= uniqueTermCount);
         }
 
-        return filtered
-            .OrderByDescending(kv => kv.Value)
-            .Take(topK)
-            .Select(kv => (kv.Key, kv.Value))
-            .ToList();
+        return BestMatches(filtered, topK);
+    }
+
+    private IEnumerable<KeyValuePair<long, double>> ScoreTerm(string term,
+        Dictionary<long, Document?>? before, int count, double average)
+    {
+        _postings.TryGetValue(term, out var postings);
+        int df = postings?.Count ?? 0;
+        if (before != null)
+            foreach (var (id, doc) in before)
+            {
+                if (postings?.ContainsKey(id) == true) df--;
+                if (doc?.Positions.ContainsKey(term) == true) df++;
+            }
+        double idf = Math.Log((count - df + 0.5) / (df + 0.5) + 1.0);
+        foreach (var (docId, doc) in VisiblePostings(term, postings, before))
+        {
+            int tf = doc.Positions[term].Count;
+            double tfNorm = (tf * (_k1 + 1)) / (tf + _k1 * (1 - _b + _b * doc.Length / average));
+            yield return new(docId, idf * tfNorm);
+        }
+    }
+
+    private static List<(long docId, double score)> BestMatches(IEnumerable<KeyValuePair<long, double>> matches, int limit)
+    {
+        // Only the worst retained match must be compared with the next posting. Equal
+        // scores prefer the smaller document id, independently of snapshot replay order.
+        var best = new PriorityQueue<long, (double Score, long ReversedId)>();
+        foreach (var (id, score) in matches)
+        {
+            var priority = (score, ~id);
+            if (best.Count < limit) best.Enqueue(id, priority);
+            else best.EnqueueDequeue(id, priority);
+        }
+
+        var ranked = new List<(long, double)>(best.Count);
+        while (best.TryDequeue(out var id, out var priority)) ranked.Add((id, priority.Score));
+        ranked.Reverse();
+        return ranked;
+    }
+
+    private static IEnumerable<KeyValuePair<long, Document>> VisiblePostings(string term,
+        Dictionary<long, Document>? postings, Dictionary<long, Document?>? before)
+    {
+        if (postings != null)
+            foreach (var posting in postings)
+                if (before?.ContainsKey(posting.Key) != true) yield return posting;
+        if (before != null)
+            foreach (var (id, doc) in before)
+                if (doc?.Positions.ContainsKey(term) == true) yield return new(id, doc);
     }
 
     /// <summary>
     /// Checks if a document contains a phrase (consecutive tokens at adjacent positions).
     /// </summary>
-    private bool MatchesPhrase(long docId, List<string> phraseTokens)
+    private static bool MatchesPhrase(Document doc, List<string> phraseTokens)
     {
         if (phraseTokens.Count == 0) return true;
 
         // Get positions for the first token
-        var firstKey = (docId, phraseTokens[0]);
-        if (!_positions.TryGetValue(firstKey, out var startPositions))
+        if (!doc.Positions.TryGetValue(phraseTokens[0], out var startPositions))
             return false;
 
         foreach (var startPos in startPositions)
@@ -322,8 +350,7 @@ public sealed class FtsIndex
             var matched = true;
             for (var i = 1; i < phraseTokens.Count; i++)
             {
-                var nextKey = (docId, phraseTokens[i]);
-                if (!_positions.TryGetValue(nextKey, out var nextPositions) ||
+                if (!doc.Positions.TryGetValue(phraseTokens[i], out var nextPositions) ||
                     !nextPositions.Contains(startPos + i))
                 {
                     matched = false;
@@ -372,7 +399,7 @@ public sealed class FtsIndex
     }
 
     /// <summary>Returns the number of indexed documents.</summary>
-    public int DocumentCount => _totalDocs;
+    public int DocumentCount => _documents.Count;
 
     /// <summary>Returns the number of unique terms in the index.</summary>
     public int TermCount => _postings.Count;
