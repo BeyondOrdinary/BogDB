@@ -40,8 +40,12 @@ internal static class FunctionDispatcher
             _pureFunctions.Remove(_funcs["setseed"]);
             Date.DateFunctions.Register(_funcs);
             List.ListFunctions.Register(_funcs);
+            _pureFunctions.Add(_funcs["list_contains"]);
             List.SubscriptFunctions.Register(_funcs);
-            Cast.CastFunctions.Register(_funcs);
+            var casts = new Dictionary<string, Func<object?[], object?>>(StringComparer.OrdinalIgnoreCase);
+            Cast.CastFunctions.Register(casts);
+            foreach (var (name, cast) in casts) _funcs[name] = cast;
+            _pureFunctions.UnionWith(casts.Values);
             Utility.UtilityFunctions.Register(_funcs);
             Blob.BlobFunctions.Register(_funcs);
             Map.MapFunctions.Register(_funcs);

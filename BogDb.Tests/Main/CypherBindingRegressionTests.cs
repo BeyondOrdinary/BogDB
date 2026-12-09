@@ -955,6 +955,52 @@ public sealed class CypherBindingRegressionTests : IDisposable
     }
 
     [Theory]
+    [InlineData("WITH CAST(k AS INT64) AS k,nextval(SEQ) AS issued")]
+    [InlineData("WITH CASE WHEN k>0 THEN k ELSE 0 END AS k,nextval(SEQ) AS issued")]
+    [InlineData("WITH CASE k WHEN 0 THEN 0 ELSE k END AS k,nextval(SEQ) AS issued")]
+    [InlineData("WITH k,nextval(SEQ) AS issued WHERE k IN [1,2,3]")]
+    [InlineData("WITH k,nextval(SEQ) AS issued WITH DISTINCT k,issued")]
+    public void BoundedWildcardMatchesExplicitYieldWithOneSequenceValue(string projection)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        long[] FirstRow(string sequence, string yield)
+        {
+            Run($"CREATE SEQUENCE {sequence} START 1 MAXVALUE 1");
+            var rows = Run($"UNWIND [1,2,2,3] AS k {projection.Replace("SEQ", $"'{sequence}'")} " +
+                $"CALL {{ WITH k AS arg WHERE arg=3 CALL one() {yield} UNION ALL RETURN 42 AS x,99 AS filler }} " +
+                "WITH * LIMIT 1 RETURN *");
+            Assert.Equal(new[] { "k", "issued", "arg", "v" }, rows.ColumnNames);
+            Assert.Equal(1L, Assert.Single(Run($"RETURN currval('{sequence}')")).GetInt64(0));
+            var row = Assert.Single(rows);
+            return Enumerable.Range(0, row.Count).Select(i => row.GetInt64(i)).ToArray();
+        }
+        Assert.Equal(FirstRow("explicit_seq", "YIELD v RETURN arg,v"), FirstRow("wild_seq", "YIELD * RETURN *"));
+    }
+
+    [Theory]
+    [InlineData("nextval", "UNION ALL", "", 5)]
+    [InlineData("currval", "UNION ALL", "", 4)]
+    [InlineData("nextval", "UNION", "WITH k,issued + 0 AS issued", 5)]
+    [InlineData("nextval", "UNION ALL", "WITH k,issued WHERE k<>2", 3)]
+    public void DistinctWildcardPreservesSequenceObservationsAndMultiplicity(string function, string union, string modifier, int count)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        (long, long, long, long)[] Read(string sequence, string yield)
+        {
+            Run($"CREATE SEQUENCE {sequence} START 1");
+            if (function == "currval") Run($"RETURN nextval('{sequence}')");
+            var rows = Run($"UNWIND [1,2,2,3] AS k WITH k,{function}('{sequence}') AS issued WITH DISTINCT k,issued {modifier} " +
+                $"CALL {{ WITH k AS arg WHERE arg=3 CALL one() {yield} {union} RETURN 42 AS x,99 AS filler }} " +
+                $"RETURN v,k,issued,currval('{sequence}') AS observed");
+            return rows.Select(row => (row.GetInt64(0), row.GetInt64(1), row.GetInt64(2), row.GetInt64(3))).ToArray();
+        }
+        var expected = Read("explicit_seq", "YIELD v RETURN arg,v");
+        Assert.Equal(count, expected.Length);
+        Assert.Equal(1L, expected[0].Item4);
+        Assert.Equal(expected, Read("wild_seq", "YIELD * RETURN *"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void BoundedWildcardFiltersObserveSequenceAfterProjection(bool limit)

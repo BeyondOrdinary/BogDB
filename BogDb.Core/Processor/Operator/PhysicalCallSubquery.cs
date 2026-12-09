@@ -47,8 +47,8 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     private ExecutionState? _currentOuterState;
     private bool _outerExhausted;
     private ExecutionState? _lastOuterInput;
-    private sealed record Invocation(ExecutionState Input, PhysicalOperator Plan, ExecutionContext Context, Projection.PhysicalProjection.PreparedRow? OuterProjection);
-    private readonly Queue<Invocation> _pendingInvocations = new();
+    private sealed record Invocation(PhysicalOperator Plan, ExecutionContext Context);
+    private readonly Queue<(Projection.PhysicalProjection.PreparedRow Outer, Invocation? Prepared)> _pendingInvocations = new();
 
     public PhysicalCallSubquery(
         PhysicalOperator outerChild,
@@ -163,9 +163,19 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
                 return true;
             }
 
-            _pendingInvocations.TryDequeue(out var invocation);
-            var input = invocation?.OuterProjection?.Complete() ?? invocation?.Input ?? ReadOuterInput(context);
-            if (input == null) return false;
+            Invocation? invocation = null;
+            ExecutionState? input;
+            if (_pendingInvocations.TryDequeue(out var pending))
+            {
+                input = pending.Outer.Take();
+                if (input == null) continue; // DISTINCT rejected this candidate.
+                invocation = pending.Prepared;
+            }
+            else
+            {
+                input = ReadOuterInput(context);
+                if (input == null) return false;
+            }
             _currentOuterState = input;
             _correlatedInnerResults = ExecuteInnerForOuterRow(context, input, invocation);
             _currentInnerIdx = 0;
@@ -185,7 +195,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         if (_lastOuterInput != null) context.RestoreState(_lastOuterInput);
         if (discovering)
         {
-            row = _outerChild.ReadForDiscovery(context, _correlatedVariables);
+            row = _outerChild.ReadForDiscovery(context, _correlatedVariables, allowConditional: true);
             if (row != null) return _lastOuterInput = row.Preview;
         }
         else if (_outerChild.GetNextTuple(context))
@@ -197,12 +207,12 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         return null;
     }
 
-    private Invocation CreateInvocation(ExecutionContext context, ExecutionState input, Projection.PhysicalProjection.PreparedRow? projected = null)
+    private Invocation CreateInvocation(ExecutionContext context, ExecutionState input)
     {
         var plan = new PlanMapper(_database).MapCallInner(PerRowPlan!, input);
         var child = context.CreateSubqueryContext(input);
         child.PerRowExports = ExportedWildcards;
-        return new(input, plan, child, projected);
+        return new(plan, child);
     }
 
     private bool BufferNext(ExecutionContext context)
@@ -333,8 +343,13 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         {
             while (context.InferredUnionSlots.ContainsKey(key) && ReadOuterInput(context, true, out var projected) is { } input)
             {
-                var invocation = CreateInvocation(context, input, projected);
-                _pendingInvocations.Enqueue(invocation);
+                if (projected!.IsConditional)
+                {
+                    _pendingInvocations.Enqueue((projected, null));
+                    continue;
+                }
+                var invocation = CreateInvocation(context, input);
+                _pendingInvocations.Enqueue((projected, invocation));
                 invocation.Context.SchemaArmLimit = context.InferredUnionSlots[key] + 1;
                 invocation.Context.RequestedYieldWidths = ExportedWildcards.Select(slot => slot.VariableName)
                     .Where(context.InferredUnionSlots.ContainsKey).ToDictionary(name => name, name => _invocationWidths[name].Width);

@@ -75,7 +75,7 @@ public sealed class PhysicalDistinct : PhysicalOperator
     private readonly HashSet<DistinctKey> _knownKeys = new(DistinctKeyComparer.Instance);
     private readonly LinkedList<(DistinctKey Preview, Projection.PhysicalProjection.PreparedRow Row)> _pending = new();
 
-    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required)
+    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required, bool allowConditional = false)
     {
         if (_preparedRows != null || _preparedInputs != null || Children[0] is not Projection.PhysicalProjection projection)
             return base.ReadForDiscovery(context, required);
@@ -98,12 +98,22 @@ public sealed class PhysicalDistinct : PhysicalOperator
                 var prepared = row.OnCompleted(state =>
                 {
                     context.RestoreState(state);
-                    _seen.Add(DistinctKey.FromContext(context, WildcardSlots));
                     _pending.Remove(node);
-                });
+                    return _seen.Add(DistinctKey.FromContext(context, WildcardSlots));
+                }, mayReject: false);
                 node.Value = (key, prepared);
                 return prepared;
             }
+
+            // The known key includes the correlated imports. A tie can repeat a
+            // previous schema probe, but may still produce a distinct result row.
+            // Decide membership when that row is pulled, in sequence order.
+            if (allowConditional && required.All(name => _knownSlots.Any(i => projection.ColumnName(i) == name)))
+                return row.OnCompleted(state =>
+                {
+                    context.RestoreState(state);
+                    return _seen.Add(DistinctKey.FromContext(context, WildcardSlots));
+                }, mayReject: true);
 
             // A partial tie needs the complete keys. Resolve earlier rows first
             // so volatile columns such as nextval retain their execution order.

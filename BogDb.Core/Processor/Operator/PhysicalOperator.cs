@@ -44,7 +44,9 @@ public abstract class PhysicalOperator
     // A terminal projection can discover names without evaluating its output expressions.
     internal virtual bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit) => false;
 
-    internal virtual Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required) =>
+    // Only the unbounded CALL schema search can queue candidates whose DISTINCT
+    // membership is decided later. Operators counting rows require definite inputs.
+    internal virtual Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required, bool allowConditional = false) =>
         GetNextTuple(context) ? new(context.CaptureState(), null) : null;
 
     // Called when the consumer reaches the end previously seen by schema lookahead.

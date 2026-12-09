@@ -49,10 +49,10 @@ public sealed class Skip : PhysicalOperator
         return _child.TryPrepareYieldSchema(context, count);
     }
 
-    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required)
+    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required, bool allowConditional = false)
     {
         if (!SkipInput(context)) return null;
-        return _child.ReadForDiscovery(context, required);
+        return _child.ReadForDiscovery(context, required, allowConditional);
     }
 
     public override bool GetNextTuple(ExecutionContext context)

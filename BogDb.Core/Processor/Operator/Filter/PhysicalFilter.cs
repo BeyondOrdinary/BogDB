@@ -63,18 +63,19 @@ public sealed class PhysicalFilter : PhysicalOperator
 
     private void CompleteRejected()
     {
-        foreach (var row in _rejected) row.Complete();
+        foreach (var row in _rejected) row.Take();
         _rejected.Clear();
     }
 
-    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required)
+    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required, bool allowConditional = false)
     {
         if (_preparedInput != null || _checkedRows != null) return base.ReadForDiscovery(context, required);
         var dependencies = required.ToHashSet(StringComparer.Ordinal);
         Planner.Planner.CollectReferencedVariables(_predicate, dependencies, null);
-        while (Children[0].ReadForDiscovery(context, dependencies) is { } row)
+        bool needsCompleteRow = Projection.PhysicalProjection.ReadsExternalState(_predicate, context);
+        while (Children[0].ReadForDiscovery(context, dependencies, allowConditional && !needsCompleteRow) is { } row)
         {
-            if (Projection.PhysicalProjection.ReadsExternalState(_predicate, context))
+            if (needsCompleteRow)
             {
                 CompleteRejected();
                 context.RestoreState(row.Complete());
@@ -84,7 +85,7 @@ public sealed class PhysicalFilter : PhysicalOperator
                 if (_rejected.Count == 0) return row;
                 var preceding = _rejected;
                 _rejected = new();
-                return row.After(() => { foreach (var skipped in preceding) skipped.Complete(); });
+                return row.After(() => { foreach (var skipped in preceding) skipped.Take(); });
             }
             if (row.HasPendingValues) _rejected.Add(row);
         }
