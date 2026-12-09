@@ -18,8 +18,18 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
     private readonly List<ulong> _relTableIDs;
     private readonly List<RelConnection> _connections;
 
-    public string SrcTableName { get; private set; }
-    public string DstTableName { get; private set; }
+    private string _srcTableName = string.Empty;
+    public string SrcTableName
+    {
+        get { using var read = EnterRead?.Invoke(); return _srcTableName; }
+        private set => _srcTableName = value;
+    }
+    private string _dstTableName = string.Empty;
+    public string DstTableName
+    {
+        get { using var read = EnterRead?.Invoke(); return _dstTableName; }
+        private set => _dstTableName = value;
+    }
 
     public RelGroupCatalogEntry(string name, string srcTableName = "", string dstTableName = "")
         : base(CatalogEntryType.REL_GROUP_ENTRY, name)
@@ -36,8 +46,16 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
         return TableType.UNKNOWN;
     }
 
-    public IReadOnlyList<ulong> GetRelTableIDs() => _relTableIDs.AsReadOnly();
-    public IReadOnlyList<RelConnection> GetConnections() => _connections.AsReadOnly();
+    public IReadOnlyList<ulong> GetRelTableIDs()
+    {
+        using var read = EnterRead?.Invoke();
+        return _relTableIDs.ToArray();
+    }
+    public IReadOnlyList<RelConnection> GetConnections()
+    {
+        using var read = EnterRead?.Invoke();
+        return _connections.ToArray();
+    }
 
     public void AddRelTableID(ulong tableID)
     {
@@ -47,6 +65,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public bool ContainsConnection(string srcTableName, string dstTableName)
     {
+        using var read = EnterRead?.Invoke();
         var connection = NormalizeConnection(srcTableName, dstTableName);
         return connection is not null && _connections.Contains(connection.Value);
     }
@@ -78,6 +97,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public bool ReferencesNodeTable(string tableName)
     {
+        using var read = EnterRead?.Invoke();
         foreach (var connection in _connections)
         {
             if (string.Equals(connection.SrcTableName, tableName, StringComparison.OrdinalIgnoreCase) ||
@@ -111,6 +131,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public override TableCatalogEntry Copy()
     {
+        using var read = EnterRead?.Invoke();
         var copy = new RelGroupCatalogEntry(Name);
         copy.SetOID(OID);
         copy.SetTimestamp(Timestamp);
@@ -136,6 +157,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public override void Serialize(System.IO.BinaryWriter writer)
     {
+        using var read = EnterRead?.Invoke();
         base.Serialize(writer);
         writer.Write(SrcTableName);
         writer.Write(DstTableName);

@@ -20,11 +20,26 @@ public abstract class CatalogEntry
     public const ulong INVALID_OID = ulong.MaxValue;
 
     public CatalogEntryType Type { get; protected set; }
-    public string Name { get; protected set; }
+    private string _name;
+    public string Name
+    {
+        get { using var read = EnterRead?.Invoke(); return _name; }
+        protected set => _name = value;
+    }
     public ulong OID { get; protected set; }
-    public ulong Timestamp { get; protected set; }
+    private ulong _timestamp;
+    public ulong Timestamp
+    {
+        get { using var read = EnterRead?.Invoke(); return _timestamp; }
+        protected set => _timestamp = value;
+    }
     
-    public bool IsDeleted { get; protected set; }
+    private bool _isDeleted;
+    public bool IsDeleted
+    {
+        get { using var read = EnterRead?.Invoke(); return _isDeleted; }
+        protected set => _isDeleted = value;
+    }
     public bool HasParent { get; protected set; }
 
     // Version tracking (Linked List spanning back through uncommitted memory logs)
@@ -43,7 +58,12 @@ public abstract class CatalogEntry
     }
 
     internal Func<IDisposable>? EnterMutation { get; private set; }
-    internal virtual void AttachMutationGuard(Func<IDisposable>? enter) => EnterMutation = enter;
+    internal Func<IDisposable?>? EnterRead { get; private set; }
+    internal virtual void AttachGuards(Func<IDisposable>? mutate, Func<IDisposable?>? read)
+    {
+        EnterMutation = mutate;
+        EnterRead = read;
+    }
 
     public virtual void Rename(string newName)
     {

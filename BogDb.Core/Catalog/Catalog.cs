@@ -55,27 +55,33 @@ public sealed class Catalog : IDisposable
 
     private Func<IDisposable>? _enterMutation;
 
-    private Action? _checkUsable;
+    private Func<IDisposable?>? _readSchema;
 
-    internal void AttachMutationGuard(Func<IDisposable> enter, Action checkUsable)
+    internal void AttachMutationGuard(Func<IDisposable> enter, Func<IDisposable?> readSchema)
     {
         _enterMutation = enter;
-        _checkUsable = checkUsable;
+        _readSchema = readSchema;
         foreach (var entry in _tables.GetEntries().Concat(_internalTables.GetEntries()).Concat(_indexes.GetEntries()))
-            entry.AttachMutationGuard(enter);
+            entry.AttachGuards(enter, readSchema);
     }
 
     // Written in the checkpoint trailer so legacy catalogs remain readable. Unloaded
     // extensions retain their definitions when another connection checkpoints.
     internal System.Collections.Concurrent.ConcurrentDictionary<string, string> ExtensionIndexDefinitions { get; } = new(StringComparer.Ordinal);
 
-    public ulong Version => _version;
+    public ulong Version
+    {
+        get { using var read = _readSchema?.Invoke(); return _version; }
+    }
     internal ulong SchemaVersion { get; private set; }
     internal void InvalidateQueryCache() => _version++;
+    internal Action? OnSchemaChanged { get; set; }
+
     public void IncrementVersion()
     {
         SchemaVersion++;
         InvalidateQueryCache();
+        OnSchemaChanged?.Invoke();
     }
     public void ResetVersion() => _version = 0;
     public bool ChangedSinceLastCheckpoint() => _version != 0;
@@ -86,14 +92,14 @@ public sealed class Catalog : IDisposable
 
     public bool ContainsTable(Transaction.Transaction? transaction, string tableName, bool useInternal = true)
     {
-        _checkUsable?.Invoke();
+        using var read = _readSchema?.Invoke();
         return _tables.ContainsEntry(transaction, tableName) || 
                (useInternal && _internalTables.ContainsEntry(transaction, tableName));
     }
 
     public TableCatalogEntry? GetTableCatalogEntry(Transaction.Transaction? transaction, string tableName, bool useInternal = true)
     {
-        _checkUsable?.Invoke();
+        using var read = _readSchema?.Invoke();
         var entry = _tables.GetEntry(transaction, tableName) as TableCatalogEntry;
         if (entry == null && useInternal)
         {
@@ -111,7 +117,7 @@ public sealed class Catalog : IDisposable
 
     public TableCatalogEntry? GetTableCatalogEntryByOID(ulong tableId, bool useInternal = true)
     {
-        _checkUsable?.Invoke();
+        using var read = _readSchema?.Invoke();
         foreach (var entry in _tables.GetEntries())
         {
             if (entry is TableCatalogEntry tableEntry && tableEntry.TableID == tableId)
@@ -132,29 +138,27 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<TableCatalogEntry> GetNodeTableEntries()
     {
-        _checkUsable?.Invoke();
-        foreach (var entry in _tables.GetEntries())
-        {
-            if (entry is NodeTableCatalogEntry nodeEntry)
-                yield return nodeEntry;
-        }
+        using var read = _readSchema?.Invoke();
+        return _tables.GetEntries().OfType<NodeTableCatalogEntry>().ToArray();
     }
 
     public IEnumerable<TableCatalogEntry> GetRelTableEntries()
     {
-        _checkUsable?.Invoke();
-        foreach (var entry in _tables.GetEntries())
-        {
-            if (entry is RelGroupCatalogEntry relEntry)
-                yield return relEntry;
-        }
+        using var read = _readSchema?.Invoke();
+        return _tables.GetEntries().OfType<RelGroupCatalogEntry>().ToArray();
     }
 
     public bool ContainsMacro(Transaction.Transaction? transaction, string macroName)
-        => _macros.ContainsEntry(transaction, macroName);
+    {
+        using var read = _readSchema?.Invoke();
+        return _macros.ContainsEntry(transaction, macroName);
+    }
 
     public ScalarMacroCatalogEntry? GetScalarMacroCatalogEntry(Transaction.Transaction? transaction, string macroName)
-        => _macros.GetEntry(transaction, macroName) as ScalarMacroCatalogEntry;
+    {
+        using var read = _readSchema?.Invoke();
+        return _macros.GetEntry(transaction, macroName) as ScalarMacroCatalogEntry;
+    }
 
     public ulong CreateScalarMacroEntry(Transaction.Transaction transaction, ScalarMacroCatalogEntry entry)
     {
@@ -165,11 +169,8 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<ScalarMacroCatalogEntry> GetMacroEntries()
     {
-        foreach (var entry in _macros.GetEntries())
-        {
-            if (entry is ScalarMacroCatalogEntry macroEntry)
-                yield return macroEntry;
-        }
+        using var read = _readSchema?.Invoke();
+        return _macros.GetEntries().OfType<ScalarMacroCatalogEntry>().ToArray();
     }
 
     // Sequence values are issued independently of graph transactions. Checkpointing the
@@ -254,11 +255,11 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<CatalogEntry> GetSequenceEntries()
     {
-        _checkUsable?.Invoke();
+        using var read = _readSchema?.Invoke();
         lock (_sequenceLock)
         {
             var entries = _sequences.GetEntries();
-            foreach (var entry in entries) entry.AttachMutationGuard(_enterMutation);
+            foreach (var entry in entries) entry.AttachGuards(_enterMutation, _readSchema);
             return entries;
         }
     }
@@ -278,7 +279,7 @@ public sealed class Catalog : IDisposable
 
         var entry = new IndexCatalogEntry(tableName, propertyName, indexTypeName, propertyType);
         _indexes.CreateEntry(new Transaction.Transaction(TransactionType.WRITE), entry);
-        entry.AttachMutationGuard(_enterMutation);
+        entry.AttachGuards(_enterMutation, _readSchema);
         IncrementVersion();
     }
 
@@ -296,12 +297,8 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<IndexCatalogEntry> GetIndexEntries()
     {
-        _checkUsable?.Invoke();
-        foreach (var entry in _indexes.GetEntries())
-        {
-            if (entry is IndexCatalogEntry indexEntry)
-                yield return indexEntry;
-        }
+        using var read = _readSchema?.Invoke();
+        return _indexes.GetEntries().OfType<IndexCatalogEntry>().ToArray();
     }
 
     public void DropIndexEntriesForTable(Transaction.Transaction transaction, string tableName)
@@ -333,7 +330,7 @@ public sealed class Catalog : IDisposable
         using var mutation = _enterMutation?.Invoke();
         var targetSet = isInternal ? _internalTables : _tables;
         ulong oid = targetSet.CreateEntry(transaction, entry);
-        entry.AttachMutationGuard(_enterMutation);
+        entry.AttachGuards(_enterMutation, _readSchema);
         IncrementVersion();
         return oid;
     }
@@ -421,7 +418,7 @@ public sealed class Catalog : IDisposable
         string tableName,
         string propertyName)
     {
-        _checkUsable?.Invoke();
+        using var read = _readSchema?.Invoke();
         foreach (var entry in _indexes.GetEntries())
         {
             if (entry is not IndexCatalogEntry indexEntry)
@@ -442,7 +439,7 @@ public sealed class Catalog : IDisposable
 
     public void Serialize(BinaryWriter writer)
     {
-        _checkUsable?.Invoke();
+        using var read = _readSchema?.Invoke();
         writer.Write(_version);
         _tables.Serialize(writer);
         lock (_sequenceLock) _sequences.Serialize(writer);

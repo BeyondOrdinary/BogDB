@@ -107,6 +107,7 @@ namespace BogDb.Core.Transaction
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
+                using var schema = CompleteSchemaOnExit(transaction);
                 EnsureActive(transaction);
                 ThrowIfFaulted();
                 transaction.ThrowIfRollbackOnly();
@@ -175,6 +176,7 @@ namespace BogDb.Core.Transaction
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
+                using var schema = CompleteSchemaOnExit(transaction);
                 EnsureActive(transaction);
                 switch (transaction.Type)
                 {
@@ -302,6 +304,75 @@ namespace BogDb.Core.Transaction
 
         // Read during index construction under EnterCatalogMutation's transaction lock.
         internal ulong LastCommittedTimestamp => _lastTimestamp;
+
+        // The single writer owns the schema until commit (including its required snapshot)
+        // or rollback. Readers hold a shared lease for one operation, never for an idle transaction.
+        private Transaction? _schemaWriter;
+        private int _schemaReaders;
+        private readonly ThreadLocal<bool> _readingSchema = new();
+        internal bool SchemaWriterPending => Volatile.Read(ref _schemaWriter) != null;
+
+        internal void BeginSchemaChange(Transaction owner)
+        {
+            lock (_mtxForSerializingPublicFunctionCalls)
+            {
+                ThrowIfFaulted();
+                EnsureActive(owner);
+                if (_schemaWriter == owner) return;
+                if (_readingSchema.Value)
+                    throw new InvalidOperationException("Cannot start DDL from inside a running read operation.");
+                _schemaWriter = owner;
+                while (_schemaReaders != 0)
+                    Monitor.Wait(_mtxForSerializingPublicFunctionCalls);
+            }
+        }
+
+        internal IDisposable? ReadCatalog() => ReadSchema(_statementOwner.Value);
+
+        internal IDisposable? ReadSchema(Transaction? owner)
+        {
+            ThrowIfFaulted();
+            if (_readingSchema.Value) return null;
+            lock (_mtxForSerializingPublicFunctionCalls)
+            {
+                if (_schemaWriter != null && _schemaWriter == owner) return null;
+                while (_schemaWriter != null)
+                {
+                    Monitor.Wait(_mtxForSerializingPublicFunctionCalls);
+                    ThrowIfFaulted();
+                }
+                ThrowIfFaulted();
+                _schemaReaders++;
+                _readingSchema.Value = true;
+                return new SchemaRead(this);
+            }
+        }
+
+        private sealed class SchemaRead(TransactionManager manager) : IDisposable
+        {
+            public void Dispose()
+            {
+                lock (manager._mtxForSerializingPublicFunctionCalls)
+                {
+                    manager._readingSchema.Value = false;
+                    if (--manager._schemaReaders == 0)
+                        Monitor.PulseAll(manager._mtxForSerializingPublicFunctionCalls);
+                }
+            }
+        }
+
+        private IDisposable? CompleteSchemaOnExit(Transaction transaction) =>
+            _schemaWriter == transaction ? new SchemaCompletion(this, EnterStatement(transaction)) : null;
+
+        private sealed class SchemaCompletion(TransactionManager manager, IDisposable ownerScope) : IDisposable
+        {
+            public void Dispose()
+            {
+                ownerScope.Dispose();
+                manager._schemaWriter = null;
+                Monitor.PulseAll(manager._mtxForSerializingPublicFunctionCalls);
+            }
+        }
 
         internal Transaction[] GetOlderReaderSnapshots()
         {
