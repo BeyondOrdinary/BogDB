@@ -410,6 +410,84 @@ public sealed class BogDatabaseOptionsTests
         finally { Directory.Delete(path, true); }
     }
 
+    public static IEnumerable<object[]> AlterRecoveryCases()
+    {
+        foreach (var blocker in new[] { "catalog.bin.tmp", "graph-data.bin.tmp", "after-graph" })
+            foreach (var kind in new[] { "rename", "add", "drop", "property", "endpoints+", "endpoints-", "nested" })
+                yield return new object[] { blocker, kind };
+    }
+
+    [Theory]
+    [MemberData(nameof(AlterRecoveryCases))]
+    public async Task CommittedAlterRecoversAfterProcessExit(string blocker, string kind)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        const string edge = "MATCH (a:T {id:1}), (b:V {id:9}) CREATE (a)-[:R]->(b)";
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                var setup = new List<string> { "CREATE NODE TABLE T(id INT64 PRIMARY KEY, old STRING)",
+                    "CREATE NODE TABLE V(id INT64 PRIMARY KEY)", "CREATE REL TABLE R(FROM T TO T)",
+                    "CREATE (:T {id:1, old:'first'})", "CREATE (:V {id:9})" };
+                if (kind == "endpoints-") setup.AddRange(new[] { "ALTER TABLE R ADD FROM T TO V", edge });
+                foreach (var q in setup) Assert.True(conn.Query(q).IsSuccess, q);
+            }
+            var (alter, write) = kind switch
+            {
+                "rename" => ("ALTER TABLE T RENAME TO Q", "CREATE (:Q {id:2})"),
+                "add" => ("ALTER TABLE T ADD p STRING DEFAULT 'x'", "CREATE (:T {id:2, p:'second'})"),
+                "drop" => ("ALTER TABLE T DROP old", "CREATE (:T {id:2})"),
+                "property" => ("ALTER TABLE T RENAME old TO p", "CREATE (:T {id:2, p:'second'})"),
+                "endpoints+" => ("ALTER TABLE R ADD FROM T TO V", edge),
+                "endpoints-" => ("ALTER TABLE R DROP FROM T TO V", "MATCH (a:T) CREATE (a)-[:R]->(a)"),
+                _ => ("ALTER TABLE T ADD weights FLOAT[][]", "CREATE (:T {id:2, weights:[[1.0]]})")
+            };
+            using var child = StartProcessHost("alter-and-exit", path, blocker, alter, write);
+            await WaitForExitAsync(child, 30000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            if (blocker != "after-graph") Directory.Delete(Path.Combine(path, blocker));
+            foreach (var readOnly in new[] { true, false })
+            {
+                using var db = BogDatabase.Open(path, new BogDatabaseOptions()
+                    .WithReadOnly(readOnly).WithReadCommittedRecoveryState());
+                using var conn = new BogConnection(db);
+                var name = kind == "rename" ? "Q" : "T";
+                var entry = db.Catalog.GetTableEntry(name)!;
+                Assert.NotNull(entry);
+                if (kind.StartsWith("endpoints"))
+                {
+                    var rel = (BogDb.Core.Catalog.RelGroupCatalogEntry)db.Catalog.GetTableEntry("R")!;
+                    Assert.Equal(kind == "endpoints+", rel.ContainsConnection("T", "V"));
+                    var target = Assert.Single(conn.Query("MATCH ()-[:R]->(v) RETURN v.id"));
+                    Assert.Equal(kind == "endpoints+" ? 9L : 1L, target.GetInt64(0));
+                    continue;
+                }
+                Assert.Equal(new long[] { 1, 2 }, conn.Query($"MATCH (n:{name}) RETURN n.id ORDER BY n.id")
+                    .Select(row => row.GetInt64(0)));
+                if (kind == "rename") Assert.Null(db.Catalog.GetTableEntry("T"));
+                if (kind is "drop" or "property") Assert.False(entry.ContainsProperty("old"));
+                if (kind is "add" or "property")
+                {
+                    Assert.Equal(new[] { kind == "add" ? "x" : "first", "second" },
+                        conn.Query("MATCH (n:T) RETURN n.p ORDER BY n.id").Select(row => row.GetString(0)));
+                    if (kind == "add" && !readOnly)
+                    {
+                        conn.ExecuteWriteTransaction(() => conn.UpsertNode("T", 3L, new() { ["id"] = 3L }));
+                        Assert.Equal("x", Assert.Single(conn.Query("MATCH (n:T {id:3}) RETURN n.p")).GetString(0));
+                    }
+                }
+                if (kind == "nested")
+                {
+                    Assert.Equal("FLOAT[][]", entry.GetProperty("weights").DeclaredType);
+                    Assert.NotNull(Assert.Single(conn.Query("MATCH (n:T {id:2}) RETURN n.weights")).GetValue(0));
+                }
+            }
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     [Fact]
     public void RejectedDdlDoesNotPoisonExplicitTransaction()
     {

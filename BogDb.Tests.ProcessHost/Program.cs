@@ -55,6 +55,22 @@ try
             Environment.Exit(0);
             return 0;
         }
+        case "alter-and-exit":
+        {
+            var db = BogDatabase.Open(args[1]);
+            var conn = new BogConnection(db);
+            if (args[2] == "after-graph")
+                db.RegisterExtensionService("checkpoint-failure", new FailAfterGraphSnapshot());
+            else
+                Directory.CreateDirectory(Path.Combine(args[1], args[2]));
+            foreach (var statement in args.Skip(3))
+            {
+                var result = conn.Query(statement);
+                if (!result.IsSuccess) throw new InvalidOperationException(statement + " " + result.ErrorMessage);
+            }
+            Environment.Exit(0);
+            return 0;
+        }
         case "reject-ddl-and-exit":
         {
             using var db = BogDatabase.Open(args[1]);
@@ -147,4 +163,8 @@ static async Task<int> RunReadOnlyQueryAsync(string[] args)
     }));
 
     return 0;
+}
+internal sealed class FailAfterGraphSnapshot : BogDb.Core.Extension.IDatabasePersistenceParticipant
+{
+    public void Persist(BogDatabase db) => throw new IOException("Injected failure after graph publication");
 }

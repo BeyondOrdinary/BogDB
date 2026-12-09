@@ -51,7 +51,7 @@ public sealed class ClientContext : IDisposable
     internal void CommitAndCheckpoint()
     {
         var db = _connection.Database;
-        // Some non-transactional catalog changes (notably ALTER) have no WAL redo.
+        // Some non-transactional catalog changes (such as a standalone index definition) have no WAL redo.
         // Their existing checkpoint error is meaningful: a marker alone cannot recover them.
         if (ActiveTransaction is not { } tx) return;
         bool requiresCatalogSnapshot = !tx.IsReadOnly() &&

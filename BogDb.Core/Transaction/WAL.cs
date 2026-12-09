@@ -142,6 +142,8 @@ public sealed class WAL : IDisposable
         });
     }
 
+    internal void LogAlterTableEntry(AlterTableEntryWALRecord record) => LogRecord(record);
+
     public void LogAlterTableEntry(uint tableId, byte alterType, string propertyName,
         string newName = "", byte propertyTypeId = 0, byte[]? defaultPayload = null)
     {

@@ -45,7 +45,7 @@ public sealed class DurableCommitTests
     }
 
     [Fact]
-    public void MissingCatalogRedoCannotBeReportedAsDurable()
+    public void LoggedRenameSurvivesCheckpointFailure()
     {
         var path = Directory.CreateTempSubdirectory().FullName;
         try
@@ -56,15 +56,15 @@ public sealed class DurableCommitTests
             var blocker = Directory.CreateDirectory(Path.Combine(path, "catalog.bin.tmp"));
             try
             {
-                Assert.False(conn.Query("ALTER TABLE P RENAME TO Q").IsSuccess);
+                Ok(conn, "ALTER TABLE P RENAME TO Q");
                 Assert.True(db.CheckpointPending);
-                Assert.False(conn.Query("CREATE (:Q {id:1})").IsSuccess);
+                Ok(conn, "CREATE (:Q {id:1})");
             }
             finally { blocker.Delete(); }
             Ok(conn, "CREATE (:Q {id:2})");
             using var recovered = BogDatabase.Open(path, new BogDatabaseOptions().WithReadOnly());
             using var check = new BogConnection(recovered);
-            Assert.Equal(2L, Assert.Single(check.Query("MATCH (q:Q) RETURN q.id")).GetInt64(0));
+            Assert.Equal(new long[] { 1, 2 }, check.Query("MATCH (q:Q) RETURN q.id ORDER BY q.id").Select(r => r.GetInt64(0)));
         }
         finally { Directory.Delete(path, true); }
     }

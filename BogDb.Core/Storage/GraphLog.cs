@@ -159,17 +159,25 @@ internal static class GraphLogReader
         Dictionary<string, RelTableData> relTables,
         long maxOffset, long startOffset = 0)
     {
-        var logPath = Path.Combine(dbPath, "graph-log.bin");
-        if (!File.Exists(logPath)) return;
+        using var reader = OpenAt(dbPath, startOffset);
+        ApplyUntil(reader, maxOffset, nodeTables, relTables);
+    }
 
-        using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        if (stream.Length == 0 || maxOffset <= 0) return;
-
+    internal static BinaryReader? OpenAt(string dbPath, long startOffset)
+    {
+        var path = Path.Combine(dbPath, "graph-log.bin");
+        if (!File.Exists(path)) return null;
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         stream.Position = startOffset;
-        var readLimit = Math.Min(stream.Length, maxOffset);
-        if (readLimit <= 0) return;
+        return new BinaryReader(stream, Encoding.UTF8);
+    }
 
-        using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+    internal static void ApplyUntil(BinaryReader? reader, long maxOffset,
+        Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables)
+    {
+        if (reader == null) return;
+        var stream = reader.BaseStream;
+        var readLimit = Math.Min(stream.Length, maxOffset);
         while (stream.Position < readLimit)
         {
             if (!GraphLogFormat.TryReadRecord(reader, out var record))

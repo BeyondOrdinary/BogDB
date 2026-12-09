@@ -180,6 +180,7 @@ public sealed class WALReplayer
             while (fs.Position < upToOffset && fs.Position < fs.Length)
             {
                 var record = WALRecordBase.Deserialize(reader);
+                record.EndOffset = fs.Position;
                 if (record is PageUpdateWALRecord pageUpdate)
                 {
                     visitPage?.Invoke(pageUpdate);
@@ -467,44 +468,7 @@ public sealed class WALReplayer
         Main.BogDatabase database,
         Main.BogConnection connection)
     {
-        var tableName = database.GetTableNameById(record.TableId);
-        if (tableName == null) return;
-
-        var tx = Transaction.DUMMY_TRANSACTION;
-
-        // AlterType convention:
-        //   0 = RENAME_TABLE
-        //   1 = ADD_PROPERTY
-        //   2 = DROP_PROPERTY
-        //   3 = RENAME_PROPERTY
-        switch (record.AlterType)
-        {
-            case 0: // RENAME_TABLE
-                if (!string.IsNullOrEmpty(record.NewName))
-                    database.AlterTableRename(tx, tableName, record.NewName);
-                break;
-
-            case 1: // ADD_PROPERTY
-                var propType = (Common.LogicalTypeID)record.PropertyTypeId;
-                object? defaultValue = null;
-                if (record.DefaultValuePayload.Length > 0)
-                {
-                    using var ms = new MemoryStream(record.DefaultValuePayload);
-                    using var br = new BinaryReader(ms);
-                    defaultValue = WALValueSerializer.ReadValue(br);
-                }
-                database.AlterTableAddProperty(tx, tableName, record.PropertyName, propType);
-                break;
-
-            case 2: // DROP_PROPERTY
-                database.AlterTableDropProperty(tx, tableName, record.PropertyName);
-                break;
-
-            case 3: // RENAME_PROPERTY
-                if (!string.IsNullOrEmpty(record.NewName))
-                    database.AlterTableRenameProperty(tx, tableName, record.PropertyName, record.NewName);
-                break;
-        }
+        database.ReplayAlter(record);
     }
 
     // ── File management ──────────────────────────────────────────────────────
