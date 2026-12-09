@@ -62,7 +62,7 @@ public sealed class RecursiveExtend : PhysicalOperator
                     continue;
                 }
 
-                if (!TryResolveNode(boundSrcId, _queryRel.SrcNode.TableNames,
+                if (!TryResolveNode(boundSrcId, Main.NodeProperties.Owner(context, _queryRel.SrcNode.VariableName) is { } owner ? new[] { owner } : _queryRel.SrcNode.TableNames,
                         context.Transaction, out var actualSrcTableName, out _))
                 {
                     _inputState = null;
@@ -85,9 +85,10 @@ public sealed class RecursiveExtend : PhysicalOperator
                     continue;
                 }
 
-                if (!TryResolveNode(context.CurrentVariableIds![_queryRel.SrcNode.VariableName], _queryRel.SrcNode.TableNames,
+                if (!TryResolveNode(context.CurrentVariableIds![_queryRel.SrcNode.VariableName], Main.NodeProperties.Owner(context, _queryRel.SrcNode.VariableName) is { } sourceOwner ? new[] { sourceOwner } : _queryRel.SrcNode.TableNames,
                         context.Transaction, out var actualSrcTableName, out var srcProps) ||
-                    !TryResolveNode(dstId, _queryRel.DstNode.TableNames,
+                    (_queryRel.DstNode.TableNames.Count > 0 && !_queryRel.DstNode.TableNames.Contains(dstTableName, StringComparer.OrdinalIgnoreCase)) ||
+                    !TryResolveNode(dstId, new[] { dstTableName },
                         context.Transaction, out var actualDstTableName, out var dstProps) ||
                     !string.Equals(actualDstTableName, dstTableName, System.StringComparison.OrdinalIgnoreCase))
                 {
@@ -237,16 +238,20 @@ public sealed class RecursiveExtend : PhysicalOperator
                     _database.NormalizeRelPropertiesForRead(relTableName, kvp.Value), context))
                 continue;
 
-            // Per-hop comprehension filter: prune this edge if it fails the predicate. Because pruning
-            // happens before the edge is yielded/expanded, a path through a failing hop never continues.
-            if (_queryRel.PerHopPredicate != null &&
-                !PassesPerHopPredicate(context, relTableName, kvp.Value, nextId, tx))
-            {
-                continue;
-            }
-
             foreach (var nextTableName in ResolveNextTableNames(relTableName, currentTableName, nextId, tx))
             {
+                if (edge.FromTableId.HasValue)
+                {
+                    var current = _database.Catalog.GetTableEntry(currentTableName)?.TableID;
+                    var next = _database.Catalog.GetTableEntry(nextTableName)?.TableID;
+                    bool forward = _queryRel.Direction != ArrowDirection.LEFT && Equals(edge.From, currentId) &&
+                        edge.FromTableId == current && edge.ToTableId == next;
+                    bool backward = _queryRel.Direction != ArrowDirection.RIGHT && Equals(edge.To, currentId) &&
+                        edge.ToTableId == current && edge.FromTableId == next;
+                    if (!forward && !backward) continue;
+                }
+                if (_queryRel.PerHopPredicate != null &&
+                    !PassesPerHopPredicate(context, relTableName, kvp.Value, nextId, nextTableName, tx)) continue;
                 yield return (nextId, nextTableName, edge);
             }
         }
@@ -258,7 +263,7 @@ public sealed class RecursiveExtend : PhysicalOperator
         ExecutionContext context,
         string relTableName,
         Dictionary<string, object> rawEdgeProperties,
-        object nextId,
+        object nextId, string nextTableName,
         BogDb.Core.Transaction.Transaction tx)
     {
         var edgeProperties = new Dictionary<string, object>(
@@ -284,7 +289,7 @@ public sealed class RecursiveExtend : PhysicalOperator
         if (hasNodeKey)
         {
             hadNode = variables.TryGetValue(nodeKey!, out priorNode);
-            if (TryResolveNode(nextId, _queryRel.DstNode.TableNames, tx, out _, out var nodeProperties))
+            if (TryResolveNode(nextId, new[] { nextTableName }, tx, out _, out var nodeProperties))
                 variables[nodeKey!] = nodeProperties;
             else
                 variables.Remove(nodeKey!); // landing node unresolved → nn.* is null, not a stale prior value
@@ -315,7 +320,8 @@ public sealed class RecursiveExtend : PhysicalOperator
         foreach (var edge in relTable.EnumerateOutgoingRows(nodeId, tx))
             yield return edge;
         foreach (var edge in relTable.EnumerateIncomingRows(nodeId, tx))
-            yield return edge;
+            if (!edge.Key.FromTableId.HasValue || !Equals(edge.Key.From, edge.Key.To))
+                yield return edge; // An equal-key qualified row was already visited in the outgoing list.
     }
 
     private bool TryResolveEndpoints(Main.EdgeKey edge, object activeSrcId, out object nextId)

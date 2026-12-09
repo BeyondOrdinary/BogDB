@@ -135,8 +135,8 @@ internal static class ColumnarTableSerializer
             // Endpoint columns
             foreach (var (edge, _) in rows)
             {
-                GraphDataSerializer.WriteValue(writer, edge.From);
-                GraphDataSerializer.WriteValue(writer, edge.To);
+                GraphDataSerializer.WriteValue(writer, edge.StoredFrom);
+                GraphDataSerializer.WriteValue(writer, edge.StoredTo);
             }
 
             // Property columns

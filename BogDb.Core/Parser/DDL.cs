@@ -46,12 +46,15 @@ public class CreateRelTable : DdlStatement
     public string SrcTableName { get; }
     public string DstTableName { get; }
 
-    public CreateRelTable(CreateTableInfo info, string srcTable, string dstTable) 
+    public IReadOnlyList<(string Source, string Target)> AdditionalConnections { get; }
+    public CreateRelTable(CreateTableInfo info, string srcTable, string dstTable,
+        IReadOnlyList<(string Source, string Target)>? additionalConnections = null)
         : base(StatementType.CREATE_TABLE, info.TableName)
     {
         Info = info;
         SrcTableName = srcTable;
         DstTableName = dstTable;
+        AdditionalConnections = additionalConnections ?? [];
     }
 }
 

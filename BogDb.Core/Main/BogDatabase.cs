@@ -1849,7 +1849,16 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
 }
 
-internal record EdgeKey(object From, object To);
+internal sealed record QualifiedEndpoint(ulong TableId, object Key);
+
+internal record EdgeKey(object StoredFrom, object StoredTo)
+{
+    public override string ToString() => $"EdgeKey {{ From = {From}, To = {To} }}";
+    public object From => StoredFrom is QualifiedEndpoint endpoint ? endpoint.Key : StoredFrom;
+    public object To => StoredTo is QualifiedEndpoint endpoint ? endpoint.Key : StoredTo;
+    public ulong? FromTableId => (StoredFrom as QualifiedEndpoint)?.TableId;
+    public ulong? ToTableId => (StoredTo as QualifiedEndpoint)?.TableId;
+}
 internal readonly record struct RelRowRef(string TableName, int RowIndex, EdgeKey EdgeKey);
 public sealed record NodeRow(object Id, Dictionary<string, object> Properties, long Offset);
 
@@ -2467,6 +2476,52 @@ public partial class BogDatabase : IDisposable
         });
     }
 
+    internal EdgeKey MakeEdgeKey(Transaction.Transaction tx, string relName,
+        string? source, object from, string? target, object to)
+    {
+        if (Catalog.GetTableCatalogEntry(tx, relName) is not Catalog.RelGroupCatalogEntry group ||
+            group.GetConnections().Count <= 1)
+            return new EdgeKey(from, to);
+        var pairs = group.GetConnections().Where(c =>
+            (source != null ? string.Equals(source, c.SrcTableName, StringComparison.OrdinalIgnoreCase)
+                : NodeTables[c.SrcTableName].TryGetProperties(tx, from, out _)) &&
+            (target != null ? string.Equals(target, c.DstTableName, StringComparison.OrdinalIgnoreCase)
+                : NodeTables[c.DstTableName].TryGetProperties(tx, to, out _))).Take(2).ToArray();
+        if (pairs.Length != 1)
+            throw new InvalidOperationException($"Relationship '{relName}' requires unambiguous endpoint tables.");
+        return Qualify(pairs[0], from, to);
+    }
+
+    private EdgeKey Qualify(Catalog.RelConnection pair, object from, object to) => new(
+        new QualifiedEndpoint(Catalog.GetTableEntry(pair.SrcTableName)!.TableID, from),
+        new QualifiedEndpoint(Catalog.GetTableEntry(pair.DstTableName)!.TableID, to));
+
+    internal void DeleteIncidentEdges(Transaction.Transaction tx, string nodeTable, object id)
+    {
+        ulong? tableId = Catalog.GetTableCatalogEntry(tx, nodeTable)?.TableID;
+        foreach (var (name, table) in RelTables)
+        {
+            var group = Catalog.GetTableCatalogEntry(tx, name) as Catalog.RelGroupCatalogEntry;
+            var seen = new HashSet<int>();
+            foreach (bool outgoing in new[] { true, false })
+            {
+                var pairs = group?.GetConnections();
+                if (pairs != null && !pairs.Any(c => string.Equals(nodeTable,
+                    outgoing ? c.SrcTableName : c.DstTableName, StringComparison.OrdinalIgnoreCase))) continue;
+                if (pairs == null && table.TryGetEndpointTables(out var from, out var to) &&
+                    !string.Equals(nodeTable, outgoing ? from : to, StringComparison.OrdinalIgnoreCase)) continue;
+                var rows = outgoing ? table.EnumerateOutgoingRowsWithRefs(name, id, tx)
+                    : table.EnumerateIncomingRowsWithRefs(name, id, tx);
+                foreach (var (row, _) in rows.ToArray())
+                {
+                    var owner = outgoing ? row.EdgeKey.FromTableId : row.EdgeKey.ToTableId;
+                    if (owner.HasValue && owner != tableId) continue;
+                    if (seen.Add(row.RowIndex)) table.Remove(tx, row.RowIndex);
+                }
+            }
+        }
+    }
+
     internal void DropTable(Transaction.Transaction transaction, string tableName)
     {
         var entry = Catalog.GetTableCatalogEntry(transaction, tableName)
@@ -2590,6 +2645,22 @@ public partial class BogDatabase : IDisposable
             }
         }
 
+        // A single connection implicitly identifies both tables. Materialize it before adding
+        // a second connection, and return to the compact representation when dropping to one.
+        var oldPairs = relEntry.GetConnections();
+        if (RelTables.TryGetValue(tableName, out var changing) &&
+            ((isAdd && oldPairs.Count == 1) || (!isAdd && oldPairs.Count == 2)))
+        {
+            foreach (var (row, props) in changing.EnumerateRowsWithRefs(tableName, transaction).ToArray())
+            {
+                var key = isAdd ? Qualify(oldPairs[0], row.EdgeKey.From, row.EdgeKey.To)
+                    : new EdgeKey(row.EdgeKey.From, row.EdgeKey.To);
+                if (key == row.EdgeKey) continue;
+                changing.Remove(transaction, row.RowIndex);
+                changing.Insert(transaction, key, props);
+                GraphLog.AppendRelInsert(tableName, key.StoredFrom, key.StoredTo, props);
+            }
+        }
         ExecuteAlter(transaction, NewAlter(relEntry, isAdd ? AlterKind.AddConnection : AlterKind.DropConnection,
             fromTableName, toTableName));
     }
@@ -2710,6 +2781,9 @@ public partial class BogDatabase : IDisposable
 
         foreach (var (edgeKey, _) in relTable.EnumerateRows())
         {
+            if (edgeKey.FromTableId.HasValue &&
+                (edgeKey.FromTableId != Catalog.GetTableEntry(fromTableName)?.TableID ||
+                 edgeKey.ToTableId != Catalog.GetTableEntry(toTableName)?.TableID)) continue;
             if (!fromTable.TryGetOffset(edgeKey.From, out _))
                 continue;
             if (!toTable.TryGetOffset(edgeKey.To, out _))

@@ -327,6 +327,7 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
                     continue;
 
                 // Remove index entries BEFORE deleting the row, while properties are still readable
+                _database.DeleteIncidentEdges(context.Transaction, tableName, nodeId);
                 _database.RemoveNodeFromIndexes(tableName, context.Transaction, nodeId, table);
                 table.Remove(context.Transaction, nodeId);
                 break;
