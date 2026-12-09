@@ -54,7 +54,7 @@ internal static class RecoveryTableIdentity
                 !names.Contains(t.Name, StringComparer.OrdinalIgnoreCase)))
                 throw Ambiguous(orphan);
         }
-        CheckSnapshot(nodes.Keys, nodes.Where(p => p.Value.Data.Count > 0).Select(p => p.Key), catalog.GetNodeTableEntries());
+        CheckSnapshot(nodes.Keys, nodes.Where(p => p.Value.HasCompatibilityRows).Select(p => p.Key), catalog.GetNodeTableEntries());
         CheckSnapshot(rels.Keys, rels.Where(p => p.Value.Data.Count > 0).Select(p => p.Key), catalog.GetRelTableEntries());
 
         // Legacy schemaless writes used id zero. They are distinguishable when

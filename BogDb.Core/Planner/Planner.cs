@@ -748,6 +748,8 @@ public sealed class Planner
 
     private long EstimatePredicateFanout(string tableName, IndexLookupPredicate predicate)
     {
+        if (!predicate.IsPrefixScan && _database?.NodeTables.TryGetValue(tableName, out var primaryTable) == true &&
+            primaryTable.IsStoragePrimaryKey(predicate.PropertyName)) return 1;
         if (_database == null ||
             predicate.LookupKey is Binder.Expression ||
             !_database.NodeIndexes.TryGetValue(tableName, out var tableIndexes))
@@ -1650,6 +1652,10 @@ public sealed class Planner
         }
 
         var tableName = queryNode.TableNames[0];
+        if (_database.NodeTables.TryGetValue(tableName, out var table) &&
+            queryNode.InlineProperties.Any(p => table.IsStoragePrimaryKey(p.Key)) &&
+            queryNode.InlineProperties.Any(p => !IsPrimaryKeyLookupValue(p.Value)))
+            return false;
         var predicates = new List<IndexLookupPredicate>();
         Expression? residualPredicate = null;
 
@@ -1690,6 +1696,17 @@ public sealed class Planner
         return true;
     }
 
+    // The parser represents a signed literal as a unary minus applied to a literal.
+    private bool IsPrimaryKeyLookupValue(Expression value) =>
+        value is LiteralExpression or BoundParameterExpression ||
+        (value is BoundFunctionExpression { FunctionName: "-", Arguments: [LiteralExpression] } &&
+         _database!.ScalarFunctionRegistry.Contains("-") == false);
+
+    private bool HasEqualityIndex(string tableName, string property, Expression key)
+        => (_database!.NodeIndexes.TryGetValue(tableName, out var indexes) && indexes.HasIndex(property)) ||
+           (IsPrimaryKeyLookupValue(key) &&
+            _database.NodeTables.TryGetValue(tableName, out var table) && table.IsStoragePrimaryKey(property));
+
     private bool TryMatchInlineIndexableEquality(
         string tableName,
         string propertyName,
@@ -1700,8 +1717,7 @@ public sealed class Planner
 
         if (_database == null ||
             !IsSupportedIndexLookupExpression(valueExpression) ||
-            !_database.NodeIndexes.TryGetValue(tableName, out var tableIndexes) ||
-            !tableIndexes.HasIndex(propertyName))
+            !HasEqualityIndex(tableName, propertyName, valueExpression))
         {
             return false;
         }
@@ -2154,12 +2170,12 @@ public sealed class Planner
 
         foreach (var tableName in queryNode.TableNames)
         {
-            if (!_database.NodeIndexes.TryGetValue(tableName, out var tableIndexes))
-                return false;
-
+            _database.NodeIndexes.TryGetValue(tableName, out var tableIndexes);
             foreach (var predicate in predicates)
             {
-                if (!tableIndexes.HasIndex(predicate.PropertyName))
+                if (tableIndexes?.HasIndex(predicate.PropertyName) != true &&
+                    (predicate.IsPrefixScan || !_database.NodeTables.TryGetValue(tableName, out var table) ||
+                     !table.IsStoragePrimaryKey(predicate.PropertyName)))
                     return false;
             }
         }
@@ -2674,8 +2690,7 @@ public sealed class Planner
 
         if (_database == null ||
             predicate is not BoundComparisonExpression comparisonExpr ||
-            comparisonExpr.ExpressionType != ExpressionType.EQUALS ||
-            !_database.NodeIndexes.TryGetValue(tableName, out var tableIndexes))
+            comparisonExpr.ExpressionType != ExpressionType.EQUALS)
         {
             return false;
         }
@@ -2684,7 +2699,7 @@ public sealed class Planner
                 queryNode,
                 comparisonExpr.Left,
                 comparisonExpr.Right,
-                tableIndexes,
+                tableName,
                 out propertyName,
                 out lookupKey))
         {
@@ -2695,7 +2710,7 @@ public sealed class Planner
             queryNode,
             comparisonExpr.Right,
             comparisonExpr.Left,
-            tableIndexes,
+            tableName,
             out propertyName,
             out lookupKey);
     }
@@ -2899,11 +2914,11 @@ public sealed class Planner
         return true;
     }
 
-    private static bool TryMatchPropertyLiteralEquality(
+    private bool TryMatchPropertyLiteralEquality(
         QueryNode queryNode,
         Expression propertySide,
         Expression literalSide,
-        NodePropertyIndex tableIndexes,
+        string tableName,
         out string propertyName,
         out object lookupKey)
     {
@@ -2913,7 +2928,7 @@ public sealed class Planner
         if (propertySide is not PropertyExpression propertyExpr ||
             !IsSupportedIndexLookupExpression(literalSide) ||
             !string.Equals(propertyExpr.NodeVariableName, queryNode.VariableName, StringComparison.Ordinal) ||
-            !tableIndexes.HasIndex(propertyExpr.PropertyName))
+            !HasEqualityIndex(tableName, propertyExpr.PropertyName, literalSide))
         {
             return false;
         }
