@@ -17,7 +17,8 @@ public class IndexPredicateExtractionTests
         {
             { "id", LogicalTypeID.STRING },
             { "name", LogicalTypeID.STRING },
-            { "age", LogicalTypeID.INT64 }
+            { "age", LogicalTypeID.INT64 },
+            { "city", LogicalTypeID.STRING }
         });
         conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "alice", new Dictionary<string, object>
@@ -168,7 +169,7 @@ public class IndexPredicateExtractionTests
         using var conn = new BogConnection(db);
 
         // Baseline: non-indexed property uses SCAN_NODE_PROPERTY, not INDEX_SCAN
-        var plan = GetPlan(conn, "MATCH (p:Person) WHERE p.id = 'alice' RETURN p.name");
+        var plan = GetPlan(conn, "MATCH (p:Person) WHERE p.city = 'Paris' RETURN p.name");
         Assert.Contains("SCAN_NODE_PROPERTY", plan);
         Assert.DoesNotContain("INDEX_SCAN", plan); // Proves EXPLAIN distinguishes paths
     }

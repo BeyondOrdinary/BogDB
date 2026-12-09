@@ -29,6 +29,10 @@ public sealed class PhysicalMergeNode : PhysicalOperator
             Children.Add(child);
     }
 
+    internal bool UsesPrimaryKey => _mergeNode.TableNames.Count == 1 &&
+        _database.NodeTables.TryGetValue(_mergeNode.TableNames[0], out var table) &&
+        _mergeNode.InlineProperties.Any(property => table.IsStoragePrimaryKey(property.Key));
+
     public override bool GetNextTuple(ExecutionContext context)
     {
         if (Children.Count == 0)

@@ -19,6 +19,9 @@ internal static class PhysicalPlanPrinter
     {
         sb.Append(' ', depth * 2);
         sb.Append(op.OperatorType.ToString());
+        if (op is Operator.Scan.PhysicalIndexScanNode { UsesPrimaryKey: true } or
+            Operator.Update.PhysicalMergeNode { UsesPrimaryKey: true })
+            sb.Append(" (PRIMARY_KEY_LOOKUP)");
         sb.AppendLine();
 
         foreach (var child in op.Children)

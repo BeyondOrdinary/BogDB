@@ -36,14 +36,24 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     private ColumnFactory? _columnFactory;
 
     // Compatibility view for existing call sites; do not mutate directly in new code.
-    public Dictionary<object, Dictionary<string, object>> Data { get; } = new();
+    private readonly Dictionary<object, Dictionary<string, object>> _data = new();
+    private volatile bool _compatibilityViewExposed;
+    internal bool HasCompatibilityRows => _data.Count != 0;
+    public Dictionary<object, Dictionary<string, object>> Data
+    {
+        get
+        {
+            _compatibilityViewExposed = true;
+            return _data;
+        }
+    }
     private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this, _rowLock);
 
     public NodeTableData()
     {
         _columnMirror = new CompatibilityColumnMirror(_columns, _columnStores);
         _propertyStore = new VersionedPropertyStore(_columnStores, () => _nodeIds.Count);
-        _compatibilityRows = new CompatibilityKeyedRowStore<object>(_nodeIds, Data, _columnMirror);
+        _compatibilityRows = new CompatibilityKeyedRowStore<object>(_nodeIds, _data, _columnMirror);
         _rowKeyIndex = new RowKeyIndex<object>(_nodeIds, _rowIndexById);
     }
 
@@ -53,10 +63,57 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     internal bool IsStoragePrimaryKey(string name) =>
         string.Equals(name, _storagePrimaryKey, StringComparison.OrdinalIgnoreCase);
 
+    // Keep all physical incarnations of a declared key. Structural equality also covers
+    // numerically equal keys supplied by clients using different CLR numeric types.
+    private readonly Dictionary<object, int> _primaryKeyOffsets = new(StructuralValueComparer.Instance);
+    private readonly Dictionary<int, int> _previousKeyOffsets = new();
+
+    private void DisablePrimaryKeyLookup()
+    {
+        _storagePrimaryKey = null;
+        _primaryKeyOffsets.Clear();
+        _previousKeyOffsets.Clear();
+    }
+
+    private void AddPrimaryKeyOffset(object key, int offset)
+    {
+        if (_storagePrimaryKey == null) return;
+        if (_primaryKeyOffsets.TryGetValue(key, out var previous))
+            _previousKeyOffsets.Add(offset, previous);
+        _primaryKeyOffsets[key] = offset;
+    }
+
+    private void RebuildPrimaryKeyOffsets()
+    {
+        _primaryKeyOffsets.Clear();
+        _previousKeyOffsets.Clear();
+        if (_storagePrimaryKey == null) return;
+        for (int i = 0; i < _rowKeyIndex.Count; i++) AddPrimaryKeyOffset(_rowKeyIndex[i], i);
+    }
+
+    internal IReadOnlyList<long> LookupPrimaryKey(string property, object key, Transaction.Transaction tx)
+    {
+        using var guard = _rowLock.EnterScope();
+        SyncFromCompatibilityViewIfNeeded();
+        if (IsStoragePrimaryKey(property))
+        {
+            if (!_primaryKeyOffsets.TryGetValue(key, out int offset)) return [];
+            if (!_previousKeyOffsets.ContainsKey(offset)) return [offset];
+            var offsets = new List<long>();
+            do { offsets.Add(offset); } while (_previousKeyOffsets.TryGetValue(offset, out offset));
+            offsets.Reverse();
+            return offsets;
+        }
+        // A direct API write or legacy file can store a different physical id. Recheck the
+        // declared property on visible rows if this happened after the query was planned.
+        return EnumerateRowsWithOffsets(tx).Where(row => row.Properties.TryGetValue(property, out var value) &&
+            StructuralValueComparer.AreEqual(value, key)).Select(row => row.Offset).ToArray();
+    }
+
     private void ObserveRowKey(object id, Dictionary<string, object> properties)
     {
         if (_storagePrimaryKey is { } key && (!properties.TryGetValue(key, out var value) || !Equals(id, value)))
-            _storagePrimaryKey = null;
+            DisablePrimaryKeyLookup();
     }
 
     internal void BindPersistenceSurface(string tableName, GraphLogWriter graphLog, WAL? wal = null, uint tableId = 0,
@@ -64,9 +121,12 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     {
         // First bind is either an empty table or the committed rows loaded during open.
         // Rebinding on a rename must never re-enable the shortcut over older row versions.
-        if (_tableName == null && primaryKey != null && Data.Count == _rowKeyIndex.Count &&
-            Data.All(row => row.Value.TryGetValue(primaryKey, out var value) && Equals(row.Key, value)))
+        if (_tableName == null && primaryKey != null && _data.Count == _rowKeyIndex.Count &&
+            _data.All(row => row.Value.TryGetValue(primaryKey, out var value) && Equals(row.Key, value)))
+        {
             _storagePrimaryKey = primaryKey;
+            RebuildPrimaryKeyOffsets();
+        }
         _tableName = tableName;
         _graphLog = graphLog;
         _wal = wal;
@@ -87,7 +147,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             throw new InvalidOperationException($"Property {newPropertyName} already exists.");
 
         if (IsStoragePrimaryKey(propertyName))
-            _storagePrimaryKey = null;
+            DisablePrimaryKeyLookup();
         _columnStores.Remove(propertyName);
         _columnStores[newPropertyName] = columnStore;
 
@@ -97,7 +157,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             _columns[newPropertyName] = compatibilityColumn;
         }
 
-        foreach (var row in Data.Values)
+        foreach (var row in _data.Values)
         {
             if (!row.TryGetValue(propertyName, out var value))
                 continue;
@@ -204,7 +264,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
         rowIndex = _rowKeyIndex.Count;
         _rowKeyIndex.Add(id);
-        Data[id] = properties;
+        AddPrimaryKeyOffset(id, rowIndex);
+        _data[id] = properties;
         _rowVersions.Add(insertVersion);
         AppendColumnRow(properties);
         if (insertVersion == VersionInfo.AlwaysInsertedVersion)
@@ -216,6 +277,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     {
         var rowIndex = _rowKeyIndex.Count;
         _rowKeyIndex.Add(id);
+        AddPrimaryKeyOffset(id, rowIndex);
         _rowVersions.Add(insertVersion);
         AppendColumnRow(properties);
         return rowIndex;
@@ -248,7 +310,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (!_rowKeyIndex.TryGetIndex(id, out var rowIndex))
             return false;
         var (lastIndex, _, _) = _rowKeyIndex.RemoveSwap(id, rowIndex);
-        Data.Remove(id);
+        _data.Remove(id);
+        RebuildPrimaryKeyOffsets();
         _rowVersions.Copy(rowIndex, lastIndex);
         _rowVersions.RemoveLast();
 
@@ -306,7 +369,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             return false;
         }
 
-        return Data.TryGetValue(id, out props);
+        return _data.TryGetValue(id, out props);
     }
 
     public bool TryGetProperties(Transaction.Transaction tx, object id, out Dictionary<string, object>? props)
@@ -335,7 +398,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
         ThrowIfColumnWriteConflict(rowIndex, tx, "updating");
         if (IsStoragePrimaryKey(propertyName) && !Equals(id, value))
-            _storagePrimaryKey = null;
+            DisablePrimaryKeyLookup();
         RegisterRowUpdateUndo(tx, rowIndex, id, propertyName);
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.Update(tx, rowIndex, value);
@@ -369,13 +432,13 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             return;
 
         if (IsStoragePrimaryKey(propertyName) && !Equals(_nodeIds[rowIndex], value))
-            _storagePrimaryKey = null;
+            DisablePrimaryKeyLookup();
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.DirectSet(rowIndex, value);
 
-        // Also update the compatibility Data view
+        // Also update the compatibility view
         var id = _nodeIds[rowIndex];
-        if (Data.TryGetValue(id, out var props))
+        if (_data.TryGetValue(id, out var props))
             props[propertyName] = value!;
     }
 
@@ -421,7 +484,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         }
 
         nodeId = _rowKeyIndex[(int)offset];
-        props = Data[nodeId];
+        props = _data[nodeId];
         return true;
     }
 
@@ -493,9 +556,10 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     private void SyncFromCompatibilityViewIfNeeded()
     {
-        if (Data.Count <= _rowKeyIndex.Count)
+        if (!_compatibilityViewExposed && _storagePrimaryKey != null) return;
+        if (_data.Count <= _rowKeyIndex.Count)
         {
-            foreach (var id in Data.Keys)
+            foreach (var id in _data.Keys)
             {
                 if (!_rowKeyIndex.ContainsKey(id))
                 {
@@ -511,13 +575,13 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     private void RebuildFromCompatibilityView()
     {
-        _storagePrimaryKey = null;
+        DisablePrimaryKeyLookup();
         _rowKeyIndex.Clear();
         _columns.Clear();
         _columnStores.Clear();
         _rowVersions.Clear();
 
-        foreach (var (id, props) in Data)
+        foreach (var (id, props) in _data)
         {
             var rowIndex = _rowKeyIndex.Count;
             _rowKeyIndex.Add(id);
@@ -560,7 +624,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     private void RefreshCommittedCompatibilityView()
     {
-        Data.Clear();
+        _data.Clear();
         for (var rowIndex = 0; rowIndex < _rowKeyIndex.Count; rowIndex++)
         {
             if (!_rowVersions.IsCommittedVisible(rowIndex))
@@ -568,7 +632,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
             var key = _rowKeyIndex[rowIndex];
             var props = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
-            Data[key] = props;
+            _data[key] = props;
         }
     }
 
@@ -646,7 +710,23 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (newCount == _rowVersions.Count)
             return;
 
-        _compatibilityRows.TrimTail(newCount, (nodeId, _) => _rowKeyIndex.Remove(nodeId));
+        _compatibilityRows.TrimTail(newCount, (id, offset) =>
+        {
+            _rowKeyIndex.Remove(id);
+            if (_storagePrimaryKey == null) return;
+            if (!_previousKeyOffsets.Remove(offset, out var previous))
+            {
+                _primaryKeyOffsets.Remove(id);
+                return;
+            }
+            _primaryKeyOffsets[id] = previous;
+            do
+            {
+                if (!Equals(_rowKeyIndex[previous], id)) continue;
+                _rowIndexById[id] = previous;
+                break;
+            } while (_previousKeyOffsets.TryGetValue(previous, out previous));
+        });
         _rowVersions.RemoveRange(newCount, _rowVersions.Count - newCount);
     }
 
@@ -667,7 +747,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             return _propertyStore.BuildVisibleProperties(tx, rowIndex);
         }
 
-        return Data.TryGetValue(id, out var props) ? props : null;
+        return _data.TryGetValue(id, out var props) ? props : null;
     }
 
     private void CommitColumnSnapshot(int rowIndex, Dictionary<string, object> properties, ulong commitTs)
@@ -717,7 +797,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         _columns[propertyName] = compatibilityColumn;
         if (defaultValue is not null)
         {
-            foreach (var row in Data.Values)
+            foreach (var row in _data.Values)
                 row[propertyName] = defaultValue;
         }
         return true;
@@ -727,20 +807,32 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     {
         SyncFromCompatibilityViewIfNeeded();
         if (IsStoragePrimaryKey(propertyName))
-            _storagePrimaryKey = null;
+            DisablePrimaryKeyLookup();
         var removed = _columnStores.Remove(propertyName);
         removed = _columns.Remove(propertyName) || removed;
         if (!removed)
             return false;
 
-        foreach (var row in Data.Values)
+        foreach (var row in _data.Values)
             row.Remove(propertyName);
 
         return true;
     }
 
     private bool TryFindVisibleRowIndex(Transaction.Transaction tx, object id, out int rowIndex)
-        => _rowKeyIndex.TryFindVisibleIndex(id, i => IsRowVisibleTo(tx, i), out rowIndex);
+    {
+        if (_storagePrimaryKey == null)
+            return _rowKeyIndex.TryFindVisibleIndex(id, i => IsRowVisibleTo(tx, i), out rowIndex);
+        if (_primaryKeyOffsets.TryGetValue(id, out rowIndex))
+        {
+            do
+            {
+                if (Equals(_rowKeyIndex[rowIndex], id) && IsRowVisibleTo(tx, rowIndex)) return true;
+            } while (_previousKeyOffsets.TryGetValue(rowIndex, out rowIndex));
+        }
+        rowIndex = -1;
+        return false;
+    }
 
     private bool IsRowVisibleTo(Transaction.Transaction tx, int rowIndex)
         => _rowVersions.IsVisible(tx, rowIndex);
