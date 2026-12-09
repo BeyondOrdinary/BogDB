@@ -23,6 +23,7 @@ public sealed class NodeTableCatalogEntry : TableCatalogEntry
     /// <summary>Name of the primary-key property, or null if the id is out of range.</summary>
     public string? GetPrimaryKeyName()
     {
+        using var read = EnterRead?.Invoke();
         var index = 0;
         foreach (var property in GetProperties())
         {
@@ -39,6 +40,7 @@ public sealed class NodeTableCatalogEntry : TableCatalogEntry
 
     public override TableCatalogEntry Copy()
     {
+        using var read = EnterRead?.Invoke();
         var copy = new NodeTableCatalogEntry(Name, PrimaryKeyPropertyID);
         copy.SetOID(OID);
         copy.SetTimestamp(Timestamp);
@@ -56,6 +58,7 @@ public sealed class NodeTableCatalogEntry : TableCatalogEntry
 
     public override void Serialize(System.IO.BinaryWriter writer)
     {
+        using var read = EnterRead?.Invoke();
         base.Serialize(writer);
         writer.Write(PrimaryKeyPropertyID);
     }

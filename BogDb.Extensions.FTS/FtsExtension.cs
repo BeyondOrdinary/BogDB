@@ -327,25 +327,19 @@ internal static class FtsIndexBuilder
             definition.K1,
             definition.B);
 
-        using var conn = new BogConnection(database);
-        var propExpressions = string.Join(", ", definition.Properties.Select(p => $"n.{p}"));
-        var result = conn.Query($"MATCH (n:{definition.TableName}) RETURN id(n) AS _id, {propExpressions}");
-        if (!result.IsSuccess)
-            throw new InvalidOperationException(result.ErrorMessage);
+        // Index construction already owns the schema change. A second connection
+        // would wait for that same change to commit before it could bind a scan.
+        var table = database.Catalog.GetTableEntry(definition.TableName);
+        if (table is not BogDb.Core.Catalog.NodeTableCatalogEntry)
+            throw new InvalidOperationException($"Node table '{definition.TableName}' does not exist in the catalog.");
+        foreach (var property in definition.Properties)
+            if (!table.ContainsProperty(property))
+                throw new InvalidOperationException($"Property '{property}' not found on node 'n' (tables: {definition.TableName}).");
 
-        while (result.HasNext())
+        foreach (var row in database.EnumerateNodeRowsWithOffsets(definition.TableName))
         {
-            var row = result.GetNext();
-            long docId = Convert.ToInt64(row.GetValue(0));
-
-            var textParts = new List<string>();
-            for (int i = 1; i <= definition.Properties.Count; i++)
-            {
-                var val = row.GetValue(i);
-                if (val != null) textParts.Add(val.ToString()!);
-            }
-
-            index.AddDocument(docId, string.Join(" ", textParts));
+            var docId = Convert.ToInt64(row.Id);
+            index.AddDocument(docId, FtsMutationListener.BuildText(definition, row.Properties));
         }
 
         return index;
@@ -407,7 +401,7 @@ internal sealed class FtsMutationListener : INodeMutationListener
         }
     }
 
-    private static string BuildText(FtsIndexDefinition definition, IReadOnlyDictionary<string, object>? properties)
+    internal static string BuildText(FtsIndexDefinition definition, IReadOnlyDictionary<string, object>? properties)
     {
         if (properties == null)
             return string.Empty;

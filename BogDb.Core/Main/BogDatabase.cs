@@ -2483,6 +2483,7 @@ public partial class BogDatabase : IDisposable
     /// <summary>Reads index definitions published in the same snapshot as the core catalog.</summary>
     public string? GetExtensionIndexDefinitions(string extension)
     {
+        using var read = TransactionManager.ReadCatalog();
         return Catalog.ExtensionIndexDefinitions.GetValueOrDefault(extension);
     }
 
@@ -2510,6 +2511,7 @@ public partial class BogDatabase : IDisposable
         if (TransactionManager.ActiveStatementOwner is { } owner)
         {
             if (owner.IsReadOnly()) throw new InvalidOperationException("Cannot change the catalog in a read-only transaction.");
+            TransactionManager.BeginSchemaChange(owner);
             change();
             return;
         }
@@ -2643,7 +2645,7 @@ public partial class BogDatabase : IDisposable
         TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts, FinishLogRetirement);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
-        Catalog.AttachMutationGuard(TransactionManager.EnterCatalogMutation, TransactionManager.ThrowIfFaulted);
+        Catalog.AttachMutationGuard(TransactionManager.EnterCatalogMutation, TransactionManager.ReadCatalog);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();

@@ -17,10 +17,11 @@ namespace BogDb.Core.Catalog;
 public class ColumnDefinition
 {
     internal Func<IDisposable>? EnterMutation { get; set; }
+    internal Func<IDisposable?>? EnterRead { get; set; }
     private string _name = string.Empty;
     public string Name
     {
-        get => _name;
+        get { using var read = EnterRead?.Invoke(); return _name; }
         set
         {
             using var guard = EnterMutation?.Invoke();
@@ -32,7 +33,7 @@ public class ColumnDefinition
     private LogicalTypeID _type;
     public LogicalTypeID Type
     {
-        get => _type;
+        get { using var read = EnterRead?.Invoke(); return _type; }
         set
         {
             using var guard = EnterMutation?.Invoke();
@@ -42,7 +43,7 @@ public class ColumnDefinition
     private string _declaredType = string.Empty;
     public string DeclaredType
     {
-        get => _declaredType;
+        get { using var read = EnterRead?.Invoke(); return _declaredType; }
         set
         {
             using var guard = EnterMutation?.Invoke();
@@ -67,20 +68,27 @@ public class ColumnDefinition
 public class PropertyDefinition
 {
     private Func<IDisposable>? _enterMutation;
-    internal void AttachMutationGuard(Func<IDisposable>? enter)
+    private Func<IDisposable?>? _read;
+    internal void AttachGuards(Func<IDisposable>? enter, Func<IDisposable?>? read)
     {
         _enterMutation = enter;
+        _read = read;
         ColumnDef.EnterMutation = enter;
+        ColumnDef.EnterRead = read;
     }
 
     private ColumnDefinition _columnDef;
     public ColumnDefinition ColumnDef
     {
-        get => _columnDef;
+        get { using var read = _read?.Invoke(); return _columnDef; }
         set
         {
             using var guard = _enterMutation?.Invoke();
-            if (_enterMutation != null) value.EnterMutation = _enterMutation;
+            if (_enterMutation != null)
+            {
+                value.EnterMutation = _enterMutation;
+                value.EnterRead = _read;
+            }
             _columnDef = value;
         }
     }
@@ -89,7 +97,7 @@ public class PropertyDefinition
     private string _defaultExpressionName = string.Empty;
     public string DefaultExpressionName
     {
-        get => _defaultExpressionName;
+        get { using var read = _read?.Invoke(); return _defaultExpressionName; }
         set
         {
             using var guard = _enterMutation?.Invoke();

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Queries and catalog reads wait for concurrent schema changes to commit. An already running query finishes against its bound schema.
 - A failed schema commit takes the open database handle out of service. Close it and reopen the database before continuing. Extension index definitions now commit atomically with the catalog. Existing FTS and vector definition files are read until the first change to that extension's indexes.
 - DDL inside an explicit transaction now raises an error. Run table, sequence and index DDL as its own statement outside the transaction. Other work in the open transaction can still commit or roll back.
 - A commit succeeds once its WAL record is flushed. If the checkpoint that follows fails, the commit still reports success and the checkpoint stays pending; later commits, `Checkpoint()` and close retry it. An explicit `Checkpoint()` still throws the storage error. Read `CheckpointStatus` to detect a checkpoint that keeps failing.

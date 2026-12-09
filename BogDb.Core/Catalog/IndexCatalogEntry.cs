@@ -14,8 +14,18 @@ public sealed class IndexCatalogEntry : CatalogEntry
 {
     private const char SegmentSeparator = '\u001F';
 
-    public string TableName { get; private set; }
-    public string PropertyName { get; private set; }
+    private string _tableName = string.Empty;
+    public string TableName
+    {
+        get { using var read = EnterRead?.Invoke(); return _tableName; }
+        private set => _tableName = value;
+    }
+    private string _propertyName = string.Empty;
+    public string PropertyName
+    {
+        get { using var read = EnterRead?.Invoke(); return _propertyName; }
+        private set => _propertyName = value;
+    }
     public string IndexTypeName { get; private set; }
     public LogicalTypeID? PropertyType { get; private set; }
 
