@@ -55,6 +55,7 @@ try
             Environment.Exit(0);
             return 0;
         }
+        case "exit-during-checkpoint":
         case "write-and-exit":
         case "alter-and-exit":
         {
@@ -69,6 +70,12 @@ try
             {
                 var result = conn.Query(statement);
                 if (!result.IsSuccess) throw new InvalidOperationException(statement + " " + result.ErrorMessage);
+            }
+            if (args[0] == "exit-during-checkpoint")
+            {
+                db.RegisterExtensionService("exit-after-graph", new ExitAfterGraphSnapshot());
+                db.Checkpoint();
+                throw new InvalidOperationException("Checkpoint did not reach the persistence participant");
             }
             Environment.Exit(0);
             return 0;
@@ -169,4 +176,9 @@ static async Task<int> RunReadOnlyQueryAsync(string[] args)
 internal sealed class FailAfterGraphSnapshot : BogDb.Core.Extension.IDatabasePersistenceParticipant
 {
     public void Persist(BogDatabase db) => throw new IOException("Injected failure after graph publication");
+}
+
+internal sealed class ExitAfterGraphSnapshot : BogDb.Core.Extension.IDatabasePersistenceParticipant
+{
+    public void Persist(BogDatabase db) => Environment.Exit(0);
 }

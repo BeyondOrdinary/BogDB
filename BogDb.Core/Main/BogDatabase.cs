@@ -267,9 +267,10 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         AddPrimaryKeyOffset(id, rowIndex);
         _data[id] = properties;
         _rowVersions.Add(insertVersion);
-        AppendColumnRow(properties);
         if (insertVersion == VersionInfo.AlwaysInsertedVersion)
-            CommitColumnSnapshot(rowIndex, properties, VersionInfo.AlwaysInsertedVersion);
+            _columnMirror.AppendCommittedRow(_nodeIds.Count, properties);
+        else
+            AppendColumnRow(properties);
         return rowIndex;
     }
 
@@ -529,7 +530,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         return properties != null;
     }
 
-    public IEnumerable<NodeRow> EnumerateRowsWithOffsets(Transaction.Transaction tx)
+    public IEnumerable<NodeRow> EnumerateRowsWithOffsets(Transaction.Transaction? tx)
     {
         int limit = Count;
         for (int i = 0; i < limit; ++i)
@@ -1116,10 +1117,11 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         _rowKeyIndex.Add(key);
         Data[key] = properties;
         _rowVersions.Add(insertVersion);
-        AppendColumnRow(properties);
-        _adjacencyIndex.Add(key, rowIndex);
         if (insertVersion == VersionInfo.AlwaysInsertedVersion)
-            CommitColumnSnapshot(rowIndex, properties, VersionInfo.AlwaysInsertedVersion);
+            _columnMirror.AppendCommittedRow(_edgeKeys.Count, properties);
+        else
+            AppendColumnRow(properties);
+        _adjacencyIndex.Add(key, rowIndex);
         return rowIndex;
     }
 
@@ -1128,9 +1130,8 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         var rowIndex = _rowKeyIndex.Count;
         _rowKeyIndex.Add(key);
         _rowVersions.Add(VersionInfo.AlwaysInsertedVersion);
-        AppendColumnRow(properties);
+        _columnMirror.AppendCommittedRow(_edgeKeys.Count, properties);
         _adjacencyIndex.Add(key, rowIndex);
-        CommitColumnSnapshot(rowIndex, properties, VersionInfo.AlwaysInsertedVersion);
         Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
         return rowIndex;
     }

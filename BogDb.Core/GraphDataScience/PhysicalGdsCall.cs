@@ -61,14 +61,7 @@ public sealed class PhysicalGdsCall
 
     /// <summary>Returns the output columns of the algorithm.</summary>
     public IReadOnlyList<string> OutputColumns
-    {
-        get
-        {
-            var graph = BuildGraph();
-            var algo  = GdsRegistry.Create(_algorithmName, graph, _options);
-            return algo?.OutputColumns ?? Array.Empty<string>();
-        }
-    }
+        => GdsRegistry.GetOutputColumns(_algorithmName) ?? Array.Empty<string>();
 
     /// <summary>
     /// Advances to the next result row. Returns false when exhausted.
@@ -142,7 +135,7 @@ public sealed class PhysicalGdsCall
     }
 
     private IGraph BuildGraph()
-        => new GraphAdapter(_database.NodeTables, _database.RelTables, _tx, _options.WeightProperty);
+        => new GraphAdapter(_database.NodeTables, _database.RelTables, _tx, _options.WeightProperty, _database.Catalog);
 
     // ── Static scalar look-up (for GdsFunctions.cs) ──────────────────────────
 
