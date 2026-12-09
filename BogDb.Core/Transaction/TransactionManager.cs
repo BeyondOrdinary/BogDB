@@ -248,17 +248,39 @@ namespace BogDb.Core.Transaction
             }
         }
 
+        // Registry procedures and live catalog setters have no transaction parameter.
+        // Carry the statement owner across those calls, including execution-context hops.
+        private readonly AsyncLocal<Transaction?> _statementOwner = new();
+
+        internal IDisposable EnterStatement(Transaction owner)
+        {
+            var previous = _statementOwner.Value;
+            _statementOwner.Value = owner;
+            return new StatementScope(_statementOwner, previous);
+        }
+
+        private sealed class StatementScope(AsyncLocal<Transaction?> slot, Transaction? previous) : IDisposable
+        {
+            public void Dispose() => slot.Value = previous;
+        }
+
+        internal Transaction[] GetOlderReaderSnapshots()
+        {
+            lock (_mtxForSerializingPublicFunctionCalls)
+                return _activeTransactions.Where(tx => tx.IsReadOnly() && tx.StartTS < _lastTimestamp)
+                    .DistinctBy(tx => tx.StartTS).ToArray();
+        }
+
         internal IDisposable EnterCatalogMutation()
         {
             Monitor.Enter(_mtxForSerializingPublicFunctionCalls);
             try
             {
-                // A standalone database API has no caller connection. An auto-commit
-                // writer owns its schema statement; otherwise require explicit transactions
-                // to finish before changing shared catalog state.
-                if (!_activeTransactions.Any(tx => tx.IsWriteTransaction() && tx.IsAutoCommit &&
-                    tx.CreatingThreadId == Environment.CurrentManagedThreadId))
-                    foreach (var tx in _activeTransactions) tx.GuardCatalogMutation();
+                var owner = _statementOwner.Value;
+                if (owner != null && _activeTransactions.Contains(owner)) owner.GuardCatalogMutation();
+                var writer = _activeTransactions.FirstOrDefault(tx => !tx.IsReadOnly());
+                if (writer != null && writer != owner)
+                    throw new InvalidOperationException("Cannot change the catalog while another connection has an active write transaction.");
                 return new CatalogMutationLock(_mtxForSerializingPublicFunctionCalls);
             }
             catch

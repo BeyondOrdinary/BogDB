@@ -1802,8 +1802,9 @@ public partial class BogDatabase : IDisposable
 
     // ── Hash Index Registry ───────────────────────────────────────────────────
     /// <summary>Per-table property indexes. Keyed by table name.</summary>
-    internal Dictionary<string, NodePropertyIndex> NodeIndexes { get; }
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, NodePropertyIndex> _nodeIndexes
         = new(StringComparer.OrdinalIgnoreCase);
+    internal IDictionary<string, NodePropertyIndex> NodeIndexes => _nodeIndexes;
 
     public IReadOnlyDictionary<string, VirtualFileSystem> RegisteredFileSystems => _registeredFileSystems;
     public IReadOnlyDictionary<string, Extension.IStorageExtension> RegisteredStorageExtensions => _registeredStorageExtensions;
@@ -2153,14 +2154,7 @@ public partial class BogDatabase : IDisposable
 
     /// <summary>Get (or create) the NodePropertyIndex for a given table.</summary>
     internal NodePropertyIndex GetNodePropertyIndex(string tableName)
-    {
-        if (!NodeIndexes.TryGetValue(tableName, out var idx))
-        {
-            idx = new NodePropertyIndex();
-            NodeIndexes[tableName] = idx;
-        }
-        return idx;
-    }
+        => _nodeIndexes.GetOrAdd(tableName, static _ => new NodePropertyIndex());
 
     /// <summary>
     /// Look up a key in the named table's property index.
@@ -2483,15 +2477,13 @@ public partial class BogDatabase : IDisposable
         using var mutation = TransactionManager.EnterCatalogMutation();
         var propIdx = GetNodePropertyIndex(tableName);
 
-        if (!_isInMemory)
-        {
-            var indexPath = GetIndexFilePath(tableName, propertyName);
-            propIdx.CreateDiskBackedIndex(propertyName, indexPath);
-        }
-        else
-        {
-            propIdx.CreateIndex(propertyName);
-        }
+        // An active reader may predate a committed update/delete. Include its visible
+        // keys in the new index before making that index available to the planner.
+        var rows = EnumerateNodeRowsByOffset(tableName);
+        foreach (var reader in TransactionManager.GetOlderReaderSnapshots())
+            rows = rows.Concat(EnumerateNodeRowsByOffset(tableName, reader));
+        var indexPath = _isInMemory ? null : GetIndexFilePath(tableName, propertyName);
+        propIdx.BuildAndPublish(propertyName, indexPath, rows);
 
         LogicalTypeID? propertyType = null;
         if (Catalog.GetTableCatalogEntry(null, tableName) is BogDb.Core.Catalog.TableCatalogEntry tableEntry &&
@@ -2501,7 +2493,6 @@ public partial class BogDatabase : IDisposable
         }
 
         Catalog.CreateIndexEntry(tableName, propertyName, propertyType: propertyType);
-        propIdx.RebuildFromOffsets(propertyName, EnumerateNodeRowsByOffset(tableName));
 
         if (!_isInMemory)
             PersistState();
@@ -2914,7 +2905,7 @@ public partial class BogDatabase : IDisposable
         _columnFactory?.CheckpointAll();
 
         var indexDataPath = Path.Combine(DatabasePath, IndexDataFileName);
-        IndexSnapshotSerializer.Write(indexDataPath, NodeIndexes, NodeTables);
+        IndexSnapshotSerializer.Write(indexDataPath, _nodeIndexes, NodeTables);
 
         var graphDataPath = Path.Combine(DatabasePath, GraphDataFileName);
         // Publish the graph and its replay position together. A checkpoint interrupted
@@ -3163,9 +3154,9 @@ public partial class BogDatabase : IDisposable
     /// <see cref="EnumerateNodeRowsWithOffsets"/> reports and <see cref="TryIndexLookup"/> reads back),
     /// so index rebuilds stay aligned with the table even in the presence of tombstones.
     /// </summary>
-    private IEnumerable<KeyValuePair<long, Dictionary<string, object>>> EnumerateNodeRowsByOffset(string tableName)
+    private IEnumerable<KeyValuePair<long, Dictionary<string, object>>> EnumerateNodeRowsByOffset(string tableName, Transaction.Transaction? reader = null)
     {
-        foreach (var row in EnumerateNodeRowsWithOffsets(tableName))
+        foreach (var row in EnumerateNodeRowsWithOffsets(tableName, reader))
             yield return new KeyValuePair<long, Dictionary<string, object>>(row.Offset, row.Properties);
     }
 

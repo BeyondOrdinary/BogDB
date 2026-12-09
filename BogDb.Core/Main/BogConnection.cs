@@ -105,7 +105,8 @@ public sealed class BogConnection : IDisposable
                 startedLocalTransaction = true;
             }
 
-            action();
+            using (_database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction))
+                action();
 
             if (startedLocalTransaction)
             {
@@ -368,6 +369,8 @@ public sealed class BogConnection : IDisposable
                 ClientContext.ActiveTransaction.IsAutoCommit = true;
                 startedLocalTransaction = true;
             }
+
+            using var statementOwner = _database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction);
 
             // 2. Bind
             var binder = new BogDb.Core.Binder.Binder(
@@ -1223,14 +1226,16 @@ public sealed class BogConnection : IDisposable
         ClientContext.ActiveTransaction?.GuardCatalogMutation();
         if (ClientContext.ActiveTransaction != null)
         {
-            action();
+            using (_database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction))
+                action();
             return;
         }
         BeginWriteTransaction();
         ClientContext.ActiveTransaction.IsAutoCommit = true;
         try
         {
-            action();
+            using (_database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction))
+                action();
             CommitSchemaOnly();
         }
         catch

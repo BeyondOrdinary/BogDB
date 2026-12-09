@@ -290,11 +290,11 @@ internal sealed class SnapshotBackedNodeIndex : INodeIndex
 /// </summary>
 public sealed class NodePropertyIndex
 {
-    private readonly Dictionary<string, INodeIndex> _indexes
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, INodeIndex> _indexes
         = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>All currently indexed property names for this table.</summary>
-    public IReadOnlyCollection<string> IndexedProperties => _indexes.Keys;
+    public IReadOnlyCollection<string> IndexedProperties => (IReadOnlyCollection<string>)_indexes.Keys;
 
     /// <summary>True if any property is indexed.</summary>
     public bool HasAnyIndex => _indexes.Count > 0;
@@ -335,6 +335,17 @@ public sealed class NodePropertyIndex
             if (props.TryGetValue(propertyName, out var val) && val is not null)
                 idx.Put(val, offset);
         }
+    }
+
+    internal void BuildAndPublish(string propertyName, string? path,
+        IEnumerable<KeyValuePair<long, Dictionary<string, object>>> rows)
+    {
+        INodeIndex replacement = path == null ? new InMemoryNodeIndex() : new DiskBackedNodeIndex(path);
+        replacement.Clear();
+        foreach (var (offset, props) in rows)
+            if (props.TryGetValue(propertyName, out var value) && value != null)
+                replacement.Put(value, offset);
+        _indexes[propertyName] = replacement;
     }
 
     internal void LoadEntries(
@@ -395,14 +406,14 @@ public sealed class NodePropertyIndex
         => _indexes.TryGetValue(propertyName, out index);
 
     public void DropIndex(string propertyName)
-        => _indexes.Remove(propertyName);
+        => _indexes.TryRemove(propertyName, out _);
 
     public void RenameIndex(string propertyName, string newPropertyName)
     {
         if (!_indexes.TryGetValue(propertyName, out var idx))
             return;
 
-        _indexes.Remove(propertyName);
+        _indexes.TryRemove(propertyName, out _);
         _indexes[newPropertyName] = idx;
     }
 

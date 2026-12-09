@@ -26,7 +26,6 @@ public enum TransactionType : byte
 public sealed class Transaction 
 {
     internal bool IsAutoCommit { get; set; }
-    internal int CreatingThreadId { get; } = Environment.CurrentManagedThreadId;
     internal const string CatalogTransactionError = "DDL is not allowed inside an explicit transaction. Run it as a separate statement outside the transaction.";
 
     internal void GuardCatalogMutation()
