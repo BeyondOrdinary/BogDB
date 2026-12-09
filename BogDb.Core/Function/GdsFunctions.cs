@@ -191,7 +191,7 @@ public static class GdsFunctions
     // ── Graph context helpers ──────────────────────────────────────────────────
 
     private static IGraph BuildGraph()
-        => new GraphAdapter(_db!.NodeTables, _db.RelTables, _db.GetReadSnapshot(), weightProperty: null);
+        => new GraphAdapter(_db!.NodeTables, _db.RelTables, _db.GetReadSnapshot(), weightProperty: null, catalog: _db.Catalog);
 
     private static bool LiveBfsReachable(IGraph graph, NodeId src, NodeId dst, int maxHops)
     {

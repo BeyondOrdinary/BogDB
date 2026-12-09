@@ -169,6 +169,7 @@ public sealed class SsspAlgorithm : GdsAlgorithm
         if (nodes.Count == 0) return;
 
         var source = options.SourceNode ?? nodes[0];
+        if (!nodes.Contains(source)) return;
         bool weighted = Graph.WeightProperty != null;
 
         var dist = new Dictionary<NodeId, double>();

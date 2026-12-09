@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Graph algorithms resolve relationship endpoints against visible node keys and preserve node offsets across deletions in the query snapshot.
+
 - Graph algorithm scalar accessors and `clear_gds_cache()` now use the calling connection’s last run of each algorithm. Disposing the connection releases its results.
 - Sequence definition conflicts are checked before committing the WAL. A conflict leaves the database open for a retry.
 - `ALTER TABLE` changes are written to the WAL and recovered after a crash: table rename, property add, drop and rename, and relationship endpoint add and drop. Recovery keeps the declared type, such as `FLOAT[][]`, and the `DEFAULT` value, which is backfilled into existing rows. Previously an ALTER whose checkpoint failed was lost on restart.
