@@ -2261,11 +2261,16 @@ public class BogDatabase : IDisposable
             return;
 
         var normalizedProps = NormalizeNodePropertiesForRead(tableName, props);
+        var oldProps = table.TryGetByOffset(offset, out _, out var committed) && committed != null
+            ? NormalizeNodePropertiesForRead(tableName, committed) : null;
 
         foreach (var propertyName in nodeIdx.IndexedProperties)
         {
-            if (normalizedProps.TryGetValue(propertyName, out var value) && value is not null)
-                nodeIdx.Put(propertyName, value, offset);
+            normalizedProps.TryGetValue(propertyName, out var value);
+            if (oldProps != null && oldProps.TryGetValue(propertyName, out var old) && old != null &&
+                !StructuralValueComparer.AreEqual(old, value))
+                RetirePosting(tableName, table, tx, nodeIdx, offset, propertyName, old);
+            if (value != null) nodeIdx.Put(propertyName, value, offset);
         }
     }
 
@@ -2311,26 +2316,27 @@ public class BogDatabase : IDisposable
 
         var normalizedProps = NormalizeNodePropertiesForRead(tableName, props);
 
-        var postings = new List<(string Property, object Value)>();
-        foreach (var propertyName in nodeIdx.IndexedProperties)
-        {
-            if (normalizedProps.TryGetValue(propertyName, out var value) && value is not null)
-                postings.Add((propertyName, value));
-        }
+        foreach (var property in nodeIdx.IndexedProperties)
+            if (normalizedProps.TryGetValue(property, out var value) && value != null)
+                RetirePosting(tableName, table, tx, nodeIdx, offset, property, value);
+    }
 
-        if (postings.Count == 0) return;
-        void RemovePostings()
+    private void RetirePosting(string tableName, NodeTableData table, Transaction.Transaction tx,
+        NodePropertyIndex index, long offset, string property, object old)
+    {
+        void RemoveIfObsolete()
         {
-            foreach (var (property, value) in postings)
-                nodeIdx.Remove(property, value, offset);
+            // A writer may have restored the indexed value before the last reader left.
+            if (table.TryGetByOffset(offset, out _, out var row) && row != null &&
+                NormalizeNodePropertiesForRead(tableName, row).TryGetValue(property, out var current) &&
+                StructuralValueComparer.AreEqual(old, current)) return;
+            index.Remove(property, old, offset);
         }
-
-        // Index scans check row visibility. The writer already sees its tombstone;
-        // concurrent readers still need the postings until the delete commits.
         if (tx.ShouldAppendToUndoBuffer())
-            tx.TrackVersionedAction(Storage.UndoRecordType.UPDATE_INFO, RemovePostings, () => { });
+            tx.TrackVersionedAction(Storage.UndoRecordType.UPDATE_INFO,
+                () => TransactionManager.RetireIndexPosting(table, offset, tx.CommitTS, RemoveIfObsolete), () => { });
         else
-            RemovePostings();
+            index.Remove(property, old, offset);
     }
 
     internal void DropTable(Transaction.Transaction transaction, string tableName)
