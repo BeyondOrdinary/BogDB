@@ -489,26 +489,55 @@ namespace BogDb.Extensions.Vector
         /// </summary>
         public void ApplyIncrementalUpsert(string tableName, string indexName, object externalId, float[] embedding, long fingerprint)
         {
-            var key = BuildKey(tableName, indexName);
-            if (!_hnswGraphs.TryGetValue(key, out var graph))
-                return;
+            lock (_hnswGraphs)
+            {
+                var key = BuildKey(tableName, indexName);
+                if (!_hnswGraphs.TryGetValue(key, out var graph))
+                    return;
 
-            graph.Remove(externalId);
-            var nodeId = graph.Insert(embedding, externalId);
-            if (_nodeIdMaps.TryGetValue(key, out var nodeIdMap))
-                nodeIdMap[nodeId] = externalId;
-            _graphFingerprints[key] = fingerprint;
+                graph.Remove(externalId);
+                var nodeId = graph.Insert(embedding, externalId);
+                if (_nodeIdMaps.TryGetValue(key, out var nodeIdMap))
+                    nodeIdMap[nodeId] = externalId;
+                _graphFingerprints[key] = fingerprint;
+            }
         }
 
         /// <summary>Incrementally applies a committed node delete to a live graph by tombstoning the external id.</summary>
         public void ApplyIncrementalDelete(string tableName, string indexName, object externalId, long fingerprint)
         {
-            var key = BuildKey(tableName, indexName);
-            if (!_hnswGraphs.TryGetValue(key, out var graph))
-                return;
+            lock (_hnswGraphs)
+            {
+                var key = BuildKey(tableName, indexName);
+                if (!_hnswGraphs.TryGetValue(key, out var graph))
+                    return;
 
-            graph.Remove(externalId);
-            _graphFingerprints[key] = fingerprint;
+                graph.Remove(externalId);
+                _graphFingerprints[key] = fingerprint;
+            }
+        }
+
+        public List<HnswGraph.SearchResult>? Search(BogDatabase database, BogDb.Core.Transaction.Transaction snapshot,
+            string tableName, string indexName, float[] query, int limit, int efSearch)
+        {
+            lock (_hnswGraphs)
+            {
+                if (!database.CanReadLatestIndex(snapshot)) return null;
+                if (TryGetGraph(tableName, indexName, out var graph, out _, out var fingerprint) && graph != null)
+                    return fingerprint == database.GetNodeWriteFingerprint(tableName)
+                        ? graph.Search(query, limit, efSearch) : null;
+            }
+            // A missing graph can be rebuilt privately for this reader. Publishing it
+            // requires the writer slot to be empty and the snapshot to still be current.
+            var (rebuilt, map) = HnswIndexBuilder.Build(database, GetRequired(tableName, indexName));
+            if (!database.CanReadLatestIndex(snapshot)) return null;
+            var results = rebuilt.Search(query, limit, efSearch);
+            database.PublishIndexIfCurrent(snapshot, () =>
+            {
+                lock (_hnswGraphs)
+                    SetGraph(tableName, indexName, rebuilt, map, database.GetNodeWriteFingerprint(tableName));
+            });
+            return results;
         }
 
         public IEnumerable<VectorIndexDefinition> GetAll()
@@ -1024,23 +1053,10 @@ namespace BogDb.Extensions.Vector
             var efSearch = VectorOptionReader.ReadInt(optional, "efs", 0, 1, null,
                 "Efs must be a positive integer.", requiredWhenPresent: false);
 
-            // ── Fast path: HNSW graph search O(log n) ────────────────────────
-            // Lazily restore the graph if a persisted index has no live graph yet (e.g. the database
-            // was reopened and only the index definition was loaded). Without this the query would
-            // silently fall through to the O(n) scan below on every call for the process's lifetime.
-            if (!_registry.TryGetGraph(tableName, indexName, out var hnswGraph, out var nodeIdMap, out var builtFingerprint))
+            var snapshot = _database.GetReadSnapshot();
+            var results = _registry.Search(_database, snapshot, tableName, indexName, queryVector, limit, efSearch);
+            if (results != null)
             {
-                _registry.Rebuild(_database, tableName, indexName);
-                _registry.TryGetGraph(tableName, indexName, out hnswGraph, out nodeIdMap, out builtFingerprint);
-            }
-
-            // Only trust the graph if no writes have landed since it was built. If the fingerprint
-            // moved, the graph may be stale (a live insert is not reflected), so fall through to the
-            // exact scan for correctness. rebuild_vector_index refreshes the graph and this fingerprint.
-            var graphIsFresh = builtFingerprint == _database.GetNodeWriteFingerprint(tableName);
-            if (graphIsFresh && hnswGraph != null && nodeIdMap != null && hnswGraph.LiveCount > 0)
-            {
-                var results = hnswGraph.Search(queryVector, limit, efSearch);
                 // The graph stores L2 as squared distance for search speed; report it as true Euclidean
                 // distance so the fast path agrees with the exact scan below (VectorMetric.Distance).
                 var reportSqrtL2 = definition.Metric == "l2";
@@ -1061,7 +1077,7 @@ namespace BogDb.Extensions.Vector
             // ── Fallback: brute-force scan O(n) ──────────────────────────────
             var primaryKey = ResolvePrimaryKeyName(entry);
             var candidates = new List<(object? Id, double Distance, List<object?> Embedding)>();
-            foreach (var row in _database.EnumerateNodeRows(tableName))
+            foreach (var row in _database.EnumerateVisibleNodeRows(tableName, snapshot))
             {
                 var properties = row.Value;
                 if (!properties.TryGetValue(definition.PropertyName, out var embeddingValue) || embeddingValue is null)

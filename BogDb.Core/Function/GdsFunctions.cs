@@ -45,6 +45,18 @@ public static class GdsFunctions
     /// </summary>
     public static void SetDatabaseContext(BogDatabase db) => _db = db;
 
+    internal static IDisposable EnterDatabaseContext(BogDatabase database)
+    {
+        var previous = _db;
+        _db = database;
+        return new DatabaseContext(previous);
+    }
+
+    private sealed class DatabaseContext(BogDatabase? previous) : IDisposable
+    {
+        public void Dispose() => _db = previous;
+    }
+
     public static void Register(Dictionary<string, Func<object?[], object?>> funcs)
     {
         // gds_version() — module version string
@@ -173,7 +185,7 @@ public static class GdsFunctions
     // ── Graph context helpers ──────────────────────────────────────────────────
 
     private static IGraph BuildGraph()
-        => new GraphAdapter(_db!.NodeTables, _db.RelTables, tx: null, weightProperty: null);
+        => new GraphAdapter(_db!.NodeTables, _db.RelTables, _db.GetReadSnapshot(), weightProperty: null);
 
     private static bool LiveBfsReachable(IGraph graph, NodeId src, NodeId dst, int maxHops)
     {

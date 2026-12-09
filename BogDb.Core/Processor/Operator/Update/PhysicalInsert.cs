@@ -128,8 +128,7 @@ public sealed class PhysicalInsert : PhysicalOperator
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
             {
                 table = new Main.NodeTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.NodeTables[tableName] = table;
+                _database.RegisterTable(tableName, table);
             }
 
             // CREATE always makes a new node; it must never replace one. (Upsert would silently
@@ -201,8 +200,7 @@ public sealed class PhysicalInsert : PhysicalOperator
             if (!_database.RelTables.TryGetValue(tableName, out var table))
             {
                 table = new Main.RelTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.RelTables[tableName] = table;
+                _database.RegisterTable(tableName, table);
             }
             var rowIndex = table.Insert(context.Transaction, relId, properties);
 

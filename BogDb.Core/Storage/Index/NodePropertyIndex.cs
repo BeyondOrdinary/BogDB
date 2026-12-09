@@ -363,7 +363,7 @@ public sealed class NodePropertyIndex
     public void Put(string propertyName, object key, long nodeOffset)
     {
         if (_indexes.TryGetValue(propertyName, out var idx))
-            idx.Put(key, nodeOffset);
+            lock (idx) idx.Put(key, nodeOffset);
     }
 
     /// <summary>
@@ -373,15 +373,15 @@ public sealed class NodePropertyIndex
     public bool TryLookup(string propertyName, object key, out long nodeOffset)
     {
         nodeOffset = -1;
-        return _indexes.TryGetValue(propertyName, out var idx)
-               && idx.TryLookup(key, out nodeOffset);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.TryLookup(key, out nodeOffset);
     }
 
     public bool TryLookupAll(string propertyName, object key, out IReadOnlyList<long> nodeOffsets)
     {
         nodeOffsets = Array.Empty<long>();
-        return _indexes.TryGetValue(propertyName, out var idx)
-               && idx.TryLookupAll(key, out nodeOffsets);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.TryLookupAll(key, out nodeOffsets);
     }
 
     /// <summary>
@@ -391,14 +391,15 @@ public sealed class NodePropertyIndex
     public bool TryLookupByPrefix(string propertyName, string prefix, out IReadOnlyList<long> nodeOffsets)
     {
         nodeOffsets = Array.Empty<long>();
-        return _indexes.TryGetValue(propertyName, out var idx)
-               && idx.TryLookupByPrefix(prefix, out nodeOffsets);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.TryLookupByPrefix(prefix, out nodeOffsets);
     }
 
     /// <summary>Remove a specific (key, offset) entry from the named property index.</summary>
     public bool Remove(string propertyName, object key, long nodeOffset)
     {
-        return _indexes.TryGetValue(propertyName, out var idx) && idx.Remove(key, nodeOffset);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.Remove(key, nodeOffset);
     }
 
     /// <summary>True if this table has an index on <paramref name="propertyName"/>.</summary>
@@ -475,7 +476,7 @@ public sealed class NodePropertyIndex
         foreach (var idx in _indexes.Values)
         {
             if (idx is DiskBackedNodeIndex diskIdx)
-                diskIdx.Checkpoint();
+                lock (diskIdx) diskIdx.Checkpoint();
         }
     }
 }

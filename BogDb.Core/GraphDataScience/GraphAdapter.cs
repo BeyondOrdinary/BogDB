@@ -13,8 +13,7 @@ namespace BogDb.Core.GraphDataScience;
 /// C++ parity: <c>src/graph/on_disk_graph.cpp</c> — provides identical
 /// adjacency iterators over the in-memory storage instead of the B+-tree pages.
 ///
-/// Thread safety: read-only; safe for concurrent enumeration provided no
-/// concurrent writes occur on the underlying tables.
+/// Node membership and edges are read at the supplied transaction snapshot.
 /// </summary>
 internal sealed class GraphAdapter : IGraph
 {
@@ -178,21 +177,7 @@ internal sealed class GraphAdapter : IGraph
 
     // ── IGraph ────────────────────────────────────────────────────────────────
 
-    public IEnumerable<NodeId> AllNodes()
-    {
-        uint tableId = 0;
-        foreach (var (_, tableData) in _nodeTables)
-        {
-            ulong offset = 0;
-            var rows = _tx is null ? tableData.EnumerateRows() : tableData.EnumerateRows(_tx);
-            foreach (var (_, _) in rows)
-            {
-                yield return new NodeId(offset, tableId);
-                offset++;
-            }
-            tableId++;
-        }
-    }
+    public IEnumerable<NodeId> AllNodes() => _nodeIndex.Values;
 
     public IReadOnlyDictionary<string, object?>? GetNodeProperties(NodeId id)
     {

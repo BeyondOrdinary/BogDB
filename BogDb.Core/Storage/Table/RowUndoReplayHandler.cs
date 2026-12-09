@@ -14,20 +14,23 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
 {
     private readonly RowVersionStore _rowVersions;
     private readonly IDictionary<string, Column> _columnStores;
+    private readonly System.Threading.Lock _rowLock;
     private readonly IRowUndoReplayHost _host;
 
     public RowUndoReplayHandler(
         RowVersionStore rowVersions,
         IDictionary<string, Column> columnStores,
-        IRowUndoReplayHost host)
+        IRowUndoReplayHost host, System.Threading.Lock rowLock)
     {
         _rowVersions = rowVersions;
         _columnStores = columnStores;
         _host = host;
+        _rowLock = rowLock;
     }
 
     public void CommitUndoRecord(UndoReplayContext context, UndoRecordType recordType, int rowIndex, ReadOnlySpan<byte> payload = default)
     {
+        using var guard = _rowLock.EnterScope();
         switch (recordType)
         {
             case UndoRecordType.INSERT_INFO:
@@ -46,6 +49,7 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
 
     public void RollbackUndoRecord(UndoReplayContext context, UndoRecordType recordType, int rowIndex, ReadOnlySpan<byte> payload = default)
     {
+        using var guard = _rowLock.EnterScope();
         switch (recordType)
         {
             case UndoRecordType.INSERT_INFO:

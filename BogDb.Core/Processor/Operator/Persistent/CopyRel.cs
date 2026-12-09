@@ -53,8 +53,7 @@ public sealed class CopyRel : PhysicalOperator
         if (!_database.RelTables.TryGetValue(_tableName, out var table))
         {
             table = new Main.RelTableData();
-            _database.BindTablePersistenceSurface(_tableName, table);
-            _database.RelTables[_tableName] = table;
+            _database.RegisterTable(_tableName, table);
         }
 
         if (_database.Catalog.GetTableEntry(_tableName) is not BogDb.Core.Catalog.RelGroupCatalogEntry relEntry)
