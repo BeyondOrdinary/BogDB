@@ -111,16 +111,31 @@ namespace BogDb.Core.Transaction
                 ThrowIfFaulted();
                 transaction.ThrowIfRollbackOnly();
 
-                try
+                if (transaction.PrepareSequenceDefinition is { } prepare)
+                {
+                    lock (clientContext.SequenceDefinitionLock)
+                    {
+                        var publish = prepare();
+                        transaction.HasSchemaChanges = publish != null;
+                        CommitNoLock(clientContext, transaction);
+                        if (publish != null) PublishSchema(publish);
+                    }
+                }
+                else
                 {
                     CommitNoLock(clientContext, transaction);
-                    afterCommit?.Invoke();
                 }
-                catch (Exception error) when (transaction.HasSchemaChanges)
-                {
-                    _schemaFailure = error;
-                    throw;
-                }
+                afterCommit?.Invoke();
+            }
+        }
+
+        internal void PublishSchema(Action publish)
+        {
+            try { publish(); }
+            catch (Exception error)
+            {
+                _schemaFailure = error;
+                throw;
             }
         }
 
@@ -139,8 +154,9 @@ namespace BogDb.Core.Transaction
                 _storageManager.EnsureDirectoryOwnership();
                 _storageManager.GetWAL().LogAndFlushCommit(transaction, _storageManager.GetGraphLogFileSize());
             }
-            catch
+            catch (Exception error)
             {
+                if (transaction.HasSchemaChanges) _schemaFailure = error;
                 transaction.RollbackOnly = true;
                 // Remove a marker whose write completed but whose flush failed.
                 _discardRecoveryArtifacts?.Invoke(transaction);
