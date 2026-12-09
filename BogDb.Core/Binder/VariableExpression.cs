@@ -13,6 +13,26 @@ public class VariableExpression : Expression
     public QueryNode? QueryNode { get; set; }
     public QueryRel? QueryRel { get; set; }
 
+    internal bool IsGraphEntity => QueryNode != null || QueryRel != null;
+
+    internal VariableExpression ProjectAs(string name)
+    {
+        if (name == VariableName) return this;
+        List<PropertyExpression> Properties(IReadOnlyList<PropertyExpression> properties) =>
+            properties.Select(p => new PropertyExpression(p.PropertyName, name, p.DataType, p.TableName)
+                { OwnerIsRelationship = p.OwnerIsRelationship }).ToList();
+        return new VariableExpression(name, DataType)
+        {
+            QueryNode = QueryNode is { } n ? new QueryNode(name, n.UniqueName, n.TableNames.ToList(),
+                Properties(n.PropertyExpressions), []) : null,
+            QueryRel = QueryRel is { } r ? new QueryRel(name, r.TableNames.ToList(), r.AllowedConnections.ToList(),
+                r.Direction, r.SrcNode, r.DstNode, Properties(r.PropertyExpressions), [], null,
+                r.LowerBound, r.UpperBound, r.PathVariableName) : null,
+            StructFields = StructFields,
+            KnownListElement = KnownListElement
+        };
+    }
+
     public VariableExpression(string variableName, LogicalTypeID dataType)
         : base(ExpressionType.VARIABLE, dataType)
     {

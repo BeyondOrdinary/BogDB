@@ -68,6 +68,25 @@ public class ExecutionContext
             columns.Add(name);
         }
     }
+    internal void BindProjectedEntity(string name, object? value)
+    {
+        switch (value)
+        {
+            case Main.NodeProperties { NodeId: { } nodeId } node:
+                (CurrentVariableIds ??= new())[name] = nodeId;
+                (CurrentVariableProperties ??= new())[name] = node;
+                break;
+            case Main.RelationshipValue rel:
+                (CurrentVariableIds ??= new())[name] = rel.Row;
+                (CurrentVariableProperties ??= new())[name] = rel;
+                break;
+            default:
+                CurrentVariableIds?.Remove(name);
+                CurrentVariableProperties?.Remove(name);
+                break;
+        }
+    }
+
     public object? CurrentNodeId { get; set; }
     public IReadOnlyDictionary<string, object?>? ParameterBindings { get; set; }
     public Dictionary<string, object?>? CurrentScalarBindings { get; set; }
@@ -90,6 +109,20 @@ public class ExecutionContext
     }
 
     // Phase 6 extensions: Cancellation token sources and memory trackers
+
+    internal void ProjectGraphAliases(IReadOnlyList<(string Source, string Target)> aliases)
+    {
+        if (aliases.Count == 0) return;
+        // Read every source before assigning targets (WITH a AS b, b AS a).
+        var bindings = aliases.Select(pair => (pair.Target, Id: CurrentVariableIds?.GetValueOrDefault(pair.Source),
+            Properties: CurrentVariableProperties?.GetValueOrDefault(pair.Source))).ToArray();
+        foreach (var (name, id, properties) in bindings)
+        {
+            (CurrentVariableIds ??= new())[name] = id!;
+            if (properties != null) (CurrentVariableProperties ??= new())[name] = properties;
+            else CurrentVariableProperties?.Remove(name);
+        }
+    }
 
     public ExecutionState CaptureState()
     {

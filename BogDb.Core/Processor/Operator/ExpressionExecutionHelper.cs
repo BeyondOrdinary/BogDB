@@ -682,18 +682,26 @@ internal static class ExpressionExecutionHelper
 
     private static object? GetVariableValue(VariableExpression variable, ExecutionContext context)
     {
-        // Check scalar scalar bindings first (UNWIND aliases, etc.)
-        if (context.CurrentScalarBindings != null &&
-            context.CurrentScalarBindings.TryGetValue(variable.VariableName, out var scalar))
+        // A scan refreshes entity bindings for each row. A projected scalar
+        // with the same name may still hold the preceding row's entity.
+        if (!variable.IsGraphEntity && context.CurrentScalarBindings?.TryGetValue(variable.VariableName, out var scalar) == true)
             return scalar;
 
         if (context.CurrentVariableProperties != null &&
             context.CurrentVariableProperties.TryGetValue(variable.VariableName, out var properties))
         {
-            if (context.CurrentVariableIds?.GetValueOrDefault(variable.VariableName) is Main.RelRowRef row)
+            var id = context.CurrentVariableIds?.GetValueOrDefault(variable.VariableName);
+            if (id is Main.RelRowRef row)
                 return new Main.RelationshipValue(row, properties);
+            if (properties is Main.NodeProperties node)
+                node.NodeId ??= id;
             return properties;
         }
+
+        if (context.CurrentVariableIds?.TryGetValue(variable.VariableName, out var boundId) == true && boundId == null)
+            return null;
+        if (context.CurrentScalarBindings?.TryGetValue(variable.VariableName, out scalar) == true)
+            return scalar;
 
         if (variable.QueryNode != null &&
             context.CurrentNodeProperties != null &&

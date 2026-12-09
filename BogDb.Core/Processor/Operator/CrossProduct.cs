@@ -16,6 +16,7 @@ namespace BogDb.Core.Processor.Operator;
 /// </summary>
 public sealed class CrossProduct : PhysicalOperator
 {
+    internal bool DisjointScopes { get; init; }
     private readonly PhysicalOperator _probeChild;
     private readonly PhysicalOperator _buildChild;
     private List<ExecutionState>? _buildStates;
@@ -68,7 +69,7 @@ public sealed class CrossProduct : PhysicalOperator
             while (_buildStates != null && _buildIndex < _buildStates.Count)
             {
                 var buildState = _buildStates[_buildIndex++];
-                if (!AreCompatible(_currentProbeState, buildState))
+                if (!DisjointScopes && !AreCompatible(_currentProbeState, buildState))
                 {
                     continue;
                 }

@@ -7,6 +7,7 @@ namespace BogDb.Core.Main;
 internal sealed class NodeProperties : Dictionary<string, object>
 {
     internal string TableName { get; }
+    internal object? NodeId { get; set; }
 
     internal NodeProperties(string tableName, int capacity)
         : base(capacity, StringComparer.OrdinalIgnoreCase) => TableName = tableName;
