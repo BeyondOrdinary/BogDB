@@ -430,10 +430,31 @@ public sealed class BogDatabaseOptionsTests
         Assert.Equal(7L, Assert.Single(conn.Query("MATCH (p:P) RETURN p.id")).GetValue(0));
     }
 
-    [Theory]
-    [InlineData("BEGIN TRANSACTION")]
-    [InlineData("BEGIN TRANSACTION READ ONLY")]
-    public void CatalogAndProcedureApisRespectExplicitTransactions(string begin)
+    [Fact]
+    public async Task CatalogMutationUsesTheStatementOwnerAcrossThreads()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var conn = new BogConnection(db);
+        conn.EnsureNodeTable("P", new() { ["id"] = LogicalTypeID.INT64 });
+        Assert.True(conn.Query("CREATE (:P {id:1})").IsSuccess);
+        using var reader = new BogConnection(db);
+        Assert.True(reader.Query("BEGIN TRANSACTION READ ONLY").IsSuccess);
+        Assert.True(conn.Query("MATCH (p:P) DELETE p").IsSuccess);
+        Assert.Contains("outside the transaction", Assert.Throws<InvalidOperationException>(() => reader.CreateIndex("P", "id")).Message);
+        db.CreateIndex("P", "id");
+        Assert.True(db.Catalog.ContainsIndexEntry("P", "id"));
+        Assert.Equal(1L, Assert.Single(reader.Query("MATCH (p:P) WHERE p.id=1 RETURN p.id")).GetInt64(0));
+        conn.BeginWriteTransaction();
+        Assert.Contains("another connection", Assert.Throws<InvalidOperationException>(() => db.CreateIndex("P", "id")).Message);
+        conn.ClientContext.ActiveTransaction.IsAutoCommit = true;
+        using (db.TransactionManager.EnterStatement(conn.ClientContext.ActiveTransaction))
+            await Task.Run(() => db.CreateIndex("P", "id"));
+        conn.Commit();
+        reader.Rollback();
+    }
+
+    [Fact]
+    public void CatalogAndProcedureApisRespectAnotherExplicitWriter()
     {
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
@@ -442,7 +463,7 @@ public sealed class BogDatabaseOptionsTests
         new BogDb.Extensions.Vector.VectorExtension().Load(db);
         var entry = db.Catalog.GetTableEntry("P")!;
         var property = entry.GetProperty("id");
-        Assert.True(conn.Query(begin).IsSuccess);
+        conn.BeginWriteTransaction();
         Assert.Throws<InvalidOperationException>(() => db.Catalog.CreateIndexEntry("P", "id"));
         Assert.Throws<InvalidOperationException>(() => entry.DropProperty("id"));
         Assert.Throws<InvalidOperationException>(() => property.ColumnDef.Name = "other");
@@ -451,7 +472,7 @@ public sealed class BogDatabaseOptionsTests
             var registered = db.FunctionRegistry.TryGet(proc, out var function) ||
                 db.StandaloneTableFunctionRegistry.TryGet(proc, out function);
             Assert.True(registered, proc);
-            Assert.Contains("outside the transaction", Assert.Throws<InvalidOperationException>(
+            Assert.Contains("another connection", Assert.Throws<InvalidOperationException>(
                 () => function!.Invoke([]).ToList()).Message);
         }
         Assert.True(conn.Query("ROLLBACK").IsSuccess);

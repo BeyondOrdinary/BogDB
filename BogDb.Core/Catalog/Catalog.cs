@@ -271,8 +271,8 @@ public sealed class Catalog : IDisposable
 
     public void DropIndexEntry(Transaction.Transaction transaction, string tableName, string propertyName)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         var entry = FindIndexEntry(transaction, tableName, propertyName);
         if (entry is null)
             return;
@@ -292,8 +292,8 @@ public sealed class Catalog : IDisposable
 
     public void DropIndexEntriesForTable(Transaction.Transaction transaction, string tableName)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         var indexEntryNames = new List<string>();
         foreach (var indexEntry in GetIndexEntries())
         {
@@ -315,8 +315,8 @@ public sealed class Catalog : IDisposable
 
     public ulong CreateTableEntry(Transaction.Transaction transaction, TableCatalogEntry entry, bool isInternal = false)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         var targetSet = isInternal ? _internalTables : _tables;
         ulong oid = targetSet.CreateEntry(transaction, entry);
         entry.AttachMutationGuard(_enterMutation);
@@ -326,8 +326,8 @@ public sealed class Catalog : IDisposable
 
     public void DropTableEntry(Transaction.Transaction transaction, string name)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         if (_tables.ContainsEntry(transaction, name))
         {
             _tables.DropEntry(transaction, name);
@@ -346,8 +346,8 @@ public sealed class Catalog : IDisposable
 
     public void RenameTableEntry(Transaction.Transaction transaction, string name, string newName)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         if (_tables.ContainsEntry(transaction, name))
         {
             _tables.RenameEntry(transaction, name, newName);
@@ -366,8 +366,8 @@ public sealed class Catalog : IDisposable
 
     public void RenameIndexEntriesForTable(Transaction.Transaction transaction, string tableName, string newTableName)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         var propertyNames = new List<string>();
         foreach (var indexEntry in GetIndexEntries())
         {
@@ -387,8 +387,8 @@ public sealed class Catalog : IDisposable
         string newTableName,
         string newPropertyName)
     {
-        using var mutation = _enterMutation?.Invoke();
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
+        using var mutation = _enterMutation?.Invoke();
         var entry = FindIndexEntry(transaction, tableName, propertyName);
         if (entry is null)
             return;
