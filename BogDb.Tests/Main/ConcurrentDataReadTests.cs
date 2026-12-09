@@ -103,6 +103,27 @@ public class ConcurrentDataReadTests
         Assert.Equal(3L, reader.Query("MATCH (d:D) RETURN count(*)").Single().GetInt64(0));
     }
 
+    [Fact]
+    public void DatabaseOffsetReadsUseTheFullyPublishedSnapshot()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var writer = new BogConnection(db);
+        writer.Query("CREATE NODE TABLE D(id INT64 PRIMARY KEY)").ThrowIfFailed();
+        writer.Query("CREATE (:D {id:1})").ThrowIfFailed();
+        var steps = new List<long>();
+        db.RegisterNodeMutationListener(new Probe(() =>
+        {
+            steps.Add(db.EnumerateNodeRowsWithOffsets("D").Count());
+            Assert.False(db.TryGetNodeOffset("D", 2L, out _));
+            Assert.False(db.TryGetNodeRowByOffset("D", 1, null, out _));
+        }));
+        writer.Query("CREATE (:D {id:2})").ThrowIfFailed();
+        Assert.Equal(new long[] { 1, 1 }, steps);
+        Assert.True(db.TryGetNodeOffset("D", 2L, out long offset));
+        Assert.True(db.TryGetNodeRowByOffset("D", offset, null, out var row));
+        Assert.Equal(2L, row!.Id);
+    }
+
     private sealed class Probe(Action read) : INodeMutationListener
     {
         public void OnNodeMutation(BogDb.Core.Transaction.Transaction tx, string table, object id, NodeMutationKind kind,

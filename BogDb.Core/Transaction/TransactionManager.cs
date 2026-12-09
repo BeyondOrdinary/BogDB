@@ -313,6 +313,13 @@ namespace BogDb.Core.Transaction
         internal Transaction CaptureCommittedSnapshot() =>
             new(TransactionType.READ_ONLY, 0, Volatile.Read(ref _publishedTimestamp));
 
+        internal void PublishIndexIfCurrent(Transaction snapshot, Action publish)
+        {
+            lock (_mtxForSerializingPublicFunctionCalls)
+                if (snapshot.IsReadOnly() && snapshot.StartTS == _lastTimestamp && !HasActiveWriteTransactionNoLock())
+                    publish();
+        }
+
         internal Transaction StatementSnapshot => _statementOwner.Value is { CommitTS: 0 } tx ? tx : CaptureCommittedSnapshot();
 
         // The single writer owns the schema until commit (including its required snapshot)

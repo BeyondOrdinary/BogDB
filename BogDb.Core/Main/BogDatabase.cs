@@ -387,11 +387,12 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         _wal.LogTableInsertion(_tableId, 0 /* NODE */, colNames, new List<List<object?>> { row });
     }
 
-    public bool TryGetOffset(object id, out long offset)
+    public bool TryGetOffset(object id, out long offset, Transaction.Transaction? snapshot = null)
     {
         using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
-        if (_rowKeyIndex.TryGetIndex(id, out var idx))
+        int idx;
+        if (snapshot == null ? _rowKeyIndex.TryGetIndex(id, out idx) : TryFindVisibleRowIndex(snapshot, id, out idx))
         {
             offset = idx;
             return true;
@@ -463,6 +464,14 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         key = _rowKeyIndex[index];
         properties = (tx == null ? BuildVisibleProperties(ulong.MaxValue, index) : GetVisibleProperties(tx, index, key))!;
         return properties != null;
+    }
+
+    public IEnumerable<NodeRow> EnumerateRowsWithOffsets(Transaction.Transaction tx)
+    {
+        int limit = Count;
+        for (int i = 0; i < limit; ++i)
+            if (TryReadScanRow(i, tx, out var key, out var properties))
+                yield return new(key, properties, i);
     }
 
     public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateRows(Transaction.Transaction? tx = null)
@@ -1864,6 +1873,11 @@ public partial class BogDatabase : IDisposable
     public bool CanReadLatestIndex(Transaction.Transaction snapshot) =>
         snapshot.IsReadOnly() && snapshot.StartTS == TransactionManager.LastCommittedTimestamp;
 
+    /// <summary>Install a derived index built outside the commit lock only if no writer
+    /// has changed it or staged an update since the build snapshot.</summary>
+    public void PublishIndexIfCurrent(Transaction.Transaction snapshot, Action publish) =>
+        TransactionManager.PublishIndexIfCurrent(snapshot, publish);
+
     public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateVisibleNodeRows(
         string tableName,
         Transaction.Transaction? transaction = null)
@@ -1884,16 +1898,8 @@ public partial class BogDatabase : IDisposable
 
         if (NodeTables.TryGetValue(tableName, out var table))
         {
-            for (long offset = 0; offset < table.Count; offset++)
-            {
-                var found = transaction is null
-                    ? table.TryGetByOffset(offset, out var nodeId, out var properties)
-                    : table.TryGetByOffset(transaction, offset, out nodeId, out properties);
-                if (!found || properties is null)
-                    continue;
-
-                yield return new NodeRow(nodeId, NormalizeNodePropertiesForRead(tableName, properties), offset);
-            }
+            foreach (var row in table.EnumerateRowsWithOffsets(transaction ?? TransactionManager.CaptureCommittedSnapshot()))
+                yield return new NodeRow(row.Id, NormalizeNodePropertiesForRead(tableName, row.Properties), row.Offset);
 
             yield break;
         }
@@ -1911,7 +1917,7 @@ public partial class BogDatabase : IDisposable
         ArgumentNullException.ThrowIfNull(nodeId);
 
         if (NodeTables.TryGetValue(tableName, out var table))
-            return table.TryGetOffset(nodeId, out offset);
+            return table.TryGetOffset(nodeId, out offset, TransactionManager.CaptureCommittedSnapshot());
 
         offset = 0;
         foreach (var row in GraphStore.EnumerateNodes(tableName))
@@ -1936,9 +1942,8 @@ public partial class BogDatabase : IDisposable
 
         if (NodeTables.TryGetValue(tableName, out var table))
         {
-            var found = transaction is null
-                ? table.TryGetByOffset(offset, out var nodeId, out var properties)
-                : table.TryGetByOffset(transaction, offset, out nodeId, out properties);
+            var found = table.TryGetByOffset(transaction ?? TransactionManager.CaptureCommittedSnapshot(),
+                offset, out var nodeId, out var properties);
             if (!found || properties is null)
                 return false;
 

@@ -108,7 +108,7 @@ public class FtsExtension : IExtension
     /// <summary>
     /// (Re)builds the inverted index for a definition from current table data, records the staleness
     /// fingerprint, and registers both the definition and the live index. Shared by CREATE, REBUILD,
-    /// rebuild-on-open, and the lazy rebuild in <see cref="EnsureFreshIndex"/>.
+    /// and rebuild-on-open.
     /// </summary>
     internal FtsIndex BuildAndRegister(BogDatabase database, FtsIndexDefinition definition)
     {
@@ -131,7 +131,19 @@ public class FtsExtension : IExtension
                 return index.Query(text, topK, conjunctive);
         }
         // A historical or private writer view can differ in both term membership and BM25 statistics.
-        return definition == null ? [] : FtsIndexBuilder.Build(database, definition, snapshot).Query(text, topK, conjunctive);
+        if (definition == null) return [];
+        var rebuilt = FtsIndexBuilder.Build(database, definition, snapshot);
+        var results = rebuilt.Query(text, topK, conjunctive);
+        if (database.CanReadLatestIndex(snapshot))
+            database.PublishIndexIfCurrent(snapshot, () =>
+            {
+                lock (Indexes)
+                {
+                    Indexes[name] = rebuilt;
+                    Fingerprints[name] = database.GetNodeWriteFingerprint(definition.TableName);
+                }
+            });
+        return results;
     }
 
     /// <summary>Removes an index (definition + live instance + fingerprint) and persists the change.</summary>

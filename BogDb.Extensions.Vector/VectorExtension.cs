@@ -520,12 +520,22 @@ namespace BogDb.Extensions.Vector
         {
             lock (_hnswGraphs)
             {
-                if (database.CanReadLatestIndex(snapshot) &&
-                    TryGetGraph(tableName, indexName, out var graph, out _, out var fingerprint) &&
-                    graph != null && fingerprint == database.GetNodeWriteFingerprint(tableName))
-                    return graph.Search(query, limit, efSearch);
+                if (!database.CanReadLatestIndex(snapshot)) return null;
+                if (TryGetGraph(tableName, indexName, out var graph, out _, out var fingerprint) && graph != null)
+                    return fingerprint == database.GetNodeWriteFingerprint(tableName)
+                        ? graph.Search(query, limit, efSearch) : null;
             }
-            return null;
+            // A missing graph can be rebuilt privately for this reader. Publishing it
+            // requires the writer slot to be empty and the snapshot to still be current.
+            var (rebuilt, map) = HnswIndexBuilder.Build(database, GetRequired(tableName, indexName));
+            if (!database.CanReadLatestIndex(snapshot)) return null;
+            var results = rebuilt.Search(query, limit, efSearch);
+            database.PublishIndexIfCurrent(snapshot, () =>
+            {
+                lock (_hnswGraphs)
+                    SetGraph(tableName, indexName, rebuilt, map, database.GetNodeWriteFingerprint(tableName));
+            });
+            return results;
         }
 
         public IEnumerable<VectorIndexDefinition> GetAll()
