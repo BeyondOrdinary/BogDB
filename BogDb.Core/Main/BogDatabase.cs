@@ -2330,19 +2330,27 @@ public partial class BogDatabase : IDisposable
     private void RetirePosting(string tableName, NodeTableData table, Transaction.Transaction tx,
         NodePropertyIndex index, long offset, string property, object old)
     {
-        void RemoveIfObsolete()
-        {
-            // A writer may have restored the indexed value before the last reader left.
-            if (table.TryGetByOffset(offset, out _, out var row) && row != null &&
-                NormalizeNodePropertiesForRead(tableName, row).TryGetValue(property, out var current) &&
-                StructuralValueComparer.AreEqual(old, current)) return;
-            index.Remove(property, old, offset);
-        }
         if (tx.ShouldAppendToUndoBuffer())
             tx.TrackVersionedAction(Storage.UndoRecordType.UPDATE_INFO,
-                () => TransactionManager.RetireIndexPosting(table, offset, tx.CommitTS, RemoveIfObsolete), () => { });
+                () => RetireCommittedPosting(tableName, table, index, offset, property, old, tx.CommitTS), () => { });
         else
             index.Remove(property, old, offset);
+    }
+
+    private bool IsCurrentPosting(string tableName, NodeTableData table, long offset, string property, object key)
+        => table.TryGetByOffset(offset, out _, out var row) && row != null &&
+           NormalizeNodePropertiesForRead(tableName, row).TryGetValue(property, out var current) &&
+           StructuralValueComparer.AreEqual(key, current);
+
+    private void RetireCommittedPosting(string tableName, NodeTableData table, NodePropertyIndex index,
+        long offset, string property, object key, ulong version)
+    {
+        TransactionManager.RetireIndexPosting(table, offset, version, () =>
+        {
+            // A writer can restore this value while an older snapshot pins the posting.
+            if (!IsCurrentPosting(tableName, table, offset, property, key))
+                index.Remove(property, key, offset);
+        });
     }
 
     internal void DropTable(Transaction.Transaction transaction, string tableName)
@@ -2525,10 +2533,27 @@ public partial class BogDatabase : IDisposable
         // An active reader may predate a committed update/delete. Include its visible
         // keys in the new index before making that index available to the planner.
         var rows = EnumerateNodeRowsByOffset(tableName);
-        foreach (var reader in TransactionManager.GetOlderReaderSnapshots())
-            rows = rows.Concat(EnumerateNodeRowsByOffset(tableName, reader));
+        var historical = new Dictionary<long, HashSet<object>>();
+        if (NodeTables.TryGetValue(tableName, out var table))
+        {
+            foreach (var reader in TransactionManager.GetOlderReaderSnapshots())
+            {
+                foreach (var (offset, properties) in EnumerateNodeRowsByOffset(tableName, reader))
+                {
+                    if (!properties.TryGetValue(propertyName, out var key) || key == null ||
+                        IsCurrentPosting(tableName, table, offset, propertyName, key)) continue;
+                    if (!historical.TryGetValue(offset, out var keys))
+                        historical[offset] = keys = new HashSet<object>(StructuralValueComparer.Instance);
+                    keys.Add(key);
+                }
+            }
+        }
         var indexPath = _isInMemory ? null : GetIndexFilePath(tableName, propertyName);
-        propIdx.BuildAndPublish(propertyName, indexPath, rows);
+        propIdx.BuildAndPublish(propertyName, indexPath, rows, historical);
+        foreach (var (offset, keys) in historical)
+            foreach (var key in keys)
+                RetireCommittedPosting(tableName, table!, propIdx, offset, propertyName, key,
+                    TransactionManager.LastCommittedTimestamp);
 
         LogicalTypeID? propertyType = null;
         if (Catalog.GetTableCatalogEntry(null, tableName) is BogDb.Core.Catalog.TableCatalogEntry tableEntry &&

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ALTER TABLE` changes are written to the WAL and recovered after a crash: table rename, property add, drop and rename, and relationship endpoint add and drop. Recovery keeps the declared type, such as `FLOAT[][]`, and the `DEFAULT` value, which is backfilled into existing rows. Previously an ALTER whose checkpoint failed was lost on restart.
 - If the WAL flush fails at commit, the caller gets the error and the transaction's rows stay invisible to other connections. Previously other connections could see changes that would not survive a restart.
 - A read transaction that started before an indexed row was deleted or changed now finds that row through the index, as it does by scan. This also holds when the index is created after the change.
+- An index created while older readers are active now releases postings for deleted rows and superseded property values when those readers finish.
 
 ### Upgrade notes
 

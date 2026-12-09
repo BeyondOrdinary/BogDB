@@ -284,6 +284,9 @@ namespace BogDb.Core.Transaction
             public void Dispose() => slot.Value = previous;
         }
 
+        // Read during index construction under EnterCatalogMutation's transaction lock.
+        internal ulong LastCommittedTimestamp => _lastTimestamp;
+
         internal Transaction[] GetOlderReaderSnapshots()
         {
             lock (_mtxForSerializingPublicFunctionCalls)

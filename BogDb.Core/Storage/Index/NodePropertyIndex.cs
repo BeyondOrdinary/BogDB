@@ -338,13 +338,17 @@ public sealed class NodePropertyIndex
     }
 
     internal void BuildAndPublish(string propertyName, string? path,
-        IEnumerable<KeyValuePair<long, Dictionary<string, object>>> rows)
+        IEnumerable<KeyValuePair<long, Dictionary<string, object>>> rows,
+        IReadOnlyDictionary<long, HashSet<object>> historical)
     {
         INodeIndex replacement = path == null ? new InMemoryNodeIndex() : new DiskBackedNodeIndex(path);
         replacement.Clear();
         foreach (var (offset, props) in rows)
             if (props.TryGetValue(propertyName, out var value) && value != null)
                 replacement.Put(value, offset);
+        foreach (var (offset, keys) in historical)
+            foreach (var key in keys)
+                replacement.Put(key, offset);
         _indexes[propertyName] = replacement;
     }
 
