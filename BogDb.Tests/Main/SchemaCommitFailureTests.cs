@@ -208,6 +208,43 @@ public class SchemaCommitFailureTests
         finally { Directory.Delete(path, true); }
     }
 
+    [Fact]
+    public void ConcurrentImplicitAdvanceFailsPromotionBeforeWalFlushAndCanRetry()
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var ddl = new BogConnection(db))
+            using (var other = new BogConnection(db))
+            {
+                // Stop the real sequence statement between execution and auto-commit.
+                ddl.BeginWriteTransaction();
+                ddl.ClientContext.ActiveTransaction.IsAutoCommit = true;
+                Ok(ddl, "CREATE SEQUENCE IF NOT EXISTS s MAXVALUE 1");
+                Ok(other, "RETURN nextval('s')");
+                Ok(other, "RETURN nextval('s')");
+                var wal = db.StorageManager.GetWAL();
+                var flush = wal.FlushCommit;
+                int flushes = 0;
+                wal.FlushCommit = stream => { flushes++; flush(stream); };
+                Assert.Contains("bounds", Assert.Throws<InvalidOperationException>(ddl.Commit).Message);
+                ddl.Rollback();
+                Assert.Equal(0, flushes);
+                Assert.Empty(db.Catalog.GetSequenceEntries());
+                Assert.Equal(2L, Assert.Single(other.Query("RETURN currval('s')")).GetInt64(0));
+                Assert.Contains("does not exist", ddl.Query("DROP SEQUENCE missing").ErrorMessage);
+                Assert.Equal(0, flushes);
+                Ok(ddl, "CREATE SEQUENCE IF NOT EXISTS s MAXVALUE 8");
+                Assert.Equal(1, flushes);
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var check = new BogConnection(reopened);
+            Assert.Equal(3L, Assert.Single(check.Query("RETURN nextval('s')")).GetInt64(0));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     private static FtsExtension LoadExtensions(BogDatabase db)
     {
         var fts = new FtsExtension();

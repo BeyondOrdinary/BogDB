@@ -42,13 +42,16 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
     private readonly Dictionary<string, long> _implicit = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
 
+    internal object DefinitionLock => _lock;
+
     public void Create(Transaction.Transaction tx, SequenceDefinition definition, bool ifNotExists)
     {
-        lock (_lock)
+        tx.PrepareSequenceDefinition = () =>
         {
+            // The transaction manager holds DefinitionLock from here through publication.
             if (catalog.GetSequenceEntry(definition.Name) != null)
             {
-                if (ifNotExists) return;
+                if (ifNotExists) return null;
                 throw new InvalidOperationException($"{definition.Name} already exists in catalog.");
             }
             if (_implicit.TryGetValue(definition.Name, out var current))
@@ -58,37 +61,27 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
                     throw new InvalidOperationException($"Current value of {definition.Name} is outside the declared bounds.");
                 definition = definition with { Current = current };
             }
-            tx.PublishSequenceDefinition = () =>
+
+            var entry = new SequenceCatalogEntry(definition);
+            return () =>
             {
-                lock (_lock)
-                {
-                    if (_implicit.TryGetValue(definition.Name, out var latest))
-                    {
-                        if (!ifNotExists || latest < definition.Min || latest > definition.Max)
-                            throw new InvalidOperationException($"Implicit counter {definition.Name} changed during sequence creation.");
-                        definition = definition with { Current = latest };
-                    }
-                    catalog.CreateSequenceEntry(tx, new SequenceCatalogEntry(definition));
-                    _implicit.Remove(definition.Name);
-                }
+                catalog.CreateSequenceEntry(tx, entry);
+                _implicit.Remove(definition.Name);
             };
-        }
+        };
     }
 
     public void Drop(Transaction.Transaction tx, string name, bool ifExists)
     {
-        lock (_lock)
+        tx.PrepareSequenceDefinition = () =>
         {
             if (catalog.GetSequenceEntry(name) != null)
-                tx.PublishSequenceDefinition = () =>
-                {
-                    lock (_lock) catalog.DropSequenceEntry(tx, name);
-                };
-            else if (_implicit.ContainsKey(name))
-                tx.PublishSequenceDefinition = () => { lock (_lock) _implicit.Remove(name); };
-            else if (!ifExists)
-                throw new InvalidOperationException($"Sequence {name} does not exist.");
-        }
+                return () => catalog.DropSequenceEntry(tx, name);
+            if (_implicit.ContainsKey(name))
+                return () => _implicit.Remove(name);
+            if (ifExists) return null;
+            throw new InvalidOperationException($"Sequence {name} does not exist.");
+        };
     }
 
     public long NextVal(string name, Transaction.Transaction tx)

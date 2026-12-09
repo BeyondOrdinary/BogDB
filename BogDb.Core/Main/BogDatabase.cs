@@ -2941,7 +2941,7 @@ public partial class BogDatabase : IDisposable
         if (_isInMemory || IsReadOnly) return;
         // Unlogged schema is durable at catalog replacement. Failures in the remaining
         // checkpoint work can be retried, just as they can for a WAL-backed commit.
-        if (requiresCatalogSnapshot) WriteCatalogSnapshot();
+        if (requiresCatalogSnapshot) TransactionManager.PublishSchema(WriteCatalogSnapshot);
         TransactionManager.TryPersistSnapshot(requiresCatalogSnapshot ? WriteDataSnapshot : WriteSnapshot, afterCommit: true);
     }
 

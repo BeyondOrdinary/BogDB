@@ -73,7 +73,7 @@ public sealed class Transaction
     public ulong RecoveryWalOffset { get; private set; }
     public ulong RecoveryGraphLogOffset { get; private set; }
 
-    internal Action? PublishSequenceDefinition { get; set; }
+    internal Func<Action?>? PrepareSequenceDefinition { get; set; }
     internal bool HasSchemaChanges { get; set; }
     internal ulong LoggedSchemaChanges { get; set; }
 

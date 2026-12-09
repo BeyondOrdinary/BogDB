@@ -48,8 +48,10 @@ public sealed class ClientContext : IDisposable
         }
     }
 
+    internal object SequenceDefinitionLock => _connection.Database.Sequences.DefinitionLock;
+
     internal bool HasSchemaChanges(Transaction.Transaction tx) => !tx.IsReadOnly() &&
-        (_connection.Database.Catalog.SchemaVersion != _catalogVersionAtStart || tx.PublishSequenceDefinition != null);
+        (_connection.Database.Catalog.SchemaVersion != _catalogVersionAtStart || tx.PrepareSequenceDefinition != null);
 
     internal void CommitAndCheckpoint()
     {
@@ -63,7 +65,6 @@ public sealed class ClientContext : IDisposable
         db.TransactionManager.Commit(this, tx, () =>
         {
             ActiveTransaction = null;
-            tx.PublishSequenceDefinition?.Invoke();
             db.CheckpointAfterCommit(requiresCatalogSnapshot);
         });
     }
