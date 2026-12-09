@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using BogDb.Core.Catalog;
 using BogDb.Core.Main;
 using BogDb.Core.Transaction;
@@ -13,8 +14,11 @@ internal sealed record IndexedVector(object Key, object Id, float[] Values)
 // its changed rows. Going backwards across a commit restores its first value for each key.
 internal sealed class VectorSnapshotIndex
 {
-    private readonly Dictionary<object, IndexedVector> _current;
-    private readonly Dictionary<object, IndexedVector?> _changed = new();
+    private ImmutableDictionary<object, IndexedVector> _current;
+    private Dictionary<object, IndexedVector?> _changed = new();
+    private Dictionary<object, IndexedVector?>? _duringBuild;
+    internal Task? RebuildTask { get; private set; }
+    private readonly Func<IndexedVector[], VectorTree> _build;
     private readonly LinkedList<Revision> _history = new();
     private VectorTree _tree;
     private sealed record Revision(ulong Timestamp, Dictionary<object, IndexedVector?> Before);
@@ -24,10 +28,11 @@ internal sealed class VectorSnapshotIndex
     internal object? GetExternalId(object key) => _current.GetValueOrDefault(key)?.Id;
     internal int RetainedRevisions => _history.Count;
 
-    internal VectorSnapshotIndex(IEnumerable<IndexedVector> rows, ulong builtAt)
+    internal VectorSnapshotIndex(IEnumerable<IndexedVector> rows, ulong builtAt, Func<IndexedVector[], VectorTree>? rebuild = null)
     {
         BuiltAt = builtAt;
-        _current = rows.ToDictionary(row => row.Key);
+        _build = rebuild ?? (values => new VectorTree(values));
+        _current = rows.ToImmutableDictionary(row => row.Key);
         PrimaryKeysMatch = _current.Values.All(row => Equals(row.Key, row.Id));
         _tree = new VectorTree(_current.Values.ToArray());
     }
@@ -57,17 +62,34 @@ internal sealed class VectorSnapshotIndex
             revision = added;
         }
         revision.Value.Before.TryAdd(key, _current.GetValueOrDefault(key));
-        if (next == null) _current.Remove(key);
+        if (next == null) _current = _current.Remove(key);
         else
         {
-            _current[key] = next;
+            _current = _current.SetItem(key, next);
             PrimaryKeysMatch &= Equals(key, next.Id);
         }
         _changed[key] = next;
-        if (_changed.Count >= Math.Max(256, _current.Count / 8))
+        if (_duringBuild != null) _duringBuild[key] = next;
+        else if (_changed.Count >= Math.Max(256, _current.Count / 8))
         {
-            _tree = new VectorTree(_current.Values.ToArray());
-            _changed.Clear();
+            var captured = _current;
+            var changes = _duringBuild = new();
+            RebuildTask = Task.Run(() =>
+            {
+                try
+                {
+                    var replacement = _build(captured.Values.ToArray());
+                    lock (gate)
+                    {
+                        _tree = replacement;
+                        _changed = changes;
+                    }
+                }
+                finally
+                {
+                    lock (gate) _duringBuild = null;
+                }
+            });
         }
     }
 
@@ -134,7 +156,7 @@ internal sealed class VectorTree
         return box;
     }
 
-    internal List<HnswGraph.SearchResult> Search(Dictionary<object, IndexedVector> current, Dictionary<object, IndexedVector?> overlay, string metric, float[] query, int k)
+    internal List<HnswGraph.SearchResult> Search(IReadOnlyDictionary<object, IndexedVector> current, Dictionary<object, IndexedVector?> overlay, string metric, float[] query, int k)
     {
         var worstFirst = Comparer<(double Distance, string? Id)>.Create((a,b) =>
         {

@@ -729,7 +729,7 @@ public sealed class BogConnection : IDisposable
                     createRel.TableName,
                     createRel.SrcTableName,
                     createRel.DstTableName,
-                    ToPropertyDefinitions(boundCreateRel.Info.Properties));
+                    ToPropertyDefinitions(boundCreateRel.Info.Properties), createRel.AdditionalConnections);
                 result = CreateNoOpSuccessResult();
                 return true;
             }
@@ -1193,14 +1193,17 @@ public sealed class BogConnection : IDisposable
         RunStandaloneSchemaChange(() => EnsureRelTableWithDefinitions(tableName, fromTable, toTable, propertyDefinitions));
     }
 
-    private void EnsureRelTableWithDefinitions(string tableName, string fromTable, string toTable, IReadOnlyList<PropertyDefinition> properties)
+    private void EnsureRelTableWithDefinitions(string tableName, string fromTable, string toTable, IReadOnlyList<PropertyDefinition> properties,
+        IReadOnlyList<(string Source, string Target)>? additionalConnections = null)
     {
         var transaction = GetRequiredWriteTransaction();
 
         if (_database.Catalog.ContainsTable(transaction, tableName))
             return;
 
-        var entry = new RelGroupCatalogEntry(tableName, fromTable, toTable); 
+        var entry = new RelGroupCatalogEntry(tableName, fromTable, toTable);
+        if (additionalConnections != null)
+            foreach (var (source, target) in additionalConnections) entry.AddConnection(source, target);
         foreach (var propDef in properties)
         {
             entry.AddProperty(propDef);
@@ -1267,12 +1270,12 @@ public sealed class BogConnection : IDisposable
             _database.RegisterTable(relationshipTableName, table);
         }
 
-        var key = new EdgeKey(fromNodeId, toNodeId);
+        var key = _database.MakeEdgeKey(transaction, relationshipTableName, null, fromNodeId, null, toNodeId);
         var normalized = NormalizeProperties(relationshipTableName, properties);
         ApplyCatalogDefaults(relationshipTableName, normalized);
         normalized = CoercePropertiesForTable(relationshipTableName, normalized);
         if (table.Upsert(transaction, key, normalized))
-            _database.GraphLog.AppendRelInsert(relationshipTableName, fromNodeId, toNodeId, normalized);
+            _database.GraphLog.AppendRelInsert(relationshipTableName, key.StoredFrom, key.StoredTo, normalized);
         _database.MetricsRegistry.AddRelationshipsWritten(1);
     }
 

@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using BogDb.Core.Common;
+using BogDb.Core.GraphDataScience;
 using BogDb.Core.Main;
 using BogDb.Core.Storage;
 using BogDb.Core.Transaction;
@@ -782,6 +783,121 @@ public sealed class BogDatabaseOptionsTests
                 Assert.Equal(new long[] { 1, 3 }, conn.Query("MATCH (p:P) RETURN p.id ORDER BY p.id")
                     .Select(row => row.GetInt64(0)));
             }
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void BulkNodeDeleteRemovesSelfLoopsAndKeepsUnrelatedEdges()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        foreach (var q in new[] { "CREATE NODE TABLE D(id INT64 PRIMARY KEY)", "CREATE REL TABLE L(FROM D TO D)",
+            "UNWIND [0,1,2,3] AS i CREATE (:D {id:i})", "MATCH (d:D) WHERE d.id < 3 CREATE (d)-[:L]->(d)",
+            "MATCH (d:D {id:3}) DELETE d", "MATCH (d:D) WHERE d.id < 2 DELETE d",
+            "UNWIND [0,1,3] AS i CREATE (:D {id:i})" }) c.Query(q).ThrowIfFailed();
+        Assert.False(c.Query("DROP TABLE D").IsSuccess);
+        Assert.Equal(2, c.Query("MATCH (d:D)-[:L]->() RETURN d.id").ThrowIfFailed().Single().GetInt64(0));
+        Assert.Single(db.RelTables["L"].EnumerateRows());
+    }
+
+    [Theory]
+    [InlineData("same")]
+    [InlineData("later")]
+    [InlineData("checkpoint")]
+    [InlineData("crash")]
+    [InlineData("rollback")]
+    public async Task RecreatedEndpointDoesNotInheritDeletedEdges(string mode)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        const string delete = "MATCH (d:D {id:1}) DETACH DELETE d";
+        const string create = "CREATE (:D {id:1})";
+        static void Check(BogDatabase db, BogConnection c, bool connected)
+        {
+            int edges = connected ? 2 : 0;
+            Assert.Equal(edges, db.RelTables["L"].EnumerateRows(c.GetReadSnapshot()).Count());
+            Assert.Equal(edges, c.Query("MATCH ()-[r:L]->() RETURN count(r)").ThrowIfFailed().Single().GetInt64(0));
+            Assert.Equal(connected ? 1 : 0, c.RunGds("k_hop", new GdsCallOptions
+                { SourceNode = new NodeId(0), MaxHops = 1 }).Count());
+            Assert.Equal(connected ? 1 : 2, c.RunGds("wcc").Select(r => r["component_id"]).Distinct().Count());
+        }
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var writer = new BogConnection(db))
+            using (var older = new BogConnection(db))
+            {
+                foreach (var sql in new[] { "CREATE NODE TABLE D(id INT64 PRIMARY KEY)", "CREATE REL TABLE L(FROM D TO D)",
+                    "CREATE (:D {id:0}), (:D {id:1})",
+                    "MATCH (a:D {id:0}), (b:D {id:1}) CREATE (a)-[:L]->(b), (a)-[:L]->(b)" })
+                    writer.Query(sql).ThrowIfFailed();
+                if (mode != "crash")
+                {
+                    older.Query("BEGIN TRANSACTION READ ONLY").ThrowIfFailed();
+                    if (mode is "same" or "rollback") writer.BeginWriteTransaction();
+                    writer.Query(delete).ThrowIfFailed();
+                    if (mode == "checkpoint") db.Checkpoint();
+                    writer.Query(create).ThrowIfFailed();
+                    Check(db, writer, false);
+                    if (mode == "same") writer.Commit();
+                    if (mode == "rollback") writer.Rollback();
+                    Check(db, older, true);
+                    older.Commit();
+                }
+            }
+            if (mode == "crash")
+            {
+                using var child = StartProcessHost("write-and-exit", path, delete, create);
+                await WaitForExitAsync(child, 30000);
+                Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var conn = new BogConnection(reopened);
+            Check(reopened, conn, mode == "rollback");
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task EqualGroupKeysRetainEndpointTables(bool severalTargets, bool crash)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        string pattern = severalTargets ? "(t)-[:G]->(u)" : "(u)-[:G]->(t)";
+        string create = $"MATCH (u:U), (t:T) CREATE {pattern}";
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var c = new BogConnection(db))
+            {
+                foreach (var q in new[] { "CREATE NODE TABLE U(id STRING PRIMARY KEY)", "CREATE NODE TABLE W(id STRING PRIMARY KEY)",
+                    "CREATE NODE TABLE T(id STRING PRIMARY KEY)", severalTargets ? "CREATE REL TABLE G(FROM T TO U, FROM T TO W)"
+                        : "CREATE REL TABLE G(FROM U TO T, FROM W TO T)", "CREATE (:U {id:'k'}),(:W {id:'k'}),(:T {id:'t'})" })
+                    c.Query(q).ThrowIfFailed();
+                if (!crash) c.Query(create).ThrowIfFailed();
+            }
+            if (crash)
+            {
+                using var child = StartProcessHost("write-and-exit", path, create);
+                await WaitForExitAsync(child, 30000);
+                Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            long Count(string pattern) => reader.Query($"MATCH {pattern} RETURN count(*)").ThrowIfFailed().Single().GetInt64(0);
+            Assert.Equal(1, Count("()-[:G]->()"));
+            Assert.Equal(1, Count(severalTargets ? "(:T)-[:G]->(:U)" : "(:U)-[:G]->(:T)"));
+            Assert.Equal(0, Count(severalTargets ? "(:T)-[:G]->(:W)" : "(:W)-[:G]->(:T)"));
+            var names = reopened.NodeTables.Keys.ToList();
+            var from = new NodeId(0, (uint)names.IndexOf(severalTargets ? "T" : "U"));
+            var to = new NodeId(0, (uint)names.IndexOf(severalTargets ? "U" : "T"));
+            var row = Assert.Single(reader.RunGds("k_hop", new GdsCallOptions { SourceNode = from, MaxHops = 1 }));
+            Assert.Equal(to.ToString(), row["node"]);
+            reader.Query("MATCH (w:W) DETACH DELETE w").ThrowIfFailed();
+            Assert.Equal(1, Count("()-[:G]->()"));
         }
         finally { Directory.Delete(path, true); }
     }

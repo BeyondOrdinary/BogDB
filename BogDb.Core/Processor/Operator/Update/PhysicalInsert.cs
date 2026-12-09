@@ -179,9 +179,13 @@ public sealed class PhysicalInsert : PhysicalOperator
                 ?? throw new InvalidOperationException(
                     $"Cannot create relationship in table '{tableName}': its target node is not bound.");
 
+            string? Owner(QueryNode node) => Main.NodeProperties.Owner(context, node.VariableName) ??
+                (node.TableNames.Count == 1 ? node.TableNames[0] : null);
+            var source = Owner(rel.SrcNode);
+            var target = Owner(rel.DstNode);
             if (rel.Direction == Parser.ArrowDirection.LEFT)
-                (fromId, toId) = (toId, fromId);
-            var relId = new Main.EdgeKey(fromId, toId);
+                (fromId, toId, source, target) = (toId, fromId, target, source);
+            var relId = _database.MakeEdgeKey(context.Transaction, tableName, source, fromId, target, toId);
 
             // Track inline properties
             foreach (var inlineProp in rel.InlineProperties)
@@ -203,7 +207,7 @@ public sealed class PhysicalInsert : PhysicalOperator
             }
             var rowIndex = table.Insert(context.Transaction, relId, properties);
 
-            _database.GraphLog.AppendRelInsert(tableName, fromId, toId, properties);
+            _database.GraphLog.AppendRelInsert(tableName, relId.StoredFrom, relId.StoredTo, properties);
 
             // Bind relationship variable to context so downstream operators see it
             if (!string.IsNullOrEmpty(rel.VariableName))

@@ -169,7 +169,9 @@ public class Transformer
             }
         }
 
-        return new CreateRelTable(new CreateTableInfo(tableName, props, ctx.kU_IfNotExists() != null), srcTable, dstTable);
+        return new CreateRelTable(new CreateTableInfo(tableName, props, ctx.kU_IfNotExists() != null), srcTable, dstTable,
+            ctx.kU_FromToConnections().kU_FromToConnection().Skip(1)
+                .Select(c => (TransformSchemaName(c.oC_SchemaName(0)), TransformSchemaName(c.oC_SchemaName(1)))).ToArray());
     }
 
     private Statement TransformDrop(CypherParser.KU_DropContext ctx)

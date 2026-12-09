@@ -47,11 +47,13 @@ internal sealed class GraphAdapter : IGraph
                 connections = from src in keys.Keys from dst in keys.Keys select new RelConnection(src, dst);
 
             var endpoints = connections.Where(c => keys.ContainsKey(c.SrcTableName) && keys.ContainsKey(c.DstTableName))
-                .Select(c => (Source: keys[c.SrcTableName], Target: keys[c.DstTableName])).ToArray();
+                .Select(c => (Source: keys[c.SrcTableName], Target: keys[c.DstTableName],
+                    From: catalog?.GetTableEntry(c.SrcTableName)?.TableID, To: catalog?.GetTableEntry(c.DstTableName)?.TableID)).ToArray();
             foreach (var (key, properties) in table.EnumerateRows(tx))
             {
-                foreach (var (sources, targets) in endpoints)
+                foreach (var (sources, targets, fromId, toId) in endpoints)
                 {
+                    if (key.FromTableId.HasValue && (key.FromTableId != fromId || key.ToTableId != toId)) continue;
                     if (!sources.TryGetValue(key.From, out var source) || !targets.TryGetValue(key.To, out var target))
                         continue;
                     var weight = weightProperty != null && properties.TryGetValue(weightProperty, out var value)
