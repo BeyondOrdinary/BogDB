@@ -2874,7 +2874,9 @@ public partial class BogDatabase : IDisposable
 
     private bool _retiringCheckpointLogs;
     private bool _catalogCheckpointRequired;
-    internal bool CheckpointPending => TransactionManager.CheckpointPending;
+    /// <summary>Returns a consistent snapshot of checkpoint health for this database handle.</summary>
+    public CheckpointStatus CheckpointStatus => TransactionManager.CheckpointStatus;
+    internal bool CheckpointPending => CheckpointStatus.IsPending;
 
     internal void CheckpointAfterCommit(bool requiresCatalogSnapshot)
     {
