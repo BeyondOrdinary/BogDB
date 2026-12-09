@@ -25,6 +25,15 @@ public class ExecutionContext
     public MemoryManager MemoryManager { get; }
     internal QueryMetricsContext? QueryMetrics { get; set; }
     internal Dictionary<string, HashSet<string>> YieldColumns { get; } = new();
+    internal IReadOnlyList<Binder.DynamicYieldExpression> PerRowExports { get; set; } = [];
+    // Index of the UNION arm supplying a provisional wildcard schema (zero is the first arm).
+    internal Dictionary<string, int> InferredUnionSlots { get; } = new();
+    // A positional fallback already supplies the required width. Once the actual names
+    // fill it, any remaining rows and their scalar expressions can wait for normal consumption.
+    internal Dictionary<string, int>? RequestedYieldWidths { get; set; }
+    internal bool HasRequestedYieldColumns => RequestedYieldWidths != null && RequestedYieldWidths.All(pair =>
+        YieldColumns.TryGetValue(pair.Key, out var fields) && fields.Count >= pair.Value && !InferredUnionSlots.ContainsKey(pair.Key));
+    internal int SchemaArmLimit { get; set; } = int.MaxValue;
     internal Dictionary<string, Func<bool>> AdvanceYieldSources { get; } = new();
     internal Dictionary<IReadOnlyList<Binder.BoundProjectionItem>, int> UnionMinimumWidths { get; } = new();
 
@@ -62,12 +71,35 @@ public class ExecutionContext
 
         foreach (var name in names)
         {
-            if (slot.ConflictingNames.Contains(name) || slot.ConflictingNames.Any(peer =>
-                    YieldColumns.TryGetValue(peer, out var other) && other.Contains(name)))
+            if (HasYieldConflict(slot, name))
                 throw new InvalidOperationException($"Variable {name} already exists in scope.");
             columns.Add(name);
         }
     }
+
+    internal bool HasYieldConflict(Binder.DynamicYieldExpression slot, string name) =>
+        slot.ConflictingNames.Contains(name) || slot.ConflictingNames.Any(peer =>
+            YieldColumns.TryGetValue(peer, out var other) && other.Contains(name));
+
+    internal void BindProjectedEntity(string name, object? value)
+    {
+        switch (value)
+        {
+            case Main.NodeProperties { NodeId: { } nodeId } node:
+                (CurrentVariableIds ??= new())[name] = nodeId;
+                (CurrentVariableProperties ??= new())[name] = node;
+                break;
+            case Main.RelationshipValue rel:
+                (CurrentVariableIds ??= new())[name] = rel.Row;
+                (CurrentVariableProperties ??= new())[name] = rel;
+                break;
+            default:
+                CurrentVariableIds?.Remove(name);
+                CurrentVariableProperties?.Remove(name);
+                break;
+        }
+    }
+
     public object? CurrentNodeId { get; set; }
     public IReadOnlyDictionary<string, object?>? ParameterBindings { get; set; }
     public Dictionary<string, object?>? CurrentScalarBindings { get; set; }
@@ -90,6 +122,20 @@ public class ExecutionContext
     }
 
     // Phase 6 extensions: Cancellation token sources and memory trackers
+
+    internal void ProjectGraphAliases(IReadOnlyList<(string Source, string Target)> aliases)
+    {
+        if (aliases.Count == 0) return;
+        // Read every source before assigning targets (WITH a AS b, b AS a).
+        var bindings = aliases.Select(pair => (pair.Target, Id: CurrentVariableIds?.GetValueOrDefault(pair.Source),
+            Properties: CurrentVariableProperties?.GetValueOrDefault(pair.Source))).ToArray();
+        foreach (var (name, id, properties) in bindings)
+        {
+            (CurrentVariableIds ??= new())[name] = id!;
+            if (properties != null) (CurrentVariableProperties ??= new())[name] = properties;
+            else CurrentVariableProperties?.Remove(name);
+        }
+    }
 
     public ExecutionState CaptureState()
     {
@@ -147,6 +193,14 @@ public sealed class ExecutionState
     public Dictionary<string, Dictionary<string, object>>? CurrentVariableProperties { get; set; }
     public Dictionary<string, object?>? AggregateValues { get; set; }
     public Dictionary<ulong, HashSet<object>>? SemiMasks { get; set; }
+
+    internal ExecutionState Import(IReadOnlySet<string> names) => new()
+    {
+        ParameterBindings = ParameterBindings,
+        CurrentScalarBindings = CurrentScalarBindings?.Where(pair => names.Contains(pair.Key)).ToDictionary(),
+        CurrentVariableIds = CurrentVariableIds?.Where(pair => names.Contains(pair.Key)).ToDictionary(),
+        CurrentVariableProperties = CurrentVariableProperties?.Where(pair => names.Contains(pair.Key)).ToDictionary()
+    };
 
     public static ExecutionState Merge(ExecutionState left, ExecutionState right)
     {

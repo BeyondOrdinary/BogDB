@@ -16,6 +16,7 @@ namespace BogDb.Core.Planner.Operator;
 /// </summary>
 public abstract class LogicalOperator
 {
+    internal IReadOnlySet<string>? CallImports { get; set; }
     public LogicalOperatorType OperatorType { get; }
     
     // Each operator tracks its children for recursive resolution

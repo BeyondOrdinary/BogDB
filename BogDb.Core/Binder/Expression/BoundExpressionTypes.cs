@@ -25,6 +25,7 @@ public class PropertyExpression : Expression
     public string PropertyName { get; }
     public string NodeVariableName { get; }
     public string? TableName { get; }
+    internal bool? OwnerIsRelationship { get; init; }
 
     public PropertyExpression(
         string propertyName,

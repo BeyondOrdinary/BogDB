@@ -10,6 +10,27 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
     private readonly string[] _rightColumns;
     private IEnumerator<bool>? _rows;
 
+    internal override int UnionArmCount => Children[0].UnionArmCount + Children[1].UnionArmCount;
+
+    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit)
+    {
+        Children[0].TryPrepareYieldSchema(context, rowLimit);
+        int leftCount = Children[0].UnionArmCount;
+        if (leftCount >= context.SchemaArmLimit || new YieldProjection(_leftColumns, context).IsResolved) return true;
+
+        int limit = context.SchemaArmLimit;
+        try
+        {
+            context.SchemaArmLimit -= leftCount;
+            if (_rightColumns.Any(DynamicYieldExpression.IsSlot))
+                Children[1].TryPrepareYieldSchema(context, rowLimit);
+            var right = new YieldProjection(_rightColumns, context);
+            if (right.IsResolved) InferEmptyLeftSchema(right, context);
+        }
+        finally { context.SchemaArmLimit = limit; }
+        return true;
+    }
+
     internal PhysicalYieldUnion(PhysicalOperator left, PhysicalOperator right, IReadOnlyList<BoundProjectionItem> leftItems,
         IReadOnlyList<BoundProjectionItem> rightItems, uint id) : base(PhysicalOperatorType.UNION_ALL_SCAN, id)
     {
@@ -46,7 +67,8 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
                 throw new InvalidOperationException("UNION branches must return the same number of columns.");
             while (hasRow)
             {
-                context.CurrentProjectionRow = target.Pack(source.Expand(rows.Current));
+                var values = source.Expand(rows.Current);
+                context.CurrentProjectionRow = target.Pack(values);
                 yield return true;
                 hasRow = rows.MoveNext();
             }
@@ -62,19 +84,22 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
             yield break;
         }
 
-        // Observe the branch's actual output, respecting its filters and LIMIT. A later
-        // outer row may contribute additional fields to a wildcard.
-        var rows = new Queue<ExecutionState>();
-        while (branch.GetNextTuple(context))
-        {
-            YieldProjection.ObserveRow(slots, context.CurrentProjectionRow!, context);
-            rows.Enqueue(context.CaptureState());
-        }
+        var rows = BufferBranch(branch, slots, context);
         while (rows.TryDequeue(out var state))
         {
             context.RestoreState(state);
             yield return state.CurrentProjectionRow!;
         }
+    }
+
+    private static Queue<ExecutionState> BufferBranch(PhysicalOperator branch, string[] slots, ExecutionContext context)
+    {
+        var rows = new Queue<ExecutionState>();
+        while (branch.GetNextTuple(context))
+            rows.Enqueue(context.CaptureState());
+        foreach (var row in rows)
+            YieldProjection.ObserveRow(slots, row.CurrentProjectionRow!, context);
+        return rows;
     }
 
     private void InferEmptyLeftSchema(YieldProjection source, ExecutionContext context)
@@ -84,6 +109,13 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
         var unresolved = _leftColumns.Where(slot => DynamicYieldExpression.IsSlot(slot) &&
             !context.YieldColumns.ContainsKey(slot)).ToArray();
         if (unresolved.Length == 0) return;
+        if (unresolved.Length > 1 && new YieldProjection(_leftColumns, context).Columns.Count == source.Columns.Count)
+        {
+            foreach (var item in _leftItems)
+                if (item.Expression is DynamicYieldExpression empty && unresolved.Contains(empty.VariableName))
+                    context.RegisterYieldColumns(empty, []);
+            return;
+        }
         if (unresolved.Length > 1)
             throw new InvalidOperationException("Cannot infer the widths of multiple empty UNION wildcards.");
         var slot = unresolved[0];
@@ -91,7 +123,11 @@ internal sealed class PhysicalYieldUnion : PhysicalOperator
         int before = new YieldProjection(_leftColumns[..index], context).Columns.Count;
         int after = new YieldProjection(_leftColumns[(index + 1)..], context).Columns.Count;
         var wildcard = (DynamicYieldExpression)_leftItems[index].Expression;
-        context.RegisterYieldColumns(wildcard, source.Columns.Skip(before)
-            .Take(source.Columns.Count - before - after).Select(column => column.Name));
+        context.InferredUnionSlots[slot] = Children[0].UnionArmCount;
+        var names = source.Columns.Skip(before).Take(source.Columns.Count - before - after).Select(column => column.Name);
+        if (context.PerRowExports.Contains(wildcard))
+            context.YieldColumns[slot] = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        else
+            context.RegisterYieldColumns(wildcard, names);
     }
 }

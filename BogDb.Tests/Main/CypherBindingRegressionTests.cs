@@ -470,6 +470,553 @@ public sealed class CypherBindingRegressionTests : IDisposable
         Assert.Equal("P", Run("CALL show_tables() YIELD name AS x WHERE x='P' RETURN x").GetNext().GetValue(0));
     }
 
+    [Theory]
+    [InlineData("WITH 1 AS dummy")]
+    [InlineData("WITH * WITH v AS kept")]
+    public void LocalGraphVariableInSecondUnionArmUpdatesEveryMatch(string localScope)
+    {
+        Run("CREATE NODE TABLE P(id INT64, tag INT64, PRIMARY KEY(id))");
+        Run("UNWIND [1,2,3] AS k CREATE (:P {id:k})");
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 8L }));
+        var result = Run("MATCH (p:P {id:1}) CALL one() YIELD * CALL { WITH * RETURN p.id AS w " +
+            "UNION ALL " + localScope + " MATCH (p:P) SET p.tag=7 RETURN p.id AS w } RETURN w ORDER BY w");
+        Assert.Equal(new long[] { 1, 1, 2, 3 }, result.Select(row => row.GetInt64(0)));
+        Assert.Equal(3L, Run("MATCH (p:P {tag:7}) RETURN count(*)").GetNext().GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData("RETURN 0 AS k")]
+    [InlineData("RETURN 0 AS k LIMIT 0")]
+    public void UnionChainRejectsWideFinalArmAfterInferredMiddleArm(string first)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 8L }));
+        string prefix = first + " UNION ALL CALL one() YIELD * RETURN * UNION ALL ";
+        Assert.Contains("same number of columns", _conn.Query(prefix + "RETURN 2 AS x, 3 AS y").ErrorMessage);
+        Assert.Equal(new[] { "k" }, Run(prefix + "RETURN 2 AS x").ColumnNames);
+    }
+
+    [Fact]
+    public void WritingCallReservesExportedWildcardNamesAndRollsBackOnCollision()
+    {
+        Run("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        _db.FunctionRegistry.Register(new FunctionRows("other", _ => new() { ["y"] = 3L }));
+        const string call = "CALL { CREATE (:P {id:1}) WITH 0 AS t CALL one() YIELD * RETURN * } ";
+        Assert.Contains("Variable v already exists in scope", _conn.Query(call + "CALL other() YIELD y AS v RETURN v").ErrorMessage);
+        Assert.Equal(0L, Run("MATCH (p:P) RETURN count(*)").GetNext().GetInt64(0));
+        Assert.Equal(1L, Run(call + "RETURN v").GetNext().GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData("UNWIND [1,2] AS k")]
+    [InlineData("UNWIND [1,2] AS x CALL inferred(x) YIELD *")]
+    public void ImportingWithReadsOuterReferencesInsideArithmetic(string outer)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("inferred", args => new() { ["k"] = args[0] }));
+        var rows = Run(outer + " CALL { WITH k+3 AS y RETURN y AS w } RETURN w");
+        Assert.Equal(new long[] { 4, 5 }, rows.Select(row => row.GetInt64(0)));
+    }
+
+    [Theory]
+    [InlineData("RETURN DISTINCT *")]
+    [InlineData("WITH DISTINCT * RETURN *")]
+    public void WildcardDistinctTreatsMissingAndExplicitNullAsEqual(string projection)
+    {
+        _db.FunctionRegistry.Register(new SparseNullRows());
+        var wildcard = Run("CALL sparse_rows() YIELD * " + projection);
+        Assert.Equal(new[] { "a", "b" }, wildcard.ColumnNames);
+        Assert.Null(Assert.Single(wildcard).GetValue(1));
+    }
+
+    private sealed class SparseNullRows : ITableFunction
+    {
+        public string Name => "sparse_rows";
+        public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+        {
+            yield return new() { ["a"] = 1L };
+            yield return new() { ["a"] = 1L, ["b"] = null };
+        }
+    }
+
+    private void SeedThreeNodes()
+    {
+        Run("CREATE NODE TABLE P(id INT64, tag INT64, PRIMARY KEY(id))");
+        Run("UNWIND [1,2,3] AS k CREATE (:P {id:k})");
+    }
+
+    [Fact]
+    public void RenamedNodeAndReusedLocalNameHaveIndependentIdentities()
+    {
+        SeedThreeNodes();
+        var rows = Run("MATCH (p:P {id:1}) CALL { WITH p AS x MATCH (p:P) SET p.tag=x.id " +
+            "RETURN x.id AS original,p.id AS local } RETURN original,local ORDER BY local");
+        Assert.Equal(new long[] { 1, 2, 3 }, rows.Select(r => r.GetInt64(1)));
+        Assert.All(rows, r => Assert.Equal(1L, r.GetInt64(0)));
+        Assert.Equal(3L, Run("MATCH (p:P {tag:1}) RETURN count(*)").GetNext().GetInt64(0));
+    }
+
+    [Fact]
+    public void OptionalMatchWithNoSharedKeysUpdatesAllMatchesAndPreservesAnUnmatchedRow()
+    {
+        SeedThreeNodes();
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 7L }));
+        var rows = Run("CALL one() YIELD * CALL { WITH v OPTIONAL MATCH (q:P) SET q.tag=v RETURN q.id AS w } " +
+            "RETURN w ORDER BY w");
+        Assert.Equal(new long[] { 1, 2, 3 }, rows.Select(r => r.GetInt64(0)));
+        Assert.Equal(3L, Run("MATCH (p:P {tag:7}) RETURN count(*)").GetNext().GetInt64(0));
+        Assert.Null(Assert.Single(Run("WITH 1 AS k OPTIONAL MATCH (q:P {id:99}) RETURN q.id")).GetValue(0));
+        Assert.Null(Assert.Single(Run("MATCH (p:P {id:1}) WITH p.id AS k OPTIONAL MATCH (p:P {id:99}) " +
+            "SET p.tag=88 RETURN p.id")).GetValue(0));
+        Assert.Empty(Run("MATCH (p:P {tag:88}) RETURN p.id"));
+    }
+
+    [Fact]
+    public void WildcardUnionExportsTheNodeIdentityFromEachBranch()
+    {
+        SeedThreeNodes();
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 17L }));
+        Run("CALL { MATCH (p:P {id:1}) CALL one() YIELD * RETURN * UNION ALL " +
+            "MATCH (q:P {id:2}) CALL one() YIELD * RETURN * } SET p.tag=v RETURN p.id");
+        Assert.Equal(new long[] { 1, 2 }, Run("MATCH (p:P {tag:17}) RETURN p.id ORDER BY p.id").Select(r => r.GetInt64(0)));
+        Run("CALL { CALL one() YIELD * MATCH (p:P {id:2}) RETURN * UNION ALL " +
+            "CALL one() YIELD * MATCH (q:P {id:3}) RETURN * } SET p.tag=19 RETURN p.id");
+        Assert.Equal(new long[] { 2, 3 }, Run("MATCH (p:P {tag:19}) RETURN p.id ORDER BY p.id").Select(r => r.GetInt64(0)));
+    }
+
+    [Fact]
+    public void WildcardUnionExportsIndividualParallelRelationshipIdentities()
+    {
+        SeedThreeNodes();
+        Run("CREATE REL TABLE R(FROM P TO P,w INT64)");
+        Run("UNWIND [1,2,3] AS k MATCH (a:P {id:1}),(b:P {id:2}) CREATE (a)-[:R {w:k}]->(b)");
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 17L }));
+        Run("CALL { MATCH ()-[r:R]->() WHERE r.w=1 WITH r CALL one() YIELD * RETURN * UNION ALL " +
+            "MATCH ()-[s:R]->() WHERE s.w=2 WITH s CALL one() YIELD * RETURN * } SET r.w=v RETURN r.w");
+        Assert.Equal(new long[] { 3, 17, 17 }, Run("MATCH ()-[r:R]->() RETURN r.w ORDER BY r.w").Select(r => r.GetInt64(0)));
+    }
+
+    [Theory]
+    [InlineData("RETURN 7 AS x UNION ALL CREATE (:P {id:4})")]
+    [InlineData("CREATE (:P {id:4}) UNION RETURN 7 AS x")]
+    public void WriteOnlyUnionArmIsRejectedBeforeAnyMutation(string query)
+    {
+        SeedThreeNodes();
+        Assert.Contains("same number of columns", _conn.Query(query).ErrorMessage);
+        Assert.Empty(Run("MATCH (p:P {id:4}) RETURN p.id"));
+    }
+
+    [Fact]
+    public void CorrelatedUnionReplacesProvisionalNamesWithoutLosingOrdinalValues()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 2L }));
+        const string query = "UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 CALL one() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS z,99 AS filler } ";
+        var rows = Run(query + "RETURN * UNION ALL RETURN 7 AS k,7 AS arg,7 AS v");
+        Assert.Equal(new[] { "k", "arg", "v" }, rows.ColumnNames);
+        Assert.Equal(new long[] { 99, 2, 99, 7 }, rows.Select(r => r.GetInt64(2)));
+        Assert.Equal(new long[] { 99, 2, 99 }, Run(query + "RETURN v").Select(r => r.GetInt64(0)));
+        var fallbackCollision = query.Replace("AS filler", "AS k");
+        Assert.Equal(new long[] { 99, 2, 99 }, Run(fallbackCollision + "RETURN v").Select(r => r.GetInt64(0)));
+        Assert.Contains("already exists in scope", _conn.Query(fallbackCollision.Replace("[1,2]", "[1]") + "RETURN *").ErrorMessage);
+    }
+
+    [Fact]
+    public void FixedUnionColumnsCanDetermineThatEveryEmptyWildcardHasZeroWidth()
+    {
+        _db.FunctionRegistry.Register(new NoRows());
+        const string left = "CALL no_rows() YIELD * CALL no_rows() YIELD * RETURN *,1 AS x LIMIT 0 UNION ALL ";
+        var rows = Run(left + "RETURN 2 AS other");
+        Assert.Equal(new[] { "x" }, rows.ColumnNames);
+        Assert.Equal(2L, Assert.Single(rows).GetInt64(0));
+        Assert.False(_conn.Query(left + "RETURN 2 AS x,3 AS y").IsSuccess);
+    }
+
+    [Fact]
+    public void WildcardAggregationGroupsAbsentAndExplicitNullTogether()
+    {
+        _db.FunctionRegistry.Register(new SparseNullRows());
+        var rows = Run("CALL sparse_rows() YIELD * RETURN *,count(*) AS n UNION ALL RETURN 9 AS a,null AS b,1 AS n");
+        Assert.Equal(new[] { "a", "b", "n" }, rows.ColumnNames);
+        Assert.Equal(new long[] { 2, 1 }, rows.Select(r => r.GetInt64(2)));
+        Assert.All(rows, r => Assert.Null(r.GetValue(1)));
+    }
+
+    [Fact]
+    public void UnionDeleteUsesTheSelectedNodesTable()
+    {
+        Run("CREATE NODE TABLE Other(id INT64, PRIMARY KEY(id))");
+        Run("UNWIND [1,2] AS k CREATE (:Other {id:k})");
+        SeedThreeNodes();
+        Run("CALL { MATCH (p:P {id:1}) RETURN p AS selected UNION ALL " +
+            "MATCH (q:P {id:2}) RETURN q AS second } DELETE selected RETURN count(*)");
+        Assert.Equal(new long[] { 1, 2 }, Run("MATCH (p:Other) RETURN p.id ORDER BY p.id").Select(r => r.GetInt64(0)));
+        Assert.Equal(3L, Assert.Single(Run("MATCH (p:P) RETURN p.id")).GetInt64(0));
+    }
+
+    [Fact]
+    public void ScalarUnionArmCannotDeleteItsHiddenNode()
+    {
+        SeedThreeNodes();
+        var result = _conn.Query("CALL { MATCH (p:P {id:1}) RETURN p UNION ALL MATCH (s:P {id:2}) " +
+            "WITH s AS q RETURN 42 AS q } DELETE p RETURN count(*)");
+        Assert.Contains("DELETE requires a graph entity", result.ErrorMessage);
+        Assert.Equal(3L, Run("MATCH (p:P) RETURN count(*)").GetNext().GetInt64(0));
+    }
+
+    [Fact]
+    public void FallbackWildcardWidthMustFitResolvedSchema()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        _db.FunctionRegistry.Register(new FunctionRows("vary", args => Equals(args[0], 1L)
+            ? new() { ["a"] = 10L, ["b"] = 20L } : new() { ["e"] = 30L }));
+        var result = _conn.Query("UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 CALL one() YIELD * RETURN * " +
+            "UNION ALL WITH k AS z CALL vary(z) YIELD * RETURN * } RETURN *");
+        Assert.Contains("same number of columns", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void FallbackWildcardMayBorrowTheNameOfAFixedColumn()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        var rows = Run("UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 CALL one() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS x,99 AS arg } RETURN *");
+        Assert.Equal(new[] { "k", "arg", "v" }, rows.ColumnNames);
+        Assert.Equal(new long[] { 42, 2, 42 }, rows.Select(r => r.GetInt64(1)));
+        Assert.Equal(new long[] { 99, 1, 99 }, rows.Select(r => r.GetInt64(2)));
+    }
+
+    [Theory]
+    [InlineData("q")]
+    [InlineData("computed")]
+    public void DeleteUsesComputedEntityIdentityAcrossUnion(string alias)
+    {
+        SeedThreeNodes();
+        var call = "CALL { MATCH (p:P {id:1}) RETURN p UNION ALL " +
+            $"MATCH (s:P {{id:2}}), (q:P {{id:3}}) RETURN CASE WHEN true THEN s ELSE null END AS {alias} }} ";
+        Assert.Equal(new long[] { 1, 2 }, Run(call + "RETURN p.id").Select(row => row.GetInt64(0)));
+        Assert.Equal(2L, Assert.Single(Run(call + "DELETE p RETURN count(*)")).GetInt64(0));
+        Assert.Equal(3L, Assert.Single(Run("MATCH (p:P) RETURN p.id")).GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData("[1,2,3]")]
+    [InlineData("[3,1,2]")]
+    public void SparseUnionFallbackUsesInvocationWidthInEitherOrder(string order)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("sparse", args =>
+            new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] }));
+        var rows = Run($"UNWIND {order} AS k CALL {{ WITH k AS arg WHERE arg<3 CALL sparse(arg) YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS z,99 AS filler } RETURN * ORDER BY k,arg");
+        Assert.Equal(new[] { "k", "arg", "a", "b" }, rows.ColumnNames);
+        Assert.Equal(new object?[] { 1L, 99L, null, null, 99L }, rows.Select(row => row.GetValue(2)));
+        Assert.Equal(new object?[] { null, null, 2L, 99L, null }, rows.Select(row => row.GetValue(3)));
+    }
+
+    [Fact]
+    public void ComputedLeftUnionColumnDeletesOnlyItsProjectedNodes()
+    {
+        SeedThreeNodes();
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        const string call = "CALL { MATCH (a:P {id:1}) CALL one() YIELD * " +
+            "RETURN CASE WHEN true THEN a ELSE null END AS sel,v UNION ALL " +
+            "MATCH (b:P {id:2}),(sel:P {id:3}) RETURN b AS other,42 AS dummy } ";
+        Assert.Equal(new long[] { 1, 2 }, Run(call + "RETURN sel.id").Select(row => row.GetInt64(0)));
+        Assert.Equal(2L, Assert.Single(Run(call + "DELETE sel RETURN count(*)")).GetInt64(0));
+        Assert.Equal(3L, Assert.Single(Run("MATCH (p:P) RETURN p.id")).GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SortAfterLimitDoesNotExecuteUnusedWildcardSource(bool spill)
+    {
+        using var db = BogDatabase.CreateInMemory(new BogDatabaseOptions().WithBufferPoolSizeBytes(32 * 1024));
+        using var conn = new BogConnection(db);
+        db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Assert.True(conn.Query("CREATE SEQUENCE q START 1").IsSuccess);
+        var payload = spill ? new string('x', 8192) : "x";
+        var rows = conn.Query("UNWIND [1,2,3] AS k CALL { WITH k AS arg WHERE arg=3 CALL one() YIELD * RETURN * " +
+            $"UNION ALL WITH k AS z RETURN nextval('q') AS x,'{payload}' AS filler }} WITH k LIMIT 1 RETURN k ORDER BY k",
+            new BogDbQueryMetricsOptions { CaptureExecutionMetrics = true });
+        Assert.True(rows.IsSuccess, rows.ErrorMessage);
+        Assert.Equal(1L, Assert.Single(rows).GetInt64(0));
+        Assert.Equal(spill, rows.ExecutionMetrics!.SpillCount > 0);
+        Assert.Equal(1L, Assert.Single(conn.Query("RETURN currval('q')")).GetInt64(0));
+    }
+
+    [Fact]
+    public void LimitedCorrelatedStarUsesTheSameNamesAsExplicitFields()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        const string call = "UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 CALL one() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS x,99 AS filler } ";
+        var star = Run(call + "RETURN * LIMIT 1");
+        Assert.Equal(new[] { "k", "arg", "v" }, star.ColumnNames);
+        Assert.Equal(99L, Assert.Single(star).GetInt64(2));
+        Assert.Equal(99L, Assert.Single(Run(call + "WITH * LIMIT 1 RETURN v")).GetInt64(0));
+        Assert.Contains("Unknown YIELD column", _conn.Query(call + "WITH * LIMIT 1 RETURN filler").ErrorMessage);
+    }
+
+    [Fact]
+    public void UnionOutputDoesNotOverwriteTheResumingBranchBindings()
+    {
+        SeedThreeNodes();
+        Run("CREATE (:P {id:4})");
+        const string call = "CALL { MATCH (p:P {id:1}) RETURN 0 AS sel,p AS victim UNION ALL " +
+            "MATCH (b:P {id:2}),(sel:P {id:3}),(keeper:P {id:4}) UNWIND [1,2] AS i " +
+            "RETURN b AS x,CASE WHEN i=1 THEN keeper ELSE sel END AS y } ";
+        Assert.Equal(new long[] { 1, 4, 3 }, Run(call + "RETURN victim.id").Select(row => row.GetInt64(0)));
+        Assert.Equal(3L, Assert.Single(Run(call + "DELETE victim RETURN count(*)")).GetInt64(0));
+        Assert.Equal(2L, Assert.Single(Run("MATCH (p:P) RETURN p.id")).GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WildcardDiscoveryDefersFallbackUntilItsRowIsConsumed(bool limit)
+    {
+        var one = new FunctionRows("one", _ => new() { ["v"] = 8L });
+        _db.FunctionRegistry.Register(one);
+        Run($"CREATE SEQUENCE q START 1 MAXVALUE {(limit ? 1 : 3)}");
+        const string call = "UNWIND [1,2,3] AS k CALL { WITH k AS arg WHERE arg=3 CALL one() YIELD * RETURN * " +
+            "UNION ALL WITH k AS z RETURN nextval('q') AS x,99 AS filler } ";
+        var result = Run(call + (limit ? "WITH * LIMIT 1 RETURN *" : "RETURN k,arg,v"));
+        Assert.Equal(new[] { "k", "arg", "v" }, result.ColumnNames);
+        Assert.Equal(limit ? new long[] { 1 } : [1, 2, 3, 3], result.Select(r => r.GetInt64(1)));
+        Assert.Equal(limit ? new long[] { 99 } : [99, 99, 8, 99], result.Select(r => r.GetInt64(2)));
+        Assert.Equal(limit ? 1L : 3L, Assert.Single(Run("RETURN currval('q')")).GetInt64(0));
+        Assert.Equal(1, one.Invocations);
+    }
+
+    [Theory]
+    [InlineData("v")]
+    [InlineData("filler")]
+    public void WildcardDiscoverySeesEarlierCorrelatedWrites(string fallbackName)
+    {
+        Run("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        var result = Run("UNWIND [1,2,3] AS k CALL { WITH k AS arg WHERE arg=3 MATCH (p:P {id:2}) " +
+            "WITH arg CALL one() YIELD * RETURN * UNION ALL WITH k AS z CREATE (:P {id:z}) " +
+            $"RETURN z AS a,99 AS {fallbackName} }} RETURN k,arg,v");
+        Assert.Equal(new long[] { 1, 2, 3, 3 }, result.Select(row => row.GetInt64(0)));
+        Assert.Equal(new long[] { 99, 99, 1, 99 }, result.Select(row => row.GetInt64(2)));
+        Assert.Equal(new long[] { 1, 2, 3 }, Run("MATCH (p:P) RETURN p.id ORDER BY p.id").Select(row => row.GetInt64(0)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WildcardDiscoveryDefersLeftReturnExpressions(bool limit)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run($"CREATE SEQUENCE q START 1 MAXVALUE {(limit ? 1 : 4)}");
+        if (limit) Run("RETURN nextval('q')");
+        string fallback = limit ? "7" : "nextval('q')";
+        var result = Run("UNWIND [1,2,3] AS k CALL { WITH k AS arg WHERE arg=3 CALL one() YIELD * " +
+            $"RETURN *,nextval('q') AS n UNION ALL RETURN 42 AS x,99 AS filler,{fallback} AS n }} " +
+            (limit ? "WITH * LIMIT 1 RETURN *" : "RETURN k,arg,v,n"));
+        Assert.Equal(new[] { "k", "arg", "v", "n" }, result.ColumnNames);
+        Assert.Equal(limit ? new long[] { 7 } : [1, 2, 3, 4], result.Select(row => row.GetInt64(3)));
+        Assert.Equal(limit ? 1L : 4L, Assert.Single(Run("RETURN currval('q')")).GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData("[1,2,3]")]
+    [InlineData("[3,2,1]")]
+    public void CorrelatedUnionUsesEarliestObservedWildcardArm(string order)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        _db.FunctionRegistry.Register(new FunctionRows("other", _ => new() { ["w"] = 1L }));
+        string call = $"UNWIND {order} AS k CALL {{ WITH k AS arg WHERE arg=0 CALL one() YIELD * RETURN * " +
+            "UNION ALL WITH k AS z WHERE z=3 CALL other() YIELD * RETURN * UNION ALL RETURN 42 AS x,99 AS filler } ";
+        var rows = Run(call + "RETURN * ORDER BY k,arg");
+        Assert.Equal(new[] { "k", "arg", "w" }, rows.ColumnNames);
+        Assert.Equal(new long[] { 99, 99, 1, 99 }, Run(call + "RETURN k,arg,w ORDER BY k,arg").Select(r => r.GetInt64(2)));
+        Assert.Equal(rows.ColumnNames, Run(call + "WITH * LIMIT 1 RETURN *").ColumnNames);
+    }
+
+    [Theory]
+    [InlineData("RETURN DISTINCT *,nextval('q') AS n LIMIT 2")]
+    [InlineData("WITH *,nextval('q') AS n LIMIT 1 RETURN *")]
+    [InlineData("WITH *,nextval('q') AS n ORDER BY arg RETURN *")]
+    [InlineData("WITH *,nextval('q') AS n WHERE arg=3 RETURN *")]
+    [InlineData("WITH *,nextval('q') AS n WHERE arg=3 RETURN * LIMIT 2")]
+    public void WildcardModifiersDeferUnconsumedExpressions(string projection)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run("CREATE SEQUENCE q START 1 MAXVALUE 1");
+        Run("RETURN nextval('q')");
+        // Identical input rows also exercise DISTINCT when its complete keys contain a volatile scalar.
+        string call = "UNWIND [1,2,3] AS k CALL { WITH k AS arg WHERE arg=3 UNWIND [1,1] AS i WITH arg CALL one() YIELD * " + projection +
+            " UNION ALL RETURN 42 AS x,99 AS filler,7 AS n } ";
+        var result = Run(call + "WITH * LIMIT 1 RETURN *");
+        Assert.Equal(new[] { "k", "arg", "v", "n" }, result.ColumnNames);
+        Assert.Equal(7L, Assert.Single(result).GetInt64(3));
+        Assert.Contains("maximum value", _conn.Query(call + "RETURN *").ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WildcardDiscoveryDefersUnimportedOuterColumns(bool limited)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run($"CREATE SEQUENCE q START 1 MAXVALUE {(limited ? 1 : 3)}");
+        var result = Run("UNWIND [1,2,3] AS k WITH k,nextval('q') AS issued CALL { " +
+            "WITH k AS arg WHERE arg=3 CALL one() YIELD * RETURN * UNION ALL RETURN 42 AS x,99 AS filler } " +
+            (limited ? "WITH * LIMIT 1 RETURN *" : "RETURN k,issued,arg,v"));
+        Assert.Equal(new[] { "k", "issued", "arg", "v" }, result.ColumnNames);
+        Assert.Equal(limited ? new long[] { 1 } : [1, 2, 3, 3], result.Select(row => row.GetInt64(1)));
+        Assert.Equal(limited ? 1L : 3L, Assert.Single(Run("RETURN currval('q')")).GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData("[1,2,3]")]
+    [InlineData("[2,1,3]")]
+    public void EmptyFirstArmPreservesSparseMiddleArmFields(string order)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        _db.FunctionRegistry.Register(new FunctionRows("sparse", args => new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] }));
+        string query = $"UNWIND {order} AS k CALL {{ WITH k AS p WHERE p=0 CALL one() YIELD * RETURN * " +
+            "UNION ALL WITH k AS arg WHERE arg<3 CALL sparse(arg) YIELD * RETURN * UNION ALL RETURN 42 AS z,99 AS filler } ";
+        var rows = Run(query + "RETURN k,p,a,b ORDER BY k,p");
+        Assert.Equal(new object?[] { 1L, 99L, null, null }, rows.Take(4).Select(row => row.GetValue(2)));
+        Assert.Equal(new object?[] { null, null, 2L, 99L }, rows.Take(4).Select(row => row.GetValue(3)));
+        Assert.Contains("a", Run(query + "RETURN *").ColumnNames);
+        Assert.Contains("b", Run(query + "RETURN *").ColumnNames);
+    }
+
+    [Fact]
+    public void WildcardImportsPreserveSequenceOrderAcrossColumns()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run("CREATE SEQUENCE q START 1");
+        var rows = Run("UNWIND [1,2,3] AS k WITH k,nextval('q') AS a,nextval('q') AS b " +
+            "CALL { WITH k AS arg,b AS b2 WHERE arg=3 CALL one() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS x,40 AS b2,99 AS filler } RETURN v,k,a,b");
+        Assert.Equal(new long[] { 1,3,5,5 }, rows.Select(row => row.GetInt64(2)));
+        Assert.Equal(new long[] { 2,4,6,6 }, rows.Select(row => row.GetInt64(3)));
+    }
+
+    [Theory]
+    [InlineData("WHERE k > 0")]
+    [InlineData("LIMIT 3")]
+    [InlineData("SKIP 0")]
+    [InlineData("WITH k,issued + 1 AS adjusted")]
+    [InlineData("WITH k + 0 AS k,issued + 1 AS adjusted")]
+    public void OuterModifiersDeferUnusedSequenceValues(string modifier)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run("CREATE SEQUENCE q START 1 MAXVALUE 1");
+        var rows = Run($"UNWIND [1,2,3] AS k WITH k,nextval('q') AS issued {modifier} " +
+            "CALL { WITH k AS arg WHERE arg=3 CALL one() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS x,99 AS filler } WITH * LIMIT 1 RETURN *");
+        Assert.Equal(modifier.StartsWith("WITH") ? 2L : 1L, Assert.Single(rows).GetInt64(1));
+        Assert.Equal(1L, Assert.Single(Run("RETURN currval('q')")).GetInt64(0));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OuterRejectedRowsAdvanceSequencesInConsumptionOrder(bool limited)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run($"CREATE SEQUENCE q START 1 MAXVALUE {(limited ? 1 : 4)}");
+        var result = Run("UNWIND [1,2,3,4] AS k WITH k,nextval('q') AS issued WHERE k<>3 " +
+            "CALL { WITH k AS arg WHERE arg=4 CALL one() YIELD * RETURN * UNION ALL RETURN 42 AS x,99 AS filler } " +
+            (limited ? "WITH * LIMIT 1 " : "") + "RETURN v,k,issued");
+        Assert.Equal(limited ? new long[] { 1 } : [1, 2, 4, 4], result.Select(r => r.GetInt64(2)));
+    }
+
+    [Theory]
+    [InlineData("WITH abs(k) AS k,nextval('q') AS issued")]
+    [InlineData("WITH k,nextval('q') AS issued WHERE lower('Y')='y'")]
+    [InlineData("WITH k,nextval('q') AS issued WHERE abs(k)>0")]
+    [InlineData("WITH k,nextval('q') AS issued WITH DISTINCT k,issued")]
+    public void OuterWildcardDiscoveryUsesKnownProjectionKeys(string projection)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run("CREATE SEQUENCE q START 1 MAXVALUE 1");
+        var rows = Run($"UNWIND [1,2,3] AS k {projection} CALL {{ WITH k AS arg WHERE arg=3 " +
+            "CALL one() YIELD * RETURN * UNION ALL RETURN 42 AS x,99 AS filler } WITH * LIMIT 1 RETURN *");
+        Assert.Equal(new[] { "k", "issued", "arg", "v" }, rows.ColumnNames);
+        Assert.Equal(1L, Assert.Single(rows).GetInt64(1));
+        Assert.Equal(1L, Assert.Single(Run("RETURN currval('q')")).GetInt64(0));
+    }
+
+    [Fact]
+    public void OuterDistinctResolvesTiedDeferredKeysInOrder()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run("CREATE SEQUENCE q START 1");
+        var rows = Run("UNWIND [1,2,2,3] AS k WITH k,nextval('q') AS issued WITH DISTINCT k,issued " +
+            "CALL { WITH k AS arg WHERE arg=3 CALL one() YIELD * RETURN * UNION ALL RETURN 42 AS x,99 AS filler } RETURN v,k,issued");
+        Assert.Equal(new long[] { 1, 2, 3, 4, 4 }, rows.Select(row => row.GetInt64(2)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BoundedWildcardFiltersObserveSequenceAfterProjection(bool limit)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        Run("CREATE SEQUENCE q START 1");
+        var rows = Run("UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 CALL one() YIELD * " +
+            "WITH *,nextval('q') AS n WHERE currval('q')=1 RETURN * LIMIT 2 " +
+            "UNION ALL RETURN 42 AS x,99 AS filler,7 AS n } " + (limit ? "WITH * LIMIT 1 RETURN v,n" : "RETURN v,n"));
+        Assert.Equal(limit ? new long[] { 7 } : [7,1,7], rows.Select(row => row.GetInt64(1)));
+        if (limit) Assert.False(_conn.Query("RETURN currval('q')").IsSuccess);
+    }
+
+    [Fact]
+    public void WildcardDiscoveryHonorsDistinctLimitInTheLeftArm()
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("vary", args =>
+            new() { [Equals(args[0], 3L) ? "unreachable" : "v"] = args[0] }));
+        var result = Run("UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 UNWIND [1,1,2,3] AS i " +
+            "CALL vary(i) YIELD * RETURN DISTINCT * LIMIT 2 UNION ALL RETURN 42 AS x,7 AS y,99 AS filler } " +
+            "RETURN k,arg,v");
+        Assert.Equal(new long[] { 99, 1, 2, 99 }, result.Select(row => row.GetInt64(2)));
+    }
+
+    [Theory]
+    [InlineData("UNION ALL")]
+    [InlineData("UNION")]
+    public void EnclosingUnionPreservesLimitedLeftWildcardNames(string union)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
+        var result = Run("UNWIND [1,2,3] AS k CALL { WITH k AS arg WHERE arg=3 CALL one() YIELD * RETURN * " +
+            $"UNION ALL RETURN 42 AS x,99 AS filler }} RETURN * LIMIT 1 {union} RETURN 0 AS x,0 AS y,0 AS z LIMIT 0");
+        Assert.Equal(new[] { "k", "arg", "v" }, result.ColumnNames);
+        Assert.Equal(99L, Assert.Single(result).GetInt64(2));
+    }
+
+    [Fact]
+    public void SpilledSortRestoresCorrelatedUnionWildcardFields()
+    {
+        using var db = BogDatabase.CreateInMemory(new BogDatabaseOptions().WithBufferPoolSizeBytes(32 * 1024));
+        using var conn = new BogConnection(db);
+        string payload = new string('x', 8192);
+        db.FunctionRegistry.Register(new FunctionRows("wide", _ => new() { ["v"] = payload }));
+        var result = conn.Query("UNWIND [1,2] AS k CALL { WITH k AS arg WHERE arg=2 CALL wide() YIELD * RETURN * " +
+            "UNION ALL RETURN 42 AS z,99 AS filler } RETURN * ORDER BY k,arg",
+            new BogDbQueryMetricsOptions { CaptureExecutionMetrics = true });
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.True(result.ExecutionMetrics!.SpillCount > 0);
+        Assert.Equal(new[] { "k", "arg", "v" }, result.ColumnNames);
+        Assert.Equal(new object?[] { 99L, payload, 99L }, result.Select(row => row.GetValue(2)));
+    }
+
+    [Fact]
+    public void OptionalMatchPreservesTheScalarReboundInsideACorrelatedCall()
+    {
+        SeedThreeNodes();
+        var rows = Run("UNWIND [1,2] AS k CALL { WITH k AS arg UNWIND [7,8] AS k " +
+            "OPTIONAL MATCH (q:P {id:1}) RETURN k AS local,q.id AS matched } RETURN local,matched");
+        Assert.Equal(new long[] { 7, 8, 7, 8 }, rows.Select(r => r.GetInt64(0)));
+        Assert.All(rows, row => Assert.Equal(1L, row.GetInt64(1)));
+    }
+
     [Fact]
     public void OriginalPublicConstructorsRemainCallableByCompiledClients()
     {

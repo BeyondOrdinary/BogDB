@@ -8,6 +8,9 @@ namespace BogDb.Core.Planner.Operator;
 /// </summary>
 public sealed class LogicalNestedLoopJoin : LogicalOperator
 {
+    // The planner compared both scopes. A dropped name in a physical row
+    // must not become an implicit join condition.
+    internal bool DisjointScopes { get; init; }
     public LogicalNestedLoopJoin(LogicalOperator left, LogicalOperator right)
         : base(LogicalOperatorType.LOGICAL_CROSS_PRODUCT, left, right) { }
 

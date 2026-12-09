@@ -19,10 +19,12 @@ namespace BogDb.Core.Processor.Operator;
 /// </summary>
 public sealed class PhysicalCallSubquery : PhysicalOperator
 {
-    internal Planner.Operator.LogicalOperator? CorrelatedPlan { get; init; }
+    internal Planner.Operator.LogicalOperator? PerRowPlan { get; init; }
     internal DynamicYieldExpression[] ExportedWildcards { get; init; } = [];
     private readonly Queue<ExecutionState> _buffered = new();
     private bool _discoveryRegistered;
+    private readonly Dictionary<string, PositionalYieldSchema> _fallbackSchemas = new();
+    private readonly Dictionary<string, (int Width, bool HasFallback)> _invocationWidths = new();
 
     private readonly PhysicalOperator _outerChild;
     private readonly PhysicalOperator _innerRoot;
@@ -32,6 +34,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     private readonly string? _innerQueryText;
     private readonly bool _isCorrelated;
     private readonly bool _runPerOuterRow;
+    private readonly bool _innerQueryWrites;
     private readonly BogDatabase? _database;
 
     private const string ImportParameterPrefix = "__bogdb_call_import_";
@@ -43,6 +46,9 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     private int _currentInnerIdx;
     private ExecutionState? _currentOuterState;
     private bool _outerExhausted;
+    private ExecutionState? _lastOuterInput;
+    private sealed record Invocation(ExecutionState Input, PhysicalOperator Plan, ExecutionContext Context, Projection.PhysicalProjection.PreparedRow? OuterProjection);
+    private readonly Queue<Invocation> _pendingInvocations = new();
 
     public PhysicalCallSubquery(
         PhysicalOperator outerChild,
@@ -63,6 +69,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         _outputColumnNames = outputColumnNames;
         _innerQueryText = innerQueryText;
         _isCorrelated = correlatedVariables.Count > 0;
+        _innerQueryWrites = innerQueryWrites;
         _runPerOuterRow = _isCorrelated || innerQueryWrites;
         _database = database;
     }
@@ -82,7 +89,19 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
                     context.AdvanceYieldSources[slot.VariableName] = () => BufferNext(context);
                 _discoveryRegistered = true;
             }
-            return GetNextPerOuterRow(context);
+            var hasRow = GetNextPerOuterRow(context);
+            foreach (var slot in ExportedWildcards)
+            {
+                var key = slot.VariableName;
+                if (!context.InferredUnionSlots.ContainsKey(key)) continue;
+                var names = context.YieldColumns[key];
+                if (!names.Any(name => context.HasYieldConflict(slot, name))) continue;
+                // A later invocation may replace the fallback names. Only a collision
+                // in the final schema makes this CALL invalid.
+                ResolveInferredNames(context, key);
+                context.RegisterYieldColumns(slot, names);
+            }
+            return hasRow;
         }
         return GetNextNonCorrelated(context);
     }
@@ -144,21 +163,46 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
                 return true;
             }
 
-            if (_currentOuterState != null)
-                context.RestoreState(_currentOuterState);
-            if (_outerExhausted) return false;
-            if (!_outerChild.GetNextTuple(context))
-            {
-                _outerExhausted = true;
-                foreach (var slot in ExportedWildcards)
-                    context.AdvanceYieldSources.Remove(slot.VariableName);
-                return false;
-            }
-
-            _currentOuterState = context.CaptureState();
-            _correlatedInnerResults = ExecuteInnerForOuterRow(context, _currentOuterState);
+            _pendingInvocations.TryDequeue(out var invocation);
+            var input = invocation?.OuterProjection?.Complete() ?? invocation?.Input ?? ReadOuterInput(context);
+            if (input == null) return false;
+            _currentOuterState = input;
+            _correlatedInnerResults = ExecuteInnerForOuterRow(context, input, invocation);
             _currentInnerIdx = 0;
         }
+    }
+
+    private ExecutionState? ReadOuterInput(ExecutionContext context) => ReadOuterInput(context, false, out _);
+
+    private ExecutionState? ReadOuterInput(ExecutionContext context, bool discovering, out Projection.PhysicalProjection.PreparedRow? row)
+    {
+        row = null;
+        if (_outerExhausted)
+        {
+            if (!discovering) _outerChild.FinishDiscovery();
+            return null;
+        }
+        if (_lastOuterInput != null) context.RestoreState(_lastOuterInput);
+        if (discovering)
+        {
+            row = _outerChild.ReadForDiscovery(context, _correlatedVariables);
+            if (row != null) return _lastOuterInput = row.Preview;
+        }
+        else if (_outerChild.GetNextTuple(context))
+            return _lastOuterInput = context.CaptureState();
+
+        _outerExhausted = true;
+        foreach (var slot in ExportedWildcards)
+            context.AdvanceYieldSources.Remove(slot.VariableName);
+        return null;
+    }
+
+    private Invocation CreateInvocation(ExecutionContext context, ExecutionState input, Projection.PhysicalProjection.PreparedRow? projected = null)
+    {
+        var plan = new PlanMapper(_database).MapCallInner(PerRowPlan!, input);
+        var child = context.CreateSubqueryContext(input);
+        child.PerRowExports = ExportedWildcards;
+        return new(input, plan, child, projected);
     }
 
     private bool BufferNext(ExecutionContext context)
@@ -183,10 +227,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         {
             var name = _outputColumnNames[i];
             (context.CurrentScalarBindings ??= new())[name] = row[i];
-            if (inner.CurrentVariableIds?.TryGetValue(name, out var id) == true)
-                (context.CurrentVariableIds ??= new())[name] = id;
-            if (inner.CurrentVariableProperties?.TryGetValue(name, out var props) == true)
-                (context.CurrentVariableProperties ??= new())[name] = props;
+            context.BindProjectedEntity(name, row[i]);
         }
     }
 
@@ -194,18 +235,18 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
     /// Runs the inner query once for one outer row, importing that row's correlated variables.
     /// </summary>
     private List<ExecutionState> ExecuteInnerForOuterRow(
-        ExecutionContext context, ExecutionState outerState)
+        ExecutionContext context, ExecutionState outerState, Invocation? invocation)
     {
-        if (CorrelatedPlan != null)
+        if (PerRowPlan != null)
         {
             // Bindings enter through the importing WITH in each branch. Build-side
             // scans and earlier UNION branches must never replace that input row.
-            var inner = new PlanMapper(_database).MapCallInner(CorrelatedPlan, outerState);
-            var child = context.CreateSubqueryContext(outerState);
+            invocation ??= CreateInvocation(context, outerState);
+            var child = invocation.Context;
             var rows = new List<ExecutionState>();
             try
             {
-                while (inner.GetNextTuple(child))
+                while (invocation.Plan.GetNextTuple(child))
                     rows.Add(child.CaptureState());
             }
             catch (Exception ex)
@@ -215,7 +256,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
 
             foreach (var slot in ExportedWildcards)
                 if (child.YieldColumns.TryGetValue(slot.VariableName, out var columns))
-                    context.RegisterYieldColumns(slot, columns);
+                    ExportYieldColumns(context, slot, columns, child.InferredUnionSlots.GetValueOrDefault(slot.VariableName), rows);
             return rows;
         }
         if (_database == null || string.IsNullOrEmpty(_innerQueryText))
@@ -223,6 +264,93 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
 
         var (queryText, imports) = BuildImportedQuery(outerState, context);
         return ExecuteQueryPipeline(queryText, imports, context);
+    }
+
+    // An empty first UNION arm borrows names from the right for this invocation.
+    // Keep its cells positional until another outer row reveals the first arm's names.
+    private void ExportYieldColumns(ExecutionContext context, DynamicYieldExpression slot, HashSet<string> names,
+        int sourceArm, List<ExecutionState> rows)
+    {
+        var key = slot.VariableName;
+        bool inferred = sourceArm > 0;
+        // Sparse invocations may contribute different field names. Once a UNION
+        // borrows a positional row, its width must fit each individual invocation.
+        if (_invocationWidths.TryGetValue(key, out var previous) && previous.Width != names.Count)
+        {
+            if (inferred || previous.HasFallback)
+                throw new InvalidOperationException("UNION branches must return the same number of columns.");
+            _invocationWidths[key] = (-1, false); // Multiple observed widths cannot fit one fallback.
+        }
+        else _invocationWidths[key] = (names.Count, inferred || previous.HasFallback);
+        if (!inferred)
+        {
+            if (context.InferredUnionSlots.Remove(key))
+                context.YieldColumns[key].Clear();
+            context.RegisterYieldColumns(slot, names);
+            return;
+        }
+
+        if (!context.YieldColumns.TryGetValue(key, out var exported))
+        {
+            context.YieldColumns[key] = exported = new(names, StringComparer.OrdinalIgnoreCase);
+            context.InferredUnionSlots[key] = sourceArm;
+        }
+        else if (context.InferredUnionSlots.TryGetValue(key, out int currentArm) && sourceArm < currentArm)
+        {
+            exported.Clear();
+            exported.UnionWith(names);
+            context.InferredUnionSlots[key] = sourceArm;
+        }
+        if (!_fallbackSchemas.TryGetValue(key, out var schema))
+            _fallbackSchemas[key] = schema = new(() => exported, () => ResolveInferredNames(context, key));
+        if (context.InferredUnionSlots.GetValueOrDefault(key) == sourceArm)
+            exported.UnionWith(names);
+        // Use this invocation's own sparse fields while its arm supplies the names.
+        // If an earlier arm wins, its exported names replace them by position.
+        var rowSchema = new PositionalYieldSchema(
+            () => context.InferredUnionSlots.GetValueOrDefault(key) == sourceArm ? names : schema.Columns,
+            schema.ResolveNames);
+        var ordinal = _outputColumnNames.ToList().IndexOf(key);
+        foreach (var row in rows)
+        {
+            var cells = row.CurrentProjectionRow!;
+            var fields = (IReadOnlyDictionary<string, object?>)cells[ordinal];
+            cells[ordinal] = new PositionalYieldRow(rowSchema, names.Select(name => fields.GetValueOrDefault(name)).ToArray());
+        }
+    }
+
+    private void ResolveInferredNames(ExecutionContext context, string key)
+    {
+        if (!context.InferredUnionSlots.ContainsKey(key) || _outerExhausted) return;
+        // Future matches can depend on earlier writes from either UNION arm.
+        if (_innerQueryWrites)
+        {
+            while (context.InferredUnionSlots.ContainsKey(key) && BufferNext(context)) { }
+            return;
+        }
+        var saved = context.CaptureState();
+        try
+        {
+            while (context.InferredUnionSlots.ContainsKey(key) && ReadOuterInput(context, true, out var projected) is { } input)
+            {
+                var invocation = CreateInvocation(context, input, projected);
+                _pendingInvocations.Enqueue(invocation);
+                invocation.Context.SchemaArmLimit = context.InferredUnionSlots[key] + 1;
+                invocation.Context.RequestedYieldWidths = ExportedWildcards.Select(slot => slot.VariableName)
+                    .Where(context.InferredUnionSlots.ContainsKey).ToDictionary(name => name, name => _invocationWidths[name].Width);
+                invocation.Plan.TryPrepareYieldSchema(invocation.Context, ulong.MaxValue);
+                invocation.Context.RequestedYieldWidths = null;
+                foreach (var slot in ExportedWildcards)
+                {
+                    var name = slot.VariableName;
+                    int sourceArm = invocation.Context.InferredUnionSlots.GetValueOrDefault(name);
+                    if (context.InferredUnionSlots.TryGetValue(name, out int currentArm) && sourceArm <= currentArm &&
+                        invocation.Context.YieldColumns.TryGetValue(name, out var fields))
+                        ExportYieldColumns(context, slot, fields, sourceArm, []);
+                }
+            }
+        }
+        finally { context.RestoreState(saved); }
     }
 
     /// <summary>
@@ -392,5 +520,40 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
 
         context.RestoreState(savedState);
         return results;
+    }
+}
+
+// Start even a branch whose first operator is a graph scan or write in its own scope.
+internal sealed class PhysicalCallBranch(PhysicalOperator child, ExecutionState input, uint id)
+    : PhysicalOperator(child.OperatorType, child, id)
+{
+    internal override int UnionArmCount => child.UnionArmCount;
+    private bool _started;
+    private ExecutionState? _resume;
+
+    private void Start(ExecutionContext context)
+    {
+        if (_started) return;
+        context.RestoreState(input);
+        _started = true;
+    }
+
+    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit)
+    {
+        Start(context);
+        bool prepared = child.TryPrepareYieldSchema(context, rowLimit);
+        _resume = context.CaptureState();
+        return prepared;
+    }
+
+    public override bool GetNextTuple(ExecutionContext context)
+    {
+        Start(context);
+        if (_resume != null)
+        {
+            context.RestoreState(_resume);
+            _resume = null;
+        }
+        return child.GetNextTuple(context);
     }
 }

@@ -40,6 +40,21 @@ public abstract class PhysicalOperator
     /// </summary>
     public abstract bool GetNextTuple(ExecutionContext context);
 
+    // Per-row UNION name discovery follows the first arm to its wildcard source.
+    // A terminal projection can discover names without evaluating its output expressions.
+    internal virtual bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit) => false;
+
+    internal virtual Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required) =>
+        GetNextTuple(context) ? new(context.CaptureState(), null) : null;
+
+    // Called when the consumer reaches the end previously seen by schema lookahead.
+    internal virtual void FinishDiscovery()
+    {
+        foreach (var child in Children) child.FinishDiscovery();
+    }
+
+    internal virtual int UnionArmCount => 1;
+
     public PhysicalOperator GetChild(int index) => Children[index];
 
     public virtual bool IsSource() => Children.Count == 0;

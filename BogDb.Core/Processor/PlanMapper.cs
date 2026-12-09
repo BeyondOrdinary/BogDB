@@ -56,16 +56,22 @@ public sealed class PlanMapper
         // write stages in child-first order while mapping each pipeline.
         var outerStages = _writeStages;
         _writeStages = null;
+        var outerInput = _callInput;
+        if (outerInput != null && root.CallImports != null)
+            _callInput = outerInput.Import(root.CallImports);
         try
         {
             var result = MapOperator(root);
-            return _writeStages == null
-                ? result
-                : new PhysicalWritePipeline(result, _writeStages, GetNextOperatorID());
+            if (_writeStages != null)
+                result = new PhysicalWritePipeline(result, _writeStages, GetNextOperatorID());
+            if (_callInput != null && root.CallImports != null)
+                result = new PhysicalCallBranch(result, _callInput, GetNextOperatorID());
+            return result;
         }
         finally
         {
             _writeStages = outerStages;
+            _callInput = outerInput;
         }
     }
 
@@ -454,14 +460,15 @@ public sealed class PlanMapper
     {
         var left = MapOperator(logicalOperator.GetChild(0));
         var right = MapOperator(logicalOperator.GetChild(1));
-        return new CrossProduct(left, right, GetNextOperatorID());
+        return new CrossProduct(left, right, GetNextOperatorID()) { DisjointScopes = logicalOperator.DisjointScopes };
     }
 
     private PhysicalOperator MapLogicalOptionalJoinToPhysical(LogicalOptionalJoin logicalOperator)
     {
         var left = MapOperator(logicalOperator.GetChild(0));
         var right = MapOperator(logicalOperator.GetChild(1));
-        return new OptionalJoin(left, right, logicalOperator.SharedVariables, GetNextOperatorID());
+        return new OptionalJoin(left, right, logicalOperator.SharedVariables, GetNextOperatorID())
+            { NullableVariables = logicalOperator.NullableVariables.ToHashSet(StringComparer.Ordinal) };
     }
 
     private PhysicalOperator MapLogicalHashJoinToPhysical(LogicalValueJoin logicalOperator)
@@ -525,7 +532,13 @@ public sealed class PlanMapper
     private PhysicalOperator MapLogicalDistinctToPhysical(LogicalOperator logicalOperator)
     {
         var child = MapOperator(logicalOperator.GetChild(0));
-        return new PhysicalDistinct(child, GetNextOperatorID());
+        return new PhysicalDistinct(child, GetNextOperatorID())
+        {
+            WildcardSlots = ((LogicalDistinct)logicalOperator).ProjectionItems?
+                .Select((item, index) => (item, index))
+                .Where(pair => DynamicYieldExpression.IsSlot(pair.item.ColumnName))
+                .Select(pair => pair.index).ToArray() ?? []
+        };
     }
 
     private PhysicalOperator MapLogicalFlattenToPhysical(LogicalOperator logicalOperator)
@@ -628,7 +641,7 @@ public sealed class PlanMapper
             GetNextOperatorID(),
             writes)
         {
-            CorrelatedPlan = logicalOperator.IsCorrelated ? logicalOperator.InnerPlan?.LastOperator : null,
+            PerRowPlan = logicalOperator.IsCorrelated || writes ? logicalOperator.InnerPlan?.LastOperator : null,
             ExportedWildcards = logicalOperator.InnerQuery.GetSingleQuery(0).ReturnClause?.Items
                 .Select(item => item.Expression).OfType<DynamicYieldExpression>().ToArray() ?? []
         };

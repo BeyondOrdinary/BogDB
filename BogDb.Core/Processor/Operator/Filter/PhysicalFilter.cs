@@ -23,9 +23,83 @@ public sealed class PhysicalFilter : PhysicalOperator
         _predicate = predicate;
     }
 
+    private YieldSchemaBuffer? _preparedInput;
+    private Queue<(Projection.PhysicalProjection.PreparedRow Row, bool? Matches)>? _checkedRows;
+
+    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit)
+    {
+        if (rowLimit == ulong.MaxValue)
+        {
+            _preparedInput = YieldSchemaBuffer.PrepareInput(Children[0], context, rowLimit);
+            return true;
+        }
+        if (Children[0] is not Projection.PhysicalProjection projection) return false;
+        var required = new HashSet<string>(StringComparer.Ordinal);
+        Planner.Planner.CollectReferencedVariables(_predicate, required, null);
+        _checkedRows = new();
+        while (rowLimit > 0 && projection.ReadForDiscovery(context, required) is { } row)
+        {
+            if (context.HasRequestedYieldColumns)
+            {
+                _checkedRows.Enqueue((row, null));
+                break;
+            }
+            if (Projection.PhysicalProjection.ReadsExternalState(_predicate, context))
+                context.RestoreState(row.Complete());
+            bool matches = ExpressionExecutionHelper.EvaluatePredicate(_predicate, context);
+            _checkedRows.Enqueue((row, matches));
+            if (matches) rowLimit--;
+        }
+        return true;
+    }
+
+    private List<Projection.PhysicalProjection.PreparedRow> _rejected = new();
+
+    internal override void FinishDiscovery()
+    {
+        CompleteRejected();
+        base.FinishDiscovery();
+    }
+
+    private void CompleteRejected()
+    {
+        foreach (var row in _rejected) row.Complete();
+        _rejected.Clear();
+    }
+
+    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required)
+    {
+        if (_preparedInput != null || _checkedRows != null) return base.ReadForDiscovery(context, required);
+        var dependencies = required.ToHashSet(StringComparer.Ordinal);
+        Planner.Planner.CollectReferencedVariables(_predicate, dependencies, null);
+        while (Children[0].ReadForDiscovery(context, dependencies) is { } row)
+        {
+            if (Projection.PhysicalProjection.ReadsExternalState(_predicate, context))
+            {
+                CompleteRejected();
+                context.RestoreState(row.Complete());
+            }
+            if (ExpressionExecutionHelper.EvaluatePredicate(_predicate, context))
+            {
+                if (_rejected.Count == 0) return row;
+                var preceding = _rejected;
+                _rejected = new();
+                return row.After(() => { foreach (var skipped in preceding) skipped.Complete(); });
+            }
+            if (row.HasPendingValues) _rejected.Add(row);
+        }
+        return null;
+    }
+
     public override bool GetNextTuple(ExecutionContext context)
     {
-        while (Children[0].GetNextTuple(context))
+        CompleteRejected();
+        while (_checkedRows != null && _checkedRows.TryDequeue(out var next))
+        {
+            context.RestoreState(next.Row.Complete());
+            if (next.Matches ?? ExpressionExecutionHelper.EvaluatePredicate(_predicate, context)) return true;
+        }
+        while (_preparedInput?.ReadNext(context) ?? Children[0].GetNextTuple(context))
         {
             if (ExpressionExecutionHelper.EvaluatePredicate(_predicate, context))
             {

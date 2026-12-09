@@ -26,6 +26,7 @@ public sealed class OrderBy : PhysicalOperator
     private readonly IReadOnlyList<Expression> _orderByExpressions;
     private readonly IReadOnlyList<bool> _isAscending;
 
+    private readonly SortStateSerializer _serializer = new();
     private bool _isInitialized;
     private int _currentIndex;
     private List<SortRecord>? _sortedItems;
@@ -47,6 +48,9 @@ public sealed class OrderBy : PhysicalOperator
         _orderByExpressions = orderByExpressions;
         _isAscending = isAscending;
     }
+
+    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit) =>
+        _child.TryPrepareYieldSchema(context, ulong.MaxValue);
 
     public override bool GetNextTuple(ExecutionContext context)
     {
@@ -112,7 +116,7 @@ public sealed class OrderBy : PhysicalOperator
         while (_child.GetNextTuple(context))
         {
             var record = BuildRecord(context);
-            var recordBytes = SortStateSerializer.EstimateRecordSize(record);
+            var recordBytes = _serializer.EstimateRecordSize(record);
             observedRecordCount++;
             observedRecordBytes += recordBytes;
 
@@ -202,7 +206,7 @@ public sealed class OrderBy : PhysicalOperator
         return new SortRecord(keys, context.CaptureState());
     }
 
-    private static void SortAndSpillChunk(
+    private void SortAndSpillChunk(
         List<SortRecord> chunk,
         OrderByComparer comparer,
         List<string> spilledRunPaths,
@@ -219,7 +223,7 @@ public sealed class OrderBy : PhysicalOperator
         writer.Write(chunk.Count);
         foreach (var record in chunk)
         {
-            SortStateSerializer.WriteRecord(writer, record);
+            _serializer.WriteRecord(writer, record);
         }
         writer.Flush();
 
@@ -237,7 +241,7 @@ public sealed class OrderBy : PhysicalOperator
 
         for (var i = 0; i < spilledRunPaths.Count; i++)
         {
-            var reader = new SpilledRunReader(spilledRunPaths[i]);
+            var reader = new SpilledRunReader(spilledRunPaths[i], _serializer);
             _runReaders.Add(reader);
 
             if (reader.TryReadNext(out var first))
@@ -263,13 +267,13 @@ public sealed class OrderBy : PhysicalOperator
         => EstimateSerializedStringSize(value);
 
     internal static long EstimateSerializedRecordSizeForTests(object?[] keys, ExecutionState state)
-        => SortStateSerializer.EstimateRecordSize(new SortRecord(keys, state));
+        => new SortStateSerializer().EstimateRecordSize(new SortRecord(keys, state));
 
     internal static byte[] SerializeRecordForTests(object?[] keys, ExecutionState state)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        SortStateSerializer.WriteRecord(writer, new SortRecord(keys, state));
+        new SortStateSerializer().WriteRecord(writer, new SortRecord(keys, state));
         writer.Flush();
         return stream.ToArray();
     }
@@ -348,8 +352,11 @@ public sealed class OrderBy : PhysicalOperator
         private int _recordsRead;
         private bool _disposed;
 
-        public SpilledRunReader(string path)
+        private readonly SortStateSerializer _serializer;
+
+        public SpilledRunReader(string path, SortStateSerializer serializer)
         {
+            _serializer = serializer;
             _path = path;
             _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.SequentialScan);
             _reader = new BinaryReader(_stream);
@@ -364,7 +371,7 @@ public sealed class OrderBy : PhysicalOperator
                 return false;
             }
 
-            record = SortStateSerializer.ReadRecord(_reader);
+            record = _serializer.ReadRecord(_reader);
             _recordsRead++;
             return true;
         }
@@ -389,8 +396,11 @@ public sealed class OrderBy : PhysicalOperator
         }
     }
 
-    private static class SortStateSerializer
+    private sealed class SortStateSerializer
     {
+        // Spill ordinal cells, retaining one live schema per wildcard for the merge.
+        private readonly List<PositionalYieldSchema> _yieldSchemas = new();
+
         private enum ValueTag : byte
         {
             Null = 0,
@@ -421,9 +431,10 @@ public sealed class OrderBy : PhysicalOperator
             RelRowRef = 25,
             NodeProperties = 26,
             CaseInsensitiveDictionary = 27,
+            PositionalYield = 28,
         }
 
-        public static void WriteRecord(BinaryWriter writer, SortRecord record)
+        public void WriteRecord(BinaryWriter writer, SortRecord record)
         {
             writer.Write(record.Keys.Length);
             foreach (var key in record.Keys)
@@ -434,7 +445,7 @@ public sealed class OrderBy : PhysicalOperator
             WriteExecutionState(writer, record.State);
         }
 
-        public static SortRecord ReadRecord(BinaryReader reader)
+        public SortRecord ReadRecord(BinaryReader reader)
         {
             var keyCount = reader.ReadInt32();
             var keys = new object?[keyCount];
@@ -446,7 +457,7 @@ public sealed class OrderBy : PhysicalOperator
             return new SortRecord(keys, ReadExecutionState(reader));
         }
 
-        public static long EstimateRecordSize(SortRecord record)
+        public long EstimateRecordSize(SortRecord record)
         {
             using var stream = new CountingStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -455,7 +466,7 @@ public sealed class OrderBy : PhysicalOperator
             return stream.BytesWritten;
         }
 
-        private static void WriteExecutionState(BinaryWriter writer, ExecutionState state)
+        private void WriteExecutionState(BinaryWriter writer, ExecutionState state)
         {
             WriteValue(writer, state.CurrentNodeId);
             WriteStringObjectDictionary(writer, state.ParameterBindings);
@@ -468,7 +479,7 @@ public sealed class OrderBy : PhysicalOperator
             WriteSemiMasks(writer, state.SemiMasks);
         }
 
-        private static ExecutionState ReadExecutionState(BinaryReader reader)
+        private ExecutionState ReadExecutionState(BinaryReader reader)
         {
             return new ExecutionState
             {
@@ -484,7 +495,7 @@ public sealed class OrderBy : PhysicalOperator
             };
         }
 
-        private static void WriteSemiMasks(BinaryWriter writer, Dictionary<ulong, HashSet<object>>? semiMasks)
+        private void WriteSemiMasks(BinaryWriter writer, Dictionary<ulong, HashSet<object>>? semiMasks)
         {
             writer.Write(semiMasks != null);
             if (semiMasks == null)
@@ -504,7 +515,7 @@ public sealed class OrderBy : PhysicalOperator
             }
         }
 
-        private static Dictionary<ulong, HashSet<object>>? ReadSemiMasks(BinaryReader reader)
+        private Dictionary<ulong, HashSet<object>>? ReadSemiMasks(BinaryReader reader)
         {
             if (!reader.ReadBoolean())
             {
@@ -527,7 +538,7 @@ public sealed class OrderBy : PhysicalOperator
             return result;
         }
 
-        private static void WriteNestedDictionary(
+        private void WriteNestedDictionary(
             BinaryWriter writer,
             Dictionary<string, Dictionary<string, object>>? value)
         {
@@ -545,7 +556,7 @@ public sealed class OrderBy : PhysicalOperator
             }
         }
 
-        private static Dictionary<string, Dictionary<string, object>>? ReadNestedDictionary(BinaryReader reader)
+        private Dictionary<string, Dictionary<string, object>>? ReadNestedDictionary(BinaryReader reader)
         {
             if (!reader.ReadBoolean())
             {
@@ -562,7 +573,7 @@ public sealed class OrderBy : PhysicalOperator
             return result;
         }
 
-        private static void WriteArray(BinaryWriter writer, object[]? array)
+        private void WriteArray(BinaryWriter writer, object?[]? array)
         {
             writer.Write(array != null);
             if (array == null)
@@ -577,7 +588,7 @@ public sealed class OrderBy : PhysicalOperator
             }
         }
 
-        private static object[]? ReadArray(BinaryReader reader)
+        private object[]? ReadArray(BinaryReader reader)
         {
             if (!reader.ReadBoolean())
             {
@@ -593,7 +604,7 @@ public sealed class OrderBy : PhysicalOperator
             return result;
         }
 
-        private static void WriteStringObjectDictionary(
+        private void WriteStringObjectDictionary(
             BinaryWriter writer,
             IEnumerable<KeyValuePair<string, object?>>? dictionary)
         {
@@ -603,7 +614,9 @@ public sealed class OrderBy : PhysicalOperator
                 return;
             }
 
-            writer.Write(dictionary is Main.NodeProperties node ? node.TableName : string.Empty);
+            var node = dictionary as Main.NodeProperties;
+            writer.Write(node?.TableName ?? string.Empty);
+            if (node != null) WriteValue(writer, node.NodeId);
             var items = new List<KeyValuePair<string, object?>>();
             foreach (var pair in dictionary)
             {
@@ -618,7 +631,7 @@ public sealed class OrderBy : PhysicalOperator
             }
         }
 
-        private static Dictionary<string, object>? ReadStringObjectDictionary(
+        private Dictionary<string, object>? ReadStringObjectDictionary(
             BinaryReader reader,
             bool allowNullValues = true)
         {
@@ -628,10 +641,11 @@ public sealed class OrderBy : PhysicalOperator
             }
 
             string owner = reader.ReadString();
+            var nodeId = owner.Length == 0 ? null : ReadValue(reader);
             var count = reader.ReadInt32();
             var result = owner.Length == 0
                 ? new Dictionary<string, object>(count, StringComparer.Ordinal)
-                : new Main.NodeProperties(owner, count);
+                : new Main.NodeProperties(owner, count) { NodeId = nodeId };
             for (var i = 0; i < count; i++)
             {
                 var key = reader.ReadString();
@@ -641,7 +655,7 @@ public sealed class OrderBy : PhysicalOperator
             return result;
         }
 
-        private static void WriteValue(BinaryWriter writer, object? value)
+        private void WriteValue(BinaryWriter writer, object? value)
         {
             value = NormalizeFallbackValue(value);
 
@@ -740,6 +754,17 @@ public sealed class OrderBy : PhysicalOperator
                     writer.Write((ulong)(uint128 >> 64));
                     writer.Write((ulong)uint128);
                     break;
+                case PositionalYieldRow pending:
+                    int schemaIndex = _yieldSchemas.IndexOf(pending.Schema);
+                    if (schemaIndex < 0)
+                    {
+                        schemaIndex = _yieldSchemas.Count;
+                        _yieldSchemas.Add(pending.Schema);
+                    }
+                    writer.Write((byte)ValueTag.PositionalYield);
+                    writer.Write(schemaIndex);
+                    WriteArray(writer, pending.Cells);
+                    break;
                 case Main.NodeProperties node:
                     writer.Write((byte)ValueTag.NodeProperties);
                     WriteStringObjectDictionary(writer, node);
@@ -796,7 +821,7 @@ public sealed class OrderBy : PhysicalOperator
             }
         }
 
-        private static object? ReadValue(BinaryReader reader)
+        private object? ReadValue(BinaryReader reader)
         {
             return (ValueTag)reader.ReadByte() switch
             {
@@ -823,6 +848,7 @@ public sealed class OrderBy : PhysicalOperator
                 ValueTag.List => ReadList(reader),
                 ValueTag.Dictionary => ReadDictionary(reader, StringComparer.Ordinal),
                 ValueTag.CaseInsensitiveDictionary => ReadDictionary(reader, StringComparer.OrdinalIgnoreCase),
+                ValueTag.PositionalYield => new PositionalYieldRow(_yieldSchemas[reader.ReadInt32()], ReadArray(reader)!),
                 ValueTag.NodeProperties => ReadStringObjectDictionary(reader),
                 ValueTag.RelRowRef => ReadRelRowRef(reader),
                 ValueTag.Relationship => new Main.RelationshipValue(ReadRelRowRef(reader), ReadStringObjectDictionary(reader)!),
@@ -832,7 +858,7 @@ public sealed class OrderBy : PhysicalOperator
             };
         }
 
-        private static void WriteRelRowRef(BinaryWriter writer, Main.RelRowRef row)
+        private void WriteRelRowRef(BinaryWriter writer, Main.RelRowRef row)
         {
             writer.Write(row.TableName);
             writer.Write(row.RowIndex);
@@ -840,10 +866,10 @@ public sealed class OrderBy : PhysicalOperator
             WriteValue(writer, row.EdgeKey.To);
         }
 
-        private static Main.RelRowRef ReadRelRowRef(BinaryReader reader)
+        private Main.RelRowRef ReadRelRowRef(BinaryReader reader)
             => new(reader.ReadString(), reader.ReadInt32(), new Main.EdgeKey(ReadValue(reader)!, ReadValue(reader)!));
 
-        private static List<object?> ReadList(BinaryReader reader)
+        private List<object?> ReadList(BinaryReader reader)
         {
             var count = reader.ReadInt32();
             var result = new List<object?>(count);
@@ -854,7 +880,7 @@ public sealed class OrderBy : PhysicalOperator
             return result;
         }
 
-        private static Dictionary<string, object?> ReadDictionary(BinaryReader reader, StringComparer comparer)
+        private Dictionary<string, object?> ReadDictionary(BinaryReader reader, StringComparer comparer)
         {
             var count = reader.ReadInt32();
             var result = new Dictionary<string, object?>(count, comparer);

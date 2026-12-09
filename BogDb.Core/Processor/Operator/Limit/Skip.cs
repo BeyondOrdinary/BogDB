@@ -30,7 +30,7 @@ public sealed class Skip : PhysicalOperator
         _currentSkipped = 0;
     }
 
-    public override bool GetNextTuple(ExecutionContext context)
+    private void EvaluateSkip(ExecutionContext context)
     {
         if (!_isEvaluated)
         {
@@ -40,7 +40,29 @@ public sealed class Skip : PhysicalOperator
             _skipNumber = count > 0 ? (ulong)count : 0;
             _isEvaluated = true;
         }
+    }
 
+    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit)
+    {
+        EvaluateSkip(context);
+        ulong count = rowLimit + Math.Min(_skipNumber, ulong.MaxValue - rowLimit);
+        return _child.TryPrepareYieldSchema(context, count);
+    }
+
+    internal override Projection.PhysicalProjection.PreparedRow? ReadForDiscovery(ExecutionContext context, IReadOnlyCollection<string> required)
+    {
+        if (!SkipInput(context)) return null;
+        return _child.ReadForDiscovery(context, required);
+    }
+
+    public override bool GetNextTuple(ExecutionContext context)
+    {
+        return SkipInput(context) && _child.GetNextTuple(context);
+    }
+
+    private bool SkipInput(ExecutionContext context)
+    {
+        EvaluateSkip(context);
         while (_currentSkipped < _skipNumber)
         {
             if (!_child.GetNextTuple(context))
@@ -50,6 +72,6 @@ public sealed class Skip : PhysicalOperator
             _currentSkipped++;
         }
 
-        return _child.GetNextTuple(context);
+        return true;
     }
 }

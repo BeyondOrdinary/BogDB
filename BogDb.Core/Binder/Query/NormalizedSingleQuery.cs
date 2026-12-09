@@ -8,6 +8,7 @@ namespace BogDb.Core.Binder;
 /// </summary>
 public class NormalizedSingleQuery
 {
+    internal IReadOnlySet<string>? CallImports { get; set; }
     private readonly List<BoundQueryClause> _clauses = new();
     internal IReadOnlyList<BoundQueryClause> Clauses => _clauses;
     public BoundReturnClause? ReturnClause { get; private set; }
