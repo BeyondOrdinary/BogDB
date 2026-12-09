@@ -25,7 +25,8 @@ public enum TransactionType : byte
 /// </summary>
 public sealed class Transaction 
 {
-    internal bool IsAutoCommit { get; set; }
+    /// <summary>True for an implicit single-statement transaction.</summary>
+    public bool IsAutoCommit { get; internal set; }
     internal const string CatalogTransactionError = "DDL is not allowed inside an explicit transaction. Run it as a separate statement outside the transaction.";
 
     internal void GuardCatalogMutation()

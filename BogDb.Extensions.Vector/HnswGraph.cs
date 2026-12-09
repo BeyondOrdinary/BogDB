@@ -186,9 +186,28 @@ internal sealed class HnswGraph
 
     // ── Persistence ──────────────────────────────────────────────────────────
 
-    /// <summary>Builds a node-id → external-id map for the registry from the current node set.</summary>
-    public Dictionary<int, object?> BuildNodeIdMap()
-        => _nodes.ToDictionary(kv => kv.Key, kv => kv.Value.ExternalId);
+    // Validate derived postings when pairing a persisted graph with authoritative MVCC rows.
+    internal bool TryShareRestoredVectors(List<IndexedVector> rows)
+    {
+        if (rows.Count != _nodes.Count - _deleted.Count) return false;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (!_externalToNodeIds.TryGetValue(row.Id, out var ids)) return false;
+            float[]? match = null;
+            foreach (int id in ids)
+            {
+                if (_deleted.Contains(id)) continue;
+                var vector = _nodes[id].Vector;
+                if (!vector.AsSpan().SequenceEqual(row.Values)) continue;
+                match = vector;
+                break;
+            }
+            if (match == null) return false;
+            rows[i] = row with { Values = match };
+        }
+        return true;
+    }
 
     /// <summary>
     /// Serializes the full graph (nodes, vectors, per-layer adjacency, external ids, tombstones, entry

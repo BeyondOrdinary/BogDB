@@ -9,6 +9,19 @@ namespace BogDb.Extensions.Vector
     /// </summary>
     public static class SimilaritySearch
     {
+        // Same SIMD and tail accumulation order as CosineSimilarity for snapshot bounds.
+        internal static float Dot(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+        {
+            var lanes = Vector<float>.Zero;
+            int width = Vector<float>.Count, i = 0;
+            for (; i <= left.Length - width; i += width)
+                lanes += new Vector<float>(left.Slice(i)) * new Vector<float>(right.Slice(i));
+            float sum = 0;
+            for (int j = 0; j < width; j++) sum += lanes[j];
+            for (; i < left.Length; i++) sum += left[i] * right[i];
+            return sum;
+        }
+
         public static float CosineSimilarity(ReadOnlySpan<float> vectorA, ReadOnlySpan<float> vectorB)
         {
             if (vectorA.Length != vectorB.Length)
