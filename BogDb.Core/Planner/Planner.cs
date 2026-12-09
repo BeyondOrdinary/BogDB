@@ -947,7 +947,7 @@ public sealed class Planner
     /// Collects the variables an expression reads. Names bound inside it (lambda parameters,
     /// quantifier variables) are excluded. Subquery imports also make the enclosing MATCH correlated.
     /// </summary>
-    private static void CollectReferencedVariables(Expression expression, HashSet<string> names, HashSet<string>? locals)
+    internal static void CollectReferencedVariables(Expression expression, HashSet<string> names, HashSet<string>? locals)
     {
         void Add(string? name)
         {
@@ -962,6 +962,8 @@ public sealed class Planner
                     if (subquery.OuterScope.Contains(name))
                         Add(name);
                 break;
+            case ProjectedColumnExpression:
+                break; // ORDER BY reads the projection slot.
             case VariableExpression variable:
                 Add(variable.VariableName);
                 break;

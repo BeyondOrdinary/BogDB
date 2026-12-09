@@ -18,6 +18,7 @@ namespace BogDb.Core.Binder;
 public class Binder
 {
     public BinderScope Scope { get; }
+    internal bool RequiresDeclaredYield { get; set; }
     public ExpressionBinder ExpressionBinder { get; }
 
     private readonly Catalog.Catalog _catalog;
@@ -230,7 +231,7 @@ public class Binder
     public BoundRegularQuery BindQuery(RegularQuery query)
         => BindQuery(query, preserveInitialScope: false);
 
-    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope, bool requireImportingWith = false)
+    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope, HashSet<string>? callImports = null)
     {
         var bound = new BoundRegularQuery();
         bound.SetIsProfile(query.GetIsProfile());
@@ -238,24 +239,45 @@ public class Binder
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
         {
             var single = query.GetSingleQuery(i);
-            if (imports != null && ((!requireImportingWith && i == 0) || single.Clauses.FirstOrDefault() is WithClause))
+            if (imports != null && ((callImports == null && i == 0) || single.Clauses.FirstOrDefault() is WithClause))
                 Scope.Restore(imports);
             else
                 Scope.Clear();
-            var normalizedSingle = BindSingleQuery(single);
-            bound.AddSingleQuery(normalizedSingle, i > 0 && query.GetIsUnionAll(i - 1));
+            var enclosingRestriction = RequiresDeclaredYield;
+            try
+            {
+                RequiresDeclaredYield |= query.GetNumSingleQueries() > 1;
+                var branch = BindSingleQuery(single, callImports);
+                bound.AddSingleQuery(branch, i > 0 && query.GetIsUnionAll(i - 1));
+            }
+            finally
+            {
+                RequiresDeclaredYield = enclosingRestriction;
+            }
         }
         return bound;
     }
 
-    private NormalizedSingleQuery BindSingleQuery(SingleQuery singleQuery)
+    private NormalizedSingleQuery BindSingleQuery(SingleQuery singleQuery, HashSet<string>? callImports)
     {
         var normalized = new NormalizedSingleQuery();
 
         foreach (var clause in singleQuery.Clauses)
         {
             if (clause is ReadingClause reading)
-                normalized.AddReadingClause(BindReadingClause(reading));
+            {
+                var bound = BindReadingClause(reading);
+                if (callImports != null && normalized.Clauses.Count == 0 && bound is BoundWithClause leading)
+                {
+                    // The importing WITH can read an outer value inside an expression or sort key.
+                    foreach (var item in leading.ProjectionBody.ProjectionItems)
+                        Planner.Planner.CollectReferencedVariables(item.Expression, callImports, null);
+                    foreach (var item in leading.ProjectionBody.OrderByElements)
+                        Planner.Planner.CollectReferencedVariables(item.Expression, callImports, null);
+                    RequiresDeclaredYield |= callImports.Count > 0;
+                }
+                normalized.AddReadingClause(bound);
+            }
             else if (clause is UpdatingClause updating)
                 normalized.AddUpdatingClause(BindUpdatingClause(updating));
         }
@@ -263,6 +285,9 @@ public class Binder
         if (singleQuery.HasReturnClause())
         {
             var boundReturn = BindReturnClause(singleQuery.GetReturnClause());
+            if (RequiresDeclaredYield && boundReturn.Items.Any(item => item.Expression is DynamicYieldExpression))
+                throw new InvalidOperationException("An imported wildcard has no declared columns. " +
+                    "Use an explicit YIELD list on the source function or return named columns.");
             normalized.SetReturnClause(boundReturn);
         }
 
@@ -299,6 +324,9 @@ public class Binder
             yields = columns.Select(column => new ParsedVariableExpression(column, column));
         else if (projectAll)
         {
+            if (RequiresDeclaredYield)
+                throw new InvalidOperationException($"Table function {functionName} has no declared columns. " +
+                    "Use an explicit YIELD list (for example, YIELD a, b) in UNION or a correlated CALL subquery.");
             var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName));
             outVars.Add(slot);
             Scope.AddExpression(slot.VariableName, slot);
@@ -381,38 +409,8 @@ public class Binder
 
     private BoundCallSubquery BindCallSubquery(ParsedCallSubquery callSubquery)
     {
-        // Save the current outer scope so we can detect correlation
-        var outerScopeNames = new HashSet<string>(Scope.GetAllNames(), StringComparer.OrdinalIgnoreCase);
-
-        // Each UNION branch can import enclosing variables through its leading WITH.
-        var correlatedVars = new List<string>();
-        var correlatedVarInfos = new List<CorrelatedVarInfo>();
         var innerQuery = callSubquery.InnerQuery;
-
-        for (int branch = 0; branch < innerQuery.GetNumSingleQueries(); branch++)
-        {
-            var single = innerQuery.GetSingleQuery(branch);
-            if (single.Clauses.FirstOrDefault() is WithClause leadingWith)
-            {
-                // The leading WITH clause imports outer variables
-                foreach (var expr in leadingWith.ProjectionBody.ProjectionExpressions)
-                {
-                    IEnumerable<string> imports = expr switch
-                    {
-                        ParsedStarExpression => outerScopeNames,
-                        ParsedVariableExpression variable when outerScopeNames.Contains(variable.VariableName) ||
-                            outerScopeNames.Any(DynamicYieldExpression.IsSlot) => [variable.VariableName],
-                        _ => []
-                    };
-                    foreach (var name in imports)
-                    {
-                        if (correlatedVars.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-                        correlatedVars.Add(name);
-                        correlatedVarInfos.Add(ResolveCorrelatedVarInfo(name));
-                    }
-                }
-            }
-        }
+        var imports = new HashSet<string>(StringComparer.Ordinal);
 
         // Bind the inner query starting from the outer scope (for correlated access), then put
         // the outer scope back: the subquery's own WITH/RETURN clauses reshape the scope while
@@ -421,12 +419,15 @@ public class Binder
         BoundRegularQuery boundInner;
         try
         {
-            boundInner = BindQuery(innerQuery, preserveInitialScope: true, requireImportingWith: true);
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true, callImports: imports);
         }
         finally
         {
             Scope.Restore(outerScope);
         }
+
+        var correlatedVars = imports.ToList();
+        var correlatedVarInfos = correlatedVars.Select(ResolveCorrelatedVarInfo).ToList();
 
         // Collect output column names from the inner query's RETURN clause
         var outputColumnNames = new List<string>();

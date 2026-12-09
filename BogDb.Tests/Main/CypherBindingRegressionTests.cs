@@ -117,20 +117,94 @@ public sealed class CypherBindingRegressionTests : IDisposable
         }
     }
 
-    [Fact]
-    public void WildcardUnionAlignsScalarAndInferredColumnsByPosition()
+    [Theory]
+    [InlineData("CALL one() YIELD * RETURN * UNION RETURN 1")]
+    [InlineData("RETURN 1 UNION ALL CALL one() YIELD * RETURN *")]
+    [InlineData("CALL one() RETURN * LIMIT 0 UNION ALL RETURN 1")]
+    [InlineData("RETURN 0 LIMIT 0 UNION ALL RETURN 1 UNION ALL CALL one() WITH * RETURN *")]
+    [InlineData("UNWIND [] AS k CALL { WITH k CALL one() YIELD * RETURN v } RETURN v")]
+    [InlineData("WITH 1 AS k CALL { WITH k+1 AS arg CALL one() YIELD * RETURN v } RETURN v")]
+    [InlineData("WITH 1 AS k CALL { WITH 1 AS x ORDER BY k CALL one() YIELD * RETURN v } RETURN v")]
+    [InlineData("WITH 1 AS k CALL { WITH k WITH 1 AS local CALL one() YIELD * RETURN v } RETURN v")]
+    [InlineData("CALL { CALL one() YIELD * RETURN v } RETURN v UNION ALL RETURN 1")]
+    public void UndeclaredYieldIsRejectedDuringBinding(string query)
     {
+        var one = new FunctionRows("one", _ => new() { ["v"] = 1L });
+        _db.FunctionRegistry.Register(one);
+        using var prepared = _conn.Prepare(query);
+        Assert.False(prepared.IsSuccess);
+        Assert.Contains("Table function one has no declared columns", prepared.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("YIELD a, b", prepared.ErrorMessage);
+        Assert.False(_conn.Query(query).IsSuccess);
+        Assert.Equal(0, one.Invocations);
+    }
+
+    [Fact]
+    public void InvalidWildcardInLaterUnionArmPreventsEarlierWrites()
+    {
+        Run("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
         _db.FunctionRegistry.Register(new DynamicRows());
-        _db.FunctionRegistry.Register(new FunctionRows("other_rows", _ => new() { ["x"] = 7L, ["y"] = 8L }));
-        const string dyn = "CALL dynamic_rows() YIELD * RETURN *";
-        var result = Run(dyn + " UNION ALL RETURN 9 AS a, 10 AS b UNION ALL CALL other_rows() YIELD * RETURN *");
-        Assert.Equal(new[] { "v", "extra" }, result.ColumnNames);
-        Assert.Equal(new object?[] { 1L, 2L, 9L, 7L }, result.Select(r => r.GetValue(0)));
-        Assert.Equal(new object?[] { null, 3L, 10L, 8L }, result.Select(r => r.GetValue(1)));
-        Assert.Equal(2, Run(dyn + " UNION RETURN 2 AS v, 3 AS extra").Count());
-        Assert.Equal(3, Run("RETURN 0 AS a, 0 AS b UNION ALL " + dyn).Count());
-        Assert.False(_conn.Query(dyn + " UNION ALL RETURN 9 AS a").IsSuccess);
-        Assert.Equal(new[] { "a", "b" }, Run(dyn + " LIMIT 0 UNION ALL RETURN 1 AS a, 2 AS b").ColumnNames);
+        var result = _conn.Query("CREATE (p:P {id:1}) RETURN p.id UNION ALL CALL dynamic_rows() YIELD * RETURN v");
+        Assert.Contains("explicit YIELD", result.ErrorMessage);
+        Assert.Empty(Run("MATCH (p:P) RETURN p"));
+    }
+
+    [Theory]
+    [InlineData("CALL { CALL one() YIELD * RETURN * } RETURN v")]
+    [InlineData("WITH 9 AS k CALL { WITH 1 AS arg ORDER BY arg CALL one() YIELD * RETURN v } RETURN v")]
+    [InlineData("WITH 9 AS k CALL { WITH k RETURN k AS x } CALL one() YIELD * RETURN v")]
+    public void UncorrelatedCallsCanStillInferYield(string query)
+    {
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 7L }));
+        Assert.Equal(7L, Assert.Single(Run(query)).GetValue(0));
+    }
+
+    [Theory]
+    [InlineData("CALL one() YIELD * CALL { WITH * RETURN * UNION ALL RETURN 1 } RETURN *")]
+    [InlineData("CALL one() YIELD * CALL { WITH * RETURN * } RETURN *")]
+    public void ImportedRuntimeWidthCannotBeExportedFromRestrictedSubquery(string query)
+    {
+        var one = new FunctionRows("one", _ => new() { ["v"] = 1L });
+        _db.FunctionRegistry.Register(one);
+        using var prepared = _conn.Prepare(query);
+        Assert.False(prepared.IsSuccess);
+        Assert.Contains("explicit YIELD", prepared.ErrorMessage);
+        Assert.Equal(0, one.Invocations);
+    }
+
+    private sealed class DeclaredRows : ITableFunction
+    {
+        public string Name => "declared_rows";
+        public IReadOnlyList<(string Name, string Type)> Schema => [("v", "INT64")];
+        public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+        {
+            yield return new() { ["v"] = 4L };
+        }
+    }
+
+    [Fact]
+    public void DeclaredWildcardAndExplicitAliasesProvideStableUnionColumns()
+    {
+        _db.FunctionRegistry.Register(new DeclaredRows());
+        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["other"] = 7L }));
+        const string left = "CALL declared_rows() YIELD * RETURN *";
+        const string right = " UNION ALL CALL one() YIELD other AS x WHERE x > 5 RETURN x";
+        var rows = Run(left + right);
+        Assert.Equal(new[] { "v" }, rows.ColumnNames);
+        Assert.Equal(new object[] { 4L, 7L }, rows.Select(r => r.GetValue(0)));
+        var emptyFirst = Run(left + " LIMIT 0" + right);
+        Assert.Equal(new[] { "v" }, emptyFirst.ColumnNames);
+        Assert.Equal(7L, Assert.Single(emptyFirst).GetValue(0));
+    }
+
+    [Fact]
+    public void CorrelatedCallsCanUseDeclaredWildcardAndExplicitYieldWithComputedImports()
+    {
+        _db.FunctionRegistry.Register(new DeclaredRows());
+        _db.FunctionRegistry.Register(new FunctionRows("echo_arg", args => new() { ["v"] = args[0] }));
+        var rows = Run("UNWIND [1,2] AS k CALL { WITH k+1 AS arg CALL declared_rows() YIELD * " +
+            "CALL echo_arg(arg+v) YIELD v AS total WHERE total>0 RETURN total } RETURN total");
+        Assert.Equal(new object[] { 6L, 7L }, rows.Select(r => r.GetValue(0)));
     }
 
     [Fact]
@@ -183,63 +257,6 @@ public sealed class CypherBindingRegressionTests : IDisposable
         Assert.False(result.IsSuccess);
         Assert.Contains("already exists in scope", result.ErrorMessage);
         Run("CALL dynamic_rows() YIELD * WITH 1 AS k UNWIND [9] AS V RETURN V");
-    }
-
-    private sealed class NoRows : ITableFunction
-    {
-        public string Name => "no_rows";
-        public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args) => [];
-    }
-
-    [Fact]
-    public void UnionDistinguishesAnUnobservedSchemaFromAnEmptyDictionary()
-    {
-        _db.FunctionRegistry.Register(new NoRows());
-        _db.FunctionRegistry.Register(new FunctionRows("empty_map", _ => new()));
-        const string rest = " YIELD * RETURN * UNION ALL RETURN 5 AS v";
-        var result = Run("CALL no_rows()" + rest);
-        Assert.Equal(new[] { "v" }, result.ColumnNames);
-        Assert.Equal(5L, Assert.Single(result).GetValue(0));
-        Assert.Contains("same number of columns", _conn.Query("CALL empty_map()" + rest).ErrorMessage);
-    }
-
-    [Fact]
-    public void EmptyUnionBranchesPreserveNamesAndValidateKnownWidths()
-    {
-        _db.FunctionRegistry.Register(new DynamicRows());
-        const string left = "CALL dynamic_rows() YIELD * RETURN *";
-        const string empty = left + " LIMIT 0 UNION ALL RETURN 5 AS first LIMIT 0";
-        var result = Run(empty);
-        Assert.Empty(result);
-        Assert.Equal(new[] { "first" }, result.ColumnNames);
-        var chained = Run(empty + " UNION ALL RETURN 6 AS last");
-        Assert.Equal(new[] { "first" }, chained.ColumnNames);
-        Assert.Equal(6L, Assert.Single(chained).GetValue(0));
-        Assert.Contains("same number of columns", _conn.Query(left + " UNION ALL RETURN 5 AS first LIMIT 0").ErrorMessage);
-        Assert.Contains("same number of columns", _conn.Query(
-            "RETURN 5 AS first UNION ALL CALL dynamic_rows() YIELD * WHERE v=0 RETURN *").ErrorMessage);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void UnionAlignsImplicitAndExplicitTableFunctionColumns(bool implicitFirst)
-    {
-        _db.FunctionRegistry.Register(new DynamicRows());
-        const string implicitCall = "CALL dynamic_rows() RETURN *";
-        const string explicitCall = "CALL dynamic_rows() YIELD * RETURN *";
-        var result = Run(implicitFirst ? implicitCall + " UNION ALL " + explicitCall : explicitCall + " UNION ALL " + implicitCall);
-        Assert.Equal(new[] { "v", "extra" }, result.ColumnNames);
-        Assert.Equal(new object?[] { null, 3L, null, 3L }, result.Select(row => row.GetValue(1)));
-    }
-
-    [Fact]
-    public void UnionInferredNameCannotBeReusedByAnExplicitAlias()
-    {
-        _db.FunctionRegistry.Register(new DynamicRows());
-        var result = _conn.Query("CALL { CALL dynamic_rows() YIELD * RETURN * LIMIT 0 UNION ALL RETURN 7 AS u } " +
-            "CALL dynamic_rows() YIELD v AS u RETURN u");
-        Assert.Contains("already exists in scope", result.ErrorMessage);
     }
 
     [Theory]
@@ -346,13 +363,13 @@ public sealed class CypherBindingRegressionTests : IDisposable
     }
 
     [Fact]
-    public void EmptyUnionFallbackIsLocalToItsCorrelatedInvocation()
+    public void ExplicitUnionOutputsAreLocalToEachCorrelatedInvocation()
     {
         _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 8L }));
         _db.FunctionRegistry.Register(new FunctionRows("outer_row", _ => new() { ["tag"] = 1L }));
         // On k=1 the call is never invoked. On k=2 it supplies a differently named field.
         var rows = Run("UNWIND [1,2] AS k CALL outer_row() YIELD * CALL { WITH * " +
-            "WITH k AS arg WHERE arg=2 CALL one() YIELD * RETURN * " +
+            "WITH k AS arg WHERE arg=2 CALL one() YIELD v RETURN * " +
             "UNION ALL RETURN 42 AS n, 99 AS filler } RETURN k,arg");
         Assert.Equal(new object[] { 1L, 2L, 2L }, rows.Select(r => r.GetValue(0)));
         Assert.Equal(new object[] { 42L, 2L, 42L }, rows.Select(r => r.GetValue(1)));
@@ -361,42 +378,27 @@ public sealed class CypherBindingRegressionTests : IDisposable
     [Theory]
     [InlineData("a", 1L, null)]
     [InlineData("b", null, 2L)]
-    public void CorrelatedCallExportsSparseFieldsForNamedProjection(string field, long? first, long? second)
+    public void CorrelatedCallExportsExplicitNullableFields(string field, long? first, long? second)
     {
-        var sparse = new FunctionRows("sparse", args => new() { [Equals(args[0], 1L) ? "a" : "b"] = args[0] });
+        var sparse = new FunctionRows("sparse", args => new()
+        {
+            ["a"] = Equals(args[0], 1L) ? args[0] : null,
+            ["b"] = Equals(args[0], 2L) ? args[0] : null
+        });
         _db.FunctionRegistry.Register(sparse);
-        var rows = Run($"UNWIND [1,2] AS k CALL {{ WITH k AS arg CALL sparse(arg) YIELD * RETURN * }} RETURN {field}");
+        var rows = Run($"UNWIND [1,2] AS k CALL {{ WITH k AS arg CALL sparse(arg) YIELD a,b RETURN * }} RETURN {field}");
         Assert.Equal(new object?[] { first, second }, rows.Select(r => r.GetValue(0)));
         Assert.Equal(2, sparse.Invocations);
     }
 
     [Fact]
-    public void CorrelatedCallExportReservesItsInferredColumnNames()
+    public void CorrelatedCallExportReservesItsExplicitColumnNames()
     {
         _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 1L }));
         _db.FunctionRegistry.Register(new FunctionRows("other", _ => new() { ["y"] = 3L }));
-        var result = _conn.Query("UNWIND [1,2] AS k CALL { WITH k AS arg CALL one() YIELD * RETURN * } " +
+        var result = _conn.Query("UNWIND [1,2] AS k CALL { WITH k AS arg CALL one() YIELD v RETURN * } " +
             "CALL other() YIELD y AS v RETURN v");
         Assert.Contains("Variable v already exists in scope", result.ErrorMessage);
-    }
-
-    [Fact]
-    public void ImplicitColumnsSurviveWithStarInUnion()
-    {
-        _db.FunctionRegistry.Register(new FunctionRows("one", _ => new() { ["v"] = 5L }));
-        var rows = Run("CALL one() WITH * RETURN * UNION ALL CALL one() YIELD * RETURN *");
-        Assert.Equal(new[] { "v" }, rows.ColumnNames);
-        Assert.Equal(new object[] { 5L, 5L }, rows.Select(r => r.GetValue(0)));
-    }
-
-    [Fact]
-    public void ChainedUnionRetainsTheMinimumWidthOfAnEmptyBranch()
-    {
-        _db.FunctionRegistry.Register(new NoRows());
-        const string chain = "CALL no_rows() YIELD * RETURN * UNION ALL " +
-            "WITH 2 AS a,3 AS b CALL no_rows() YIELD * RETURN * UNION ALL ";
-        Assert.Contains("same number of columns", _conn.Query(chain + "RETURN 7 AS z").ErrorMessage);
-        Assert.Single(Run(chain + "RETURN 7 AS z, 8 AS w"));
     }
 
     [Fact]
