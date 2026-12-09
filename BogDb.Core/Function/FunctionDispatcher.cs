@@ -16,11 +16,6 @@ internal static class FunctionDispatcher
     private static readonly Dictionary<string, Func<object?[], object?>> _funcs
         = new(StringComparer.OrdinalIgnoreCase);
 
-    // Classify implementations so a later registration replacing a built-in does
-    // not inherit its purity. Database-specific overrides are checked at execution.
-    private static readonly HashSet<Func<object?[], object?>> _pureFunctions = new();
-    internal static bool IsPure(string name) => _funcs.TryGetValue(name, out var fn) && _pureFunctions.Contains(fn);
-
     private static bool _registered;
     private static readonly object _lock = new();
 
@@ -36,16 +31,10 @@ internal static class FunctionDispatcher
             Arithmetic.ArithmeticFunctions.Register(_funcs);
             BogDbMath.MathFunctions.Register(_funcs);
             String.StringFunctions.Register(_funcs);
-            _pureFunctions.UnionWith(_funcs.Values);
-            _pureFunctions.Remove(_funcs["setseed"]);
             Date.DateFunctions.Register(_funcs);
             List.ListFunctions.Register(_funcs);
-            _pureFunctions.Add(_funcs["list_contains"]);
             List.SubscriptFunctions.Register(_funcs);
-            var casts = new Dictionary<string, Func<object?[], object?>>(StringComparer.OrdinalIgnoreCase);
-            Cast.CastFunctions.Register(casts);
-            foreach (var (name, cast) in casts) _funcs[name] = cast;
-            _pureFunctions.UnionWith(casts.Values);
+            Cast.CastFunctions.Register(_funcs);
             Utility.UtilityFunctions.Register(_funcs);
             Blob.BlobFunctions.Register(_funcs);
             Map.MapFunctions.Register(_funcs);

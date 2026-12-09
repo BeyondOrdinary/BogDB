@@ -768,7 +768,10 @@ SkipConstantFold:
     {
         // BogDb bindings enforce scoping parameters
         // Binding a subquery creates an independent compilation context natively over the AST.
-        var subqueryBinder = new Binder(_queryBinder.Catalog, null, null, _queryBinder.Database);
+        var subqueryBinder = new Binder(_queryBinder.Catalog, null, null, _queryBinder.Database)
+        {
+            RequiresDeclaredYield = _queryBinder.RequiresDeclaredYield
+        };
         // Propagate the parent's scoped variables so the subquery can reference them
         foreach (var (key, expr) in _queryBinder.Scope.GetAllExpressions())
         {

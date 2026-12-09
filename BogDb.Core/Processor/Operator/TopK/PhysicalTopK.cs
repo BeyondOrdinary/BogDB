@@ -40,15 +40,6 @@ public sealed class PhysicalTopK : PhysicalOperator
         _limitExpression    = limitExpression;
     }
 
-    private long? _limit;
-    private long GetLimit(ExecutionContext context) =>
-        _limit ??= TypeCoercionHelper.ToInt64(ExpressionExecutionHelper.Evaluate(_limitExpression, context));
-
-    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit)
-    {
-        return GetLimit(context) <= 0 || Children[0].TryPrepareYieldSchema(context, ulong.MaxValue);
-    }
-
     public override bool GetNextTuple(ExecutionContext context)
     {
         if (!_initialized)
@@ -57,7 +48,8 @@ public sealed class PhysicalTopK : PhysicalOperator
             _currentIndex = 0;
 
             // Evaluate the LIMIT expression to determine K.
-            long k = GetLimit(context);
+            long k = TypeCoercionHelper.ToInt64(
+                ExpressionExecutionHelper.Evaluate(_limitExpression, context));
             if (k <= 0)
             {
                 _topK = new List<(object?[], ExecutionState)>();

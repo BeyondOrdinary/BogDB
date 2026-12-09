@@ -59,17 +59,6 @@ public sealed class PhysicalAggregate : PhysicalOperator
         uint id)
         : this(allItems, Array.Empty<BoundProjectionItem>(), child, id) { }
 
-    private YieldSchemaBuffer? _preparedInput;
-
-    internal override bool TryPrepareYieldSchema(ExecutionContext context, ulong rowLimit)
-    {
-        _preparedInput = YieldSchemaBuffer.PrepareInput(Children[0], context, ulong.MaxValue);
-        return true;
-    }
-
-    private bool ReadInput(ExecutionContext context) =>
-        _preparedInput?.ReadNext(context) ?? Children[0].GetNextTuple(context);
-
     public override bool GetNextTuple(ExecutionContext context)
     {
         if (!_exhausted)
@@ -136,7 +125,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
     private List<AggregateRow> BuildGlobalAggregate(ExecutionContext context)
     {
         var state = new GroupState(_items.Count);
-        while (ReadInput(context))
+        while (Children[0].GetNextTuple(context))
             AccumulateRow(context, state, _items);
 
         // A global aggregate has no group keys, so nothing stays bound.
@@ -151,7 +140,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
         var groups   = new Dictionary<GroupKey, GroupState>();
         var keyOrder = new List<GroupKey>(); // insertion order
 
-        while (ReadInput(context))
+        while (Children[0].GetNextTuple(context))
         {
             // Evaluate each group-key expression into a composite key with structural (Cypher) equality —
             // not a string form, which collapsed type-distinct keys such as long 1 and string '1'.
@@ -159,8 +148,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
             for (int k = 0; k < _keyItems.Count; k++)
                 keyVals[k] = TypeCoercionHelper.Normalize(
                     ExpressionExecutionHelper.Evaluate(_keyItems[k].Expression, context));
-            var key = new GroupKey(keyVals.Select((value, i) => _keyItems[i].Expression is DynamicYieldExpression
-                ? YieldProjection.GroupKey(value) : value).ToArray());
+            var key = new GroupKey(keyVals);
 
             if (!groups.TryGetValue(key, out var state))
             {
@@ -239,10 +227,10 @@ public sealed class PhysicalAggregate : PhysicalOperator
 
             var name = ve.VariableName;
             if (context.CurrentVariableIds != null && context.CurrentVariableIds.TryGetValue(name, out var id))
-                (state.CarriedIds ??= new Dictionary<string, object>())[item.ColumnName] = id;
+                (state.CarriedIds ??= new Dictionary<string, object>())[name] = id;
             if (context.CurrentVariableProperties != null &&
                 context.CurrentVariableProperties.TryGetValue(name, out var props))
-                (state.CarriedProps ??= new Dictionary<string, Dictionary<string, object>>())[item.ColumnName] = props;
+                (state.CarriedProps ??= new Dictionary<string, Dictionary<string, object>>())[name] = props;
         }
     }
 

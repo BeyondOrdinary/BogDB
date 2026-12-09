@@ -152,12 +152,6 @@ public sealed class Planner
             var next = PlanSingleQuery(query.GetSingleQuery(i), preBoundVariables);
             var leftColumns = query.GetSingleQuery(0).ReturnClause?.Items;
             var rightColumns = query.GetSingleQuery(i).ReturnClause?.Items;
-            if ((leftColumns == null) != (rightColumns == null))
-                throw new InvalidOperationException("UNION branches must return the same number of columns.");
-            if (leftColumns != null && rightColumns != null &&
-                !leftColumns.Concat(rightColumns).Any(item => DynamicYieldExpression.IsSlot(item.ColumnName)) &&
-                leftColumns.Count != rightColumns.Count)
-                throw new InvalidOperationException("UNION branches must return the same number of columns.");
             current = new Operator.LogicalUnionAll(current, next)
             {
                 LeftColumns = leftColumns,
@@ -165,7 +159,7 @@ public sealed class Planner
             };
             if (!query.GetIsUnionAll(i - 1))
             {
-                current = new Operator.LogicalDistinct(current) { ProjectionItems = leftColumns };
+                current = new Operator.LogicalDistinct(current);
             }
         }
 
@@ -319,7 +313,8 @@ public sealed class Planner
 
                 current = PlanProjectionBody(withClause.ProjectionBody, current);
                 currentVars = withClause.ProjectionBody.ProjectionItems
-                    .Select(item => item.ColumnName)
+                    .Select(item => item.Expression is VariableExpression variable &&
+                        (variable.QueryNode != null || variable.QueryRel != null) ? variable.VariableName : item.ColumnName)
                     .ToHashSet(StringComparer.Ordinal);
                 if (withClause.WherePredicate != null)
                 {
@@ -387,9 +382,7 @@ public sealed class Planner
             current = PlanProjectionBody(ret.ProjectionBody, current);
         }
 
-        current ??= new Operator.LogicalScanNodeProperty(new NodeExpression("empty"), "", new List<PropertyExpression>());
-        current.CallImports = singleQuery.CallImports;
-        return current;
+        return current ?? new Operator.LogicalScanNodeProperty(new NodeExpression("empty"), "", new List<PropertyExpression>());
     }
 
     // Finish correlated reads before downstream writes can change their remaining matches.
@@ -412,7 +405,7 @@ public sealed class Planner
         {
             current = PlanProjectionItems(items, current);
             if (body.IsDistinct)
-                current = new Operator.LogicalDistinct(current) { ProjectionItems = items };
+                current = new Operator.LogicalDistinct(current);
         }
         if (body.OrderByElements.Count > 0)
         {
@@ -877,7 +870,7 @@ public sealed class Planner
 
         return shared.Count > 0
             ? new Operator.LogicalValueJoin(left, right, shared)
-            : new Operator.LogicalNestedLoopJoin(left, right) { DisjointScopes = true };
+            : new Operator.LogicalNestedLoopJoin(left, right);
     }
 
     private static Operator.LogicalOperator BuildOptionalJoinBetween(
@@ -893,7 +886,7 @@ public sealed class Planner
                 shared.Add(variable);
         }
 
-        return new Operator.LogicalOptionalJoin(left, right, shared) { NullableVariables = rightVars.Except(shared).ToArray() };
+        return new Operator.LogicalOptionalJoin(left, right, shared);
     }
 
     /// <summary>
@@ -964,11 +957,8 @@ public sealed class Planner
                     if (subquery.OuterScope.Contains(name))
                         Add(name);
                 break;
-            case DynamicYieldField field:
-                foreach (var slot in field.Slots) Add(slot);
-                break;
             case ProjectedColumnExpression:
-                break;
+                break; // ORDER BY reads the projection slot.
             case VariableExpression variable:
                 Add(variable.VariableName);
                 break;
@@ -1537,7 +1527,7 @@ public sealed class Planner
         foreach (var item in setClause.SetItems)
         {
             bool targetsRel = item is BoundComparisonExpression comp && (
-                comp.Left is PropertyExpression prop && (prop.OwnerIsRelationship ?? relVars.Contains(prop.NodeVariableName)) ||
+                comp.Left is PropertyExpression prop && relVars.Contains(prop.NodeVariableName) ||
                 comp.Left is VariableExpression variable &&
                     (variable.QueryRel != null || relVars.Contains(variable.VariableName)));
             current = targetsRel
