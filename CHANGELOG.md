@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Vector queries in a read transaction search an immutable spatial index plus the embedding changes visible to that snapshot.
+
 - Full-text search uses versioned postings and BM25 corpus statistics during ingest. Older readers can query the maintained index while newer writes commit.
 
 - Queries and catalog reads wait for concurrent schema changes to commit. An already running query finishes against its bound schema.

@@ -512,6 +512,44 @@ public sealed class BogDatabaseOptionsTests
         finally { Directory.Delete(path, true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VectorReadersUseRecoveredEmbeddingsAsTheirBaseline(bool crash)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        const string update = "MATCH (d:D {id:1}) SET d.emb=[3.0,4.0]";
+        const string query = "CALL query_vector_index('D','v',[0.0,0.0],1) RETURN *";
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var writer = new BogConnection(db))
+            {
+                new BogDb.Extensions.Vector.VectorExtension().Load(db);
+                writer.Query("CREATE NODE TABLE D(id INT64 PRIMARY KEY, emb FLOAT[])").ThrowIfFailed();
+                writer.Query("CREATE (:D {id:1,emb:[0.0,0.0]})").ThrowIfFailed();
+                writer.Query("CALL create_vector_index('D','v','emb','l2') RETURN *").ThrowIfFailed();
+                if (!crash) writer.Query(update).ThrowIfFailed();
+            }
+            if (crash)
+            {
+                using var child = StartProcessHost("write-and-exit", path, update);
+                await WaitForExitAsync(child, 30000);
+                Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            }
+            using var reopened = BogDatabase.Open(path);
+            new BogDb.Extensions.Vector.VectorExtension().Load(reopened);
+            using var older = new BogConnection(reopened);
+            using var current = new BogConnection(reopened);
+            older.Query("BEGIN TRANSACTION READ ONLY").ThrowIfFailed();
+            current.Query("MATCH (d:D {id:1}) SET d.emb=[6.0,8.0]").ThrowIfFailed();
+            Assert.Equal(5, older.Query(query).ThrowIfFailed().Single().GetDouble(2));
+            Assert.Equal(10, current.Query(query).ThrowIfFailed().Single().GetDouble(2));
+            older.Commit();
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     public static IEnumerable<object[]> AlterRecoveryCases()
     {
         foreach (var blocker in new[] { "catalog.bin.tmp", "graph-data.bin.tmp", "after-graph" })
