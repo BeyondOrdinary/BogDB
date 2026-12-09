@@ -1,0 +1,101 @@
+using BogDb.Core.GraphDataScience;
+using BogDb.Core.Main;
+using Xunit;
+
+namespace BogDb.Tests.GraphDataScience;
+
+public class GdsProjectionVisibilityTests
+{
+    [Theory]
+    [InlineData("delete")]
+    [InlineData("detach")]
+    [InlineData("relationship")]
+    [InlineData("recreate")]
+    [InlineData("rollback")]
+    public void AlgorithmsAgreeWithCypherInEachSnapshot(string mutation)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var writer = new BogConnection(db);
+        using var older = new BogConnection(db);
+        void Write(string q) => writer.Query(q).ThrowIfFailed();
+        Write("CREATE NODE TABLE D(id INT64 PRIMARY KEY, slot INT64)");
+        Write("CREATE REL TABLE L(FROM D TO D)");
+        Write("CREATE (:D {id:0,slot:0}), (:D {id:1,slot:1}), (:D {id:42,slot:2})");
+        Write("MATCH (a:D {id:0}), (b:D {id:1}) CREATE (a)-[:L]->(b)");
+        Write("MATCH (a:D {id:42}), (b:D {id:0}) CREATE (a)-[:L]->(b)");
+        older.Query("BEGIN TRANSACTION READ ONLY").ThrowIfFailed();
+        writer.BeginWriteTransaction();
+        if (mutation == "relationship")
+            Write("MATCH (:D {id:0})-[r:L]->(:D {id:1}) DELETE r");
+        else
+            Write(mutation == "delete" ? "MATCH (d:D {id:1}) DELETE d" : "MATCH (d:D {id:1}) DETACH DELETE d");
+        if (mutation == "recreate")
+        {
+            Write("CREATE (:D {id:1,slot:3})");
+            Write("MATCH (a:D {id:1}), (b:D {id:42}) CREATE (a)-[:L]->(b)");
+        }
+        CheckAlgorithms(writer);
+        if (mutation == "rollback") writer.Rollback();
+        else writer.Commit();
+        CheckAlgorithms(older);
+        CheckAlgorithms(writer);
+    }
+
+    [Fact]
+    public void EqualKeysInDifferentTablesUseDeclaredEndpoints()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        foreach (var query in new[] {
+            "CREATE NODE TABLE A(id STRING PRIMARY KEY)", "CREATE NODE TABLE B(id STRING PRIMARY KEY)",
+            "CREATE REL TABLE R(FROM B TO A)",
+            "CREATE (:A {id:'0:0'}), (:B {id:'0:0'})",
+            "MATCH (a:A), (b:B) CREATE (b)-[:R]->(a)" })
+            c.Query(query).ThrowIfFailed();
+        Assert.Empty(c.RunGds("k_hop", new GdsCallOptions { SourceNode = new NodeId(0, 0) }));
+        var row = Assert.Single(c.RunGds("k_hop", new GdsCallOptions { SourceNode = new NodeId(0, 1) }));
+        Assert.Equal("0:0", row["node"]);
+        c.Query("MATCH (a:A) DETACH DELETE a").ThrowIfFailed();
+        Assert.Empty(c.RunGds("sssp", new GdsCallOptions { SourceNode = new NodeId(0, 0), MaxDegreeOfParallelism = 1 }));
+    }
+
+    private static void CheckAlgorithms(BogConnection reader)
+    {
+        var nodes = reader.Query("MATCH (d:D) RETURN d.slot ORDER BY d.slot").ThrowIfFailed()
+            .Select(r => new NodeId((ulong)r.GetInt64(0))).ToArray();
+        var edges = reader.Query("MATCH (a:D)-[:L]->(b:D) RETURN a.slot,b.slot").ThrowIfFailed()
+            .Select(r => new GdsEdge(new NodeId((ulong)r.GetInt64(0)), new NodeId((ulong)r.GetInt64(1)))).ToArray();
+        var reference = new CypherGraph(nodes, edges);
+        Assert.Equal(edges.Where(e => e.Source == new NodeId(0)).Select(e => e.Target.ToString()).Distinct().Order(),
+            reader.Query("CALL k_hop('0',1) RETURN *").ThrowIfFailed().Where(r => Convert.ToInt64(r.GetAsDictionary()["hops"]) == 1)
+                .Select(r => r.GetAsDictionary()["node"]?.ToString()).Order());
+        foreach (int workers in new[] { 1, 2 })
+        {
+            var options = new GdsCallOptions { MaxDegreeOfParallelism = workers, SourceNode = new NodeId(0), MaxHops = 3 };
+            foreach (var name in new[] { "k_hop", "wcc", "pagerank", "sssp" })
+            {
+                var algorithm = GdsRegistry.Create(name, reference, options)!;
+                algorithm.Execute(options);
+                var expected = algorithm.GetResults().Select(r => Format(r.Values)).Order();
+                var actual = reader.RunGds(name, options).Select(r => Format(r)).Order();
+                Assert.Equal(expected, actual);
+            }
+        }
+    }
+
+    private static string Format(IReadOnlyDictionary<string, object?> row) =>
+        string.Join("|", row.OrderBy(p => p.Key).Select(p => p.Value is double d ? d.ToString("G10") : p.Value?.ToString()));
+
+    private sealed class CypherGraph(NodeId[] nodes, GdsEdge[] edges) : IGraph
+    {
+        public string? WeightProperty => null;
+        public long NodeCount => nodes.Length;
+        public IEnumerable<NodeId> AllNodes() => nodes;
+        public IReadOnlyDictionary<string, object?>? GetNodeProperties(NodeId id) => null;
+        public IEnumerable<GdsEdge> GetOutEdges(NodeId src) => edges.Where(e => e.Source == src);
+        public IEnumerable<GdsEdge> GetInEdges(NodeId dst) => edges.Where(e => e.Target == dst);
+        public IEnumerable<GdsEdge> GetBothEdges(NodeId n) => edges.Where(e => e.Source == n || e.Target == n);
+        public long OutDegree(NodeId n) => GetOutEdges(n).Count();
+        public long InDegree(NodeId n) => GetInEdges(n).Count();
+    }
+}

@@ -530,7 +530,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         return properties != null;
     }
 
-    public IEnumerable<NodeRow> EnumerateRowsWithOffsets(Transaction.Transaction tx)
+    public IEnumerable<NodeRow> EnumerateRowsWithOffsets(Transaction.Transaction? tx)
     {
         int limit = Count;
         for (int i = 0; i < limit; ++i)

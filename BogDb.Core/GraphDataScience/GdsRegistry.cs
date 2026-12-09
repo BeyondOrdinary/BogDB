@@ -103,7 +103,7 @@ public static class GdsRegistry
     public static GdsAlgorithm? CreateFromDb(string name, BogDatabase db,
         GdsCallOptions? options = null, string? weightProperty = null)
     {
-        var graph = new GraphAdapter(db.NodeTables, db.RelTables, db.GetReadSnapshot(), weightProperty);
+        var graph = new GraphAdapter(db.NodeTables, db.RelTables, db.GetReadSnapshot(), weightProperty, db.Catalog);
         return Create(name, graph, options);
     }
 }
