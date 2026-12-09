@@ -137,6 +137,7 @@ public class WALIntegrationTests
                 conn.UpsertNodeById("Person", "p1", new Dictionary<string, object> { ["name"] = "Ada" });
                 conn.Commit();
 
+                var committedLength = db.GraphLog.GetFileSize();
                 conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Person", "p2", new Dictionary<string, object> { ["name"] = "Grace" });
 
@@ -151,7 +152,7 @@ public class WALIntegrationTests
 
                 // After rollback, the key invariant is that the rolled-back data
                 // is not present when we reopen. WAL header bytes may persist.
-                Assert.Equal(0, new FileInfo(graphLogPath).Length);
+                Assert.Equal((long)committedLength, new FileInfo(graphLogPath).Length);
             }
 
             using var reopenedDb = BogDatabase.Open(dir);

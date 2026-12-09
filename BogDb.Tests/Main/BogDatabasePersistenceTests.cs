@@ -1048,6 +1048,7 @@ public class BogDatabasePersistenceTests
                 ["name"] = LogicalTypeID.STRING
             });
 
+            var committedWalLength = db.StorageManager.GetWAL().GetFileSize();
             conn.BeginWriteTransaction();
             conn.UpsertNode("Person", "alice", new Dictionary<string, object>
             {
@@ -1062,8 +1063,7 @@ public class BogDatabasePersistenceTests
             Assert.True(File.Exists(logPath));
             Assert.True(File.Exists(walPath));
             Assert.Equal(0, new FileInfo(logPath).Length);
-            // Logical WAL: header (17 bytes) + BEGIN_TRANSACTION (1 byte) may persist
-            Assert.True(new FileInfo(walPath).Length <= 18);
+            Assert.Equal((long)committedWalLength, new FileInfo(walPath).Length);
 
             SimulateCrashClose(db);
             conn = null;

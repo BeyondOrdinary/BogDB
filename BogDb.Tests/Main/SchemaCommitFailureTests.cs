@@ -136,7 +136,7 @@ public class SchemaCommitFailureTests
         var path = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            using var db = BogDatabase.Open(path);
+            using var db = BogDatabase.Open(path, new BogDatabaseOptions().WithCheckpointThresholdBytes(0));
             using var conn = new BogConnection(db);
             if (drop) Ok(conn, "CREATE SEQUENCE s");
             var blocker = Directory.CreateDirectory(Path.Combine(path, "catalog.bin.tmp"));

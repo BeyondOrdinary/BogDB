@@ -94,6 +94,7 @@ public sealed class BogDatabaseOptionsTests
                     ["name"] = "Ada"
                 });
                 seedConn.Commit();
+                seedDb.Checkpoint();
 
                 using var readOnlyDb = BogDatabase.Open(dbPath, new BogDatabaseOptions().WithReadOnly());
                 using var readOnlyConn = new BogConnection(readOnlyDb);
@@ -406,6 +407,42 @@ public sealed class BogDatabaseOptionsTests
             Assert.Equal("original", Assert.Single(reopened.Catalog.GetSequenceEntries()).Name);
             using var reader = new BogConnection(reopened);
             Assert.Equal("seed", Assert.Single(reader.Query("MATCH (p:P) RETURN p.value")).GetValue(0));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public async Task RebuildsIndexesFromUncheckpointedCommitsAfterProcessExit()
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                new BogDb.Extensions.Vector.VectorExtension().Load(db);
+                new BogDb.Extensions.FTS.FtsExtension().Load(db);
+                foreach (var query in new[] { "CREATE NODE TABLE D(id INT64 PRIMARY KEY, body STRING, emb FLOAT[])",
+                    "CREATE (:D {id:1, body:'old', emb:[9.0,9.0]})", "CALL create_index('D','body') RETURN *",
+                    "CALL create_vector_index('D','v','emb','l2') RETURN *", "CALL CREATE_FTS_INDEX('D','f',['body']) RETURN *" })
+                    conn.Query(query).ThrowIfFailed();
+            }
+            using var child = StartProcessHost("write-and-exit", path,
+                "CREATE (:D {id:2, body:'fresh', emb:[1.0,2.0]})",
+                "MATCH (d:D {id:1}) DELETE d", "MATCH (d:D {id:2}) SET d.body='final'");
+            await WaitForExitAsync(child, 30000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            using var recovered = BogDatabase.Open(path);
+            Assert.True(recovered.CheckpointStatus.IsPending);
+            new BogDb.Extensions.Vector.VectorExtension().Load(recovered);
+            new BogDb.Extensions.FTS.FtsExtension().Load(recovered);
+            using var reader = new BogConnection(recovered);
+            Assert.Equal(1L, reader.Query("MATCH (d:D) RETURN count(*)").Single().GetInt64(0));
+            Assert.Equal(2L, reader.Query("MATCH (d:D) WHERE d.body='final' RETURN d.id").Single().GetInt64(0));
+            Assert.Equal(2L, reader.Query("CALL QUERY_FTS_INDEX('f','final') RETURN *").Single().GetInt64(0));
+            var nearest = reader.Query("CALL query_vector_index('D','v',[1.0,2.0],1) RETURN *").Single();
+            Assert.Equal(2L, nearest.GetInt64(1));
+            Assert.Equal(0d, nearest.GetDouble(2));
         }
         finally { Directory.Delete(path, true); }
     }

@@ -55,15 +55,17 @@ try
             Environment.Exit(0);
             return 0;
         }
+        case "write-and-exit":
         case "alter-and-exit":
         {
-            var db = BogDatabase.Open(args[1]);
+            var db = BogDatabase.Open(args[1], args[0] == "alter-and-exit"
+                ? new BogDatabaseOptions().WithCheckpointThresholdBytes(0) : null);
             var conn = new BogConnection(db);
-            if (args[2] == "after-graph")
+            if (args[0] == "alter-and-exit" && args[2] == "after-graph")
                 db.RegisterExtensionService("checkpoint-failure", new FailAfterGraphSnapshot());
-            else
+            else if (args[0] == "alter-and-exit")
                 Directory.CreateDirectory(Path.Combine(args[1], args[2]));
-            foreach (var statement in args.Skip(3))
+            foreach (var statement in args.Skip(args[0] == "alter-and-exit" ? 3 : 2))
             {
                 var result = conn.Query(statement);
                 if (!result.IsSuccess) throw new InvalidOperationException(statement + " " + result.ErrorMessage);

@@ -2727,7 +2727,7 @@ public partial class BogDatabase : IDisposable
                 throw new DirectoryNotFoundException($"Database directory '{path}' does not exist.");
 
             var catalog = LoadCatalog(path, out var catalogStart) ?? new CatalogModel();
-            var (nodeTables, relTables, replayStart, graphWalStart) = LoadGraphData(path);
+            var (nodeTables, relTables, replayStart, graphWalStart, version) = LoadGraphData(path);
 
             bool replayedGraph = false;
             if (effectiveOptions.ReadCommittedRecoveryState)
@@ -2740,6 +2740,7 @@ public partial class BogDatabase : IDisposable
 
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables);
+            database.GraphSnapshotVersion = replayedGraph ? null : version;
             database.NormalizeLoadedValuesFromCatalog();
             if (replayedGraph || !database.TryLoadNodeIndexesFromSnapshot())
                 database.RebuildNodeIndexesFromCatalog();
@@ -2752,7 +2753,7 @@ public partial class BogDatabase : IDisposable
             var walFile = new System.IO.FileInfo(Path.Combine(path, "data.wal"));
             if (!walFile.Exists || walFile.Length == 0) return;
             var schema = LoadCatalog(path, out var catalogStart) ?? new CatalogModel();
-            var (nodes, rels, start, _) = LoadGraphData(path);
+            var (nodes, rels, start, _, _) = LoadGraphData(path);
             RecoveryTableIdentity.Check(path, new WALReplayer(path), schema, nodes, rels, start);
         }
         var lockManager = Storage.DatabaseLockManager.Acquire(path, requestedPath, ValidateRecovery);
@@ -2764,13 +2765,14 @@ public partial class BogDatabase : IDisposable
             var shouldApplyGraphLog = ShouldApplyGraphLogFromRecords(path, replayedWalRecords);
             SanitizeGraphLogFromRecords(path, shouldApplyGraphLog, replayedWalRecords);
             var catalog = LoadCatalog(path, out var catalogStart) ?? new CatalogModel();
-            var (nodeTables, relTables, replayStart, graphWalStart) = LoadGraphData(path);
+            var (nodeTables, relTables, replayStart, graphWalStart, version) = LoadGraphData(path);
 
             bool replayedGraph = ReplayCommittedChanges(path, catalog, nodeTables, relTables, replayedWalRecords,
                 catalogStart, graphWalStart, replayStart);
             BackfillRelTableMetadata(catalog, relTables);
             var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables, lockManager);
             lockManager = null;
+            database.GraphSnapshotVersion = replayedGraph ? null : version;
             database.NormalizeLoadedValuesFromCatalog();
             if (replayedGraph || !database.TryLoadNodeIndexesFromSnapshot())
                 database.RebuildNodeIndexesFromCatalog();
@@ -2934,6 +2936,10 @@ public partial class BogDatabase : IDisposable
         }
     }
 
+    /// <summary>Identifies the recovered graph snapshot for validating derived index files.
+    /// Null when replay has advanced the graph beyond that snapshot.</summary>
+    public string? GraphSnapshotVersion { get; private set; }
+
     private bool _retiringCheckpointLogs;
     /// <summary>Returns a consistent snapshot of checkpoint health for this database handle.</summary>
     public CheckpointStatus CheckpointStatus => TransactionManager.CheckpointStatus;
@@ -2944,8 +2950,16 @@ public partial class BogDatabase : IDisposable
         if (_isInMemory || IsReadOnly) return;
         // Unlogged schema is durable at catalog replacement. Failures in the remaining
         // checkpoint work can be retried, just as they can for a WAL-backed commit.
-        if (requiresCatalogSnapshot) TransactionManager.PublishSchema(WriteCatalogSnapshot);
-        TransactionManager.TryPersistSnapshot(requiresCatalogSnapshot ? WriteDataSnapshot : WriteSnapshot, afterCommit: true);
+        if (requiresCatalogSnapshot)
+        {
+            TransactionManager.PublishSchema(WriteCatalogSnapshot);
+            TransactionManager.TryPersistSnapshot(WriteDataSnapshot, afterCommit: true);
+            return;
+        }
+
+        TransactionManager.TryPersistSnapshot(WriteSnapshot, afterCommit: true, isDue: () =>
+            CheckpointStatus.LastError != null ||
+            StorageManager.GetWAL().GetFileSize() + GraphLog.GetFileSize() >= (ulong)Options.CheckpointThresholdBytes);
     }
 
     internal bool PersistState()
@@ -3013,6 +3027,7 @@ public partial class BogDatabase : IDisposable
             File.Delete(staged);
         }
 
+        GraphSnapshotVersion = SnapshotVersion(position);
         foreach (var participant in RegisteredExtensionServices.Values.OfType<Extension.IDatabasePersistenceParticipant>())
             participant.Persist(this);
 
@@ -3069,15 +3084,18 @@ public partial class BogDatabase : IDisposable
         return catalog;
     }
 
-    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables, long replayStart, long walStart) LoadGraphData(string databasePath)
+    private static (Dictionary<string, NodeTableData> nodeTables, Dictionary<string, RelTableData> relTables, long replayStart, long walStart, string? version) LoadGraphData(string databasePath)
     {
         var nodeTables = new Dictionary<string, NodeTableData>();
         var relTables  = new Dictionary<string, RelTableData>();
         var graphDataPath = Path.Combine(databasePath, GraphDataFileName);
         ColumnarTableSerializer.TryReadSnapshot(graphDataPath, nodeTables, relTables, out var position);
         return (nodeTables, relTables, position.StartIn(databasePath),
-            position.WalOffset != 0 && WAL.ReadGeneration(databasePath) == position.Generation ? position.WalOffset : 0);
+            position.WalOffset != 0 && WAL.ReadGeneration(databasePath) == position.Generation ? position.WalOffset : 0, SnapshotVersion(position));
     }
+
+    private static string? SnapshotVersion(ColumnarTableSerializer.ReplayPosition position) =>
+        position.Generation == Guid.Empty ? null : $"{position.Generation:N}/{position.WalOffset:X}";
 
     private static bool ShouldApplyGraphLogFromRecords(string databasePath, IReadOnlyList<WALRecordBase> replayedWalRecords)
     {

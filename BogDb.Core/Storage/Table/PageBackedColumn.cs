@@ -494,12 +494,15 @@ public sealed class PageBackedColumn : IDisposable
         }
         writer.Flush();
 
-        // Determine start page: right after any DiskArray-managed pages
-        _overflowStartPageIdx = _fileHandle.NumPages;
-
         // Write stream contents across 4KB pages
         var data = ms.ToArray();
         int totalPages = (data.Length + PageSize - 1) / PageSize;
+
+        // Keep the existing extent when it still fits or can grow at EOF. DiskArray
+        // can allocate slot pages after it, so only extend in place at the tail.
+        if (_overflowPageCount == 0 || (totalPages > _overflowPageCount &&
+            _overflowStartPageIdx + _overflowPageCount != _fileHandle.NumPages))
+            _overflowStartPageIdx = _fileHandle.NumPages;
 
         for (int p = 0; p < totalPages; p++)
         {

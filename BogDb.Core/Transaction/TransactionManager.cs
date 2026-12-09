@@ -99,7 +99,7 @@ namespace BogDb.Core.Transaction
 
         public void Commit(ClientContext clientContext, Transaction transaction)
         {
-            if (clientContext?.ActiveTransaction == transaction && clientContext.HasSchemaChanges(transaction))
+            if (clientContext?.ActiveTransaction == transaction && !transaction.IsReadOnly())
                 clientContext.CommitAndCheckpoint();
             else
                 Commit(clientContext, transaction, null);
@@ -206,7 +206,7 @@ namespace BogDb.Core.Transaction
         private volatile CheckpointStatus _checkpointStatus = new(false, null, null);
         internal CheckpointStatus CheckpointStatus => _checkpointStatus;
 
-        internal bool TryPersistSnapshot(Action persist, bool afterCommit = false)
+        internal bool TryPersistSnapshot(Action persist, bool afterCommit = false, Func<bool>? isDue = null)
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
@@ -215,6 +215,7 @@ namespace BogDb.Core.Transaction
                     return false;
                 try
                 {
+                    if (isDue != null && !isDue()) return false;
                     persist();
                     _checkpointStatus = new(false, null, DateTimeOffset.UtcNow);
                     return true;
