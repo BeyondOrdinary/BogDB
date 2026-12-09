@@ -1750,7 +1750,11 @@ public partial class BogDatabase : IDisposable
         => _metricsRegistry.Reset();
 
     public BogDatabaseOptions Options { get; }
-    public CatalogModel Catalog { get; }
+    private readonly CatalogModel _catalog;
+    public CatalogModel Catalog
+    {
+        get { TransactionManager.ThrowIfFaulted(); return _catalog; }
+    }
     public Storage.BufferManager.BufferManager BufferManager { get; }
     public TransactionManager TransactionManager { get; }
     public Storage.StorageManager StorageManager { get; }
@@ -1797,8 +1801,16 @@ public partial class BogDatabase : IDisposable
         new(StringComparer.OrdinalIgnoreCase);
     private string? _currentExtensionOwner;
 
-    internal Dictionary<string, NodeTableData> NodeTables { get; }
-    internal Dictionary<string, RelTableData> RelTables { get; }
+    private readonly Dictionary<string, NodeTableData> _nodeTables;
+    private readonly Dictionary<string, RelTableData> _relTables;
+    internal Dictionary<string, NodeTableData> NodeTables
+    {
+        get { TransactionManager.ThrowIfFaulted(); return _nodeTables; }
+    }
+    internal Dictionary<string, RelTableData> RelTables
+    {
+        get { TransactionManager.ThrowIfFaulted(); return _relTables; }
+    }
 
     // ── Hash Index Registry ───────────────────────────────────────────────────
     /// <summary>Per-table property indexes. Keyed by table name.</summary>
@@ -2460,11 +2472,42 @@ public partial class BogDatabase : IDisposable
             fromTableName, toTableName));
     }
 
+    /// <summary>Reads index definitions published in the same snapshot as the core catalog.</summary>
+    public string? GetExtensionIndexDefinitions(string extension)
+    {
+        return Catalog.ExtensionIndexDefinitions.GetValueOrDefault(extension);
+    }
+
+    /// <summary>Stages extension index definitions in the active catalog change.</summary>
+    public void SetExtensionIndexDefinitions(string extension, string definitions)
+    {
+        using var mutation = TransactionManager.EnterCatalogMutation();
+        if (TransactionManager.ActiveStatementOwner == null)
+            throw new InvalidOperationException("Index definitions require an active catalog change.");
+        Catalog.ExtensionIndexDefinitions[extension] = definitions;
+        Catalog.IncrementVersion();
+    }
+
     /// <summary>Runs a standalone catalog change for a database extension under the schema mutation lock.</summary>
     public T ExecuteCatalogChange<T>(Func<T> change)
     {
+        T result = default!;
+        ExecuteCatalogChange(() => { result = change(); });
+        return result;
+    }
+
+    private void ExecuteCatalogChange(Action change)
+    {
         using var mutation = TransactionManager.EnterCatalogMutation();
-        return change();
+        if (TransactionManager.ActiveStatementOwner is { } owner)
+        {
+            if (owner.IsReadOnly()) throw new InvalidOperationException("Cannot change the catalog in a read-only transaction.");
+            change();
+            return;
+        }
+
+        using var connection = new BogConnection(this);
+        connection.RunStandaloneSchemaChange(change);
     }
 
     /// <summary>
@@ -2473,8 +2516,10 @@ public partial class BogDatabase : IDisposable
     /// For file-backed databases, uses a DiskBackedNodeIndex with a per-property .kzix file.
     /// </summary>
     public void CreateIndex(string tableName, string propertyName)
+        => ExecuteCatalogChange(() => BuildNodeIndex(tableName, propertyName));
+
+    private void BuildNodeIndex(string tableName, string propertyName)
     {
-        using var mutation = TransactionManager.EnterCatalogMutation();
         var propIdx = GetNodePropertyIndex(tableName);
 
         // An active reader may predate a committed update/delete. Include its visible
@@ -2493,9 +2538,6 @@ public partial class BogDatabase : IDisposable
         }
 
         Catalog.CreateIndexEntry(tableName, propertyName, propertyType: propertyType);
-
-        if (!_isInMemory)
-            PersistState();
     }
 
     /// <summary>
@@ -2561,9 +2603,9 @@ public partial class BogDatabase : IDisposable
         Options = (options ?? new BogDatabaseOptions()).Clone();
         _isInMemory = string.Equals(path, ":memory:", StringComparison.OrdinalIgnoreCase);
         IsReadOnly = Options.ReadOnly;
-        Catalog = catalog ?? new CatalogModel();
-        NodeTables = nodeTables ?? new Dictionary<string, NodeTableData>();
-        RelTables = relTables ?? new Dictionary<string, RelTableData>();
+        _catalog = catalog ?? new CatalogModel();
+        _nodeTables = nodeTables ?? new Dictionary<string, NodeTableData>();
+        _relTables = relTables ?? new Dictionary<string, RelTableData>();
         FunctionRegistry = new Extension.FunctionRegistry(() => _currentExtensionOwner);
         StandaloneTableFunctionRegistry = new Extension.StandaloneTableFunctionRegistry(() => _currentExtensionOwner);
         ScalarFunctionRegistry = new Extension.ScalarFunctionRegistry(() => _currentExtensionOwner);
@@ -2573,10 +2615,10 @@ public partial class BogDatabase : IDisposable
             Options.BufferPoolSizeBytes,
             Options.MaxMappedDatabaseSizeBytes,
             StorageManager.GetWAL());
-        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts, PrepareNextWriter);
+        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts, FinishLogRetirement);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
-        Catalog.AttachMutationGuard(TransactionManager.EnterCatalogMutation);
+        Catalog.AttachMutationGuard(TransactionManager.EnterCatalogMutation, TransactionManager.ThrowIfFaulted);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
         BindTablePersistenceSurfaces();
         RegisterCatalogTableFunctions();
@@ -2813,7 +2855,7 @@ public partial class BogDatabase : IDisposable
     {
         try
         {
-            PersistState();
+            if (!TransactionManager.MustReopen) PersistState();
         }
         finally
         {
@@ -2831,12 +2873,13 @@ public partial class BogDatabase : IDisposable
         // Release all storage file handles (data.kz, data.wal) AFTER flushing,
         // so the next Open() can read/replay them without access errors.
         StorageManager.Dispose();
-        Catalog.Dispose();
-        BufferManager.Dispose();
+        _catalog.Dispose();
+        BufferManager.Close(flushDirtyPages: !TransactionManager.MustReopen);
     }
 
     public void Checkpoint()
     {
+        TransactionManager.ThrowIfFaulted();
         if (!PersistState())
             throw new InvalidOperationException("Cannot checkpoint while a write transaction is active.");
     }
@@ -2864,7 +2907,6 @@ public partial class BogDatabase : IDisposable
     }
 
     private bool _retiringCheckpointLogs;
-    private bool _catalogCheckpointRequired;
     /// <summary>Returns a consistent snapshot of checkpoint health for this database handle.</summary>
     public CheckpointStatus CheckpointStatus => TransactionManager.CheckpointStatus;
     internal bool CheckpointPending => CheckpointStatus.IsPending;
@@ -2872,14 +2914,22 @@ public partial class BogDatabase : IDisposable
     internal void CheckpointAfterCommit(bool requiresCatalogSnapshot)
     {
         if (_isInMemory || IsReadOnly) return;
-        _catalogCheckpointRequired |= requiresCatalogSnapshot;
-        TransactionManager.TryPersistSnapshot(WriteSnapshot, afterCommit: !requiresCatalogSnapshot);
+        // Unlogged schema is durable at catalog replacement. Failures in the remaining
+        // checkpoint work can be retried, just as they can for a WAL-backed commit.
+        if (requiresCatalogSnapshot) WriteCatalogSnapshot();
+        TransactionManager.TryPersistSnapshot(requiresCatalogSnapshot ? WriteDataSnapshot : WriteSnapshot, afterCommit: true);
     }
 
     internal bool PersistState()
         => _isInMemory || IsReadOnly || TransactionManager.TryPersistSnapshot(WriteSnapshot);
 
     private void WriteSnapshot()
+    {
+        WriteCatalogSnapshot();
+        WriteDataSnapshot();
+    }
+
+    private void WriteCatalogSnapshot()
     {
         StorageManager.EnsureDirectoryOwnership();
         FinishLogRetirement();
@@ -2891,16 +2941,28 @@ public partial class BogDatabase : IDisposable
         {
             Catalog.Serialize(writer);
             var wal = StorageManager.GetWAL();
-            if (wal.GetFileSize() > 0)
+            if (wal.GetFileSize() > 0 || Catalog.ExtensionIndexDefinitions.Count > 0)
             {
                 writer.Write(wal.DatabaseId.ToByteArray());
                 writer.Write(wal.GetFileSize());
+                if (Catalog.ExtensionIndexDefinitions.Count > 0)
+                {
+                    writer.Write(Catalog.ExtensionIndexDefinitions.Count);
+                    foreach (var (extension, definitions) in Catalog.ExtensionIndexDefinitions)
+                    {
+                        writer.Write(extension);
+                        writer.Write(definitions);
+                    }
+                }
             }
             writer.Flush();
             stream.Flush(true);
         }
         File.Move(catalogPath + ".tmp", catalogPath, overwrite: true);
+    }
 
+    private void WriteDataSnapshot()
+    {
         // Flush all page-backed columns to their .kz files and write the manifest
         _columnFactory?.CheckpointAll();
 
@@ -2932,14 +2994,6 @@ public partial class BogDatabase : IDisposable
 
         _retiringCheckpointLogs = true;
         FinishLogRetirement();
-        _catalogCheckpointRequired = false;
-    }
-
-    private void PrepareNextWriter()
-    {
-        // Later graph writes may depend on an unlogged catalog change.
-        if (_catalogCheckpointRequired) PersistState();
-        else FinishLogRetirement();
     }
 
     // The published snapshot names this WAL generation and graph-log offset. Finish
@@ -2972,8 +3026,18 @@ public partial class BogDatabase : IDisposable
         using var stream = new FileStream(catalogPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = new BinaryReader(stream);
         var catalog = CatalogModel.Deserialize(reader);
-        if (stream.Length - stream.Position == 24 && new Guid(reader.ReadBytes(16)) == WAL.ReadGeneration(databasePath))
-            walStart = reader.ReadInt64();
+        if (stream.Position < stream.Length)
+        {
+            var generation = new Guid(reader.ReadBytes(16));
+            var offset = reader.ReadInt64();
+            if (generation == WAL.ReadGeneration(databasePath)) walStart = offset;
+            if (stream.Position < stream.Length)
+            {
+                var count = reader.ReadInt32();
+                for (int i = 0; i < count; i++)
+                    catalog.ExtensionIndexDefinitions[reader.ReadString()] = reader.ReadString();
+            }
+        }
         return catalog;
     }
 

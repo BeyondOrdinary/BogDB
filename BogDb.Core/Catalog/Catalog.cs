@@ -55,12 +55,19 @@ public sealed class Catalog : IDisposable
 
     private Func<IDisposable>? _enterMutation;
 
-    internal void AttachMutationGuard(Func<IDisposable> enter)
+    private Action? _checkUsable;
+
+    internal void AttachMutationGuard(Func<IDisposable> enter, Action checkUsable)
     {
         _enterMutation = enter;
+        _checkUsable = checkUsable;
         foreach (var entry in _tables.GetEntries().Concat(_internalTables.GetEntries()).Concat(_indexes.GetEntries()))
             entry.AttachMutationGuard(enter);
     }
+
+    // Written in the checkpoint trailer so legacy catalogs remain readable. Unloaded
+    // extensions retain their definitions when another connection checkpoints.
+    internal System.Collections.Concurrent.ConcurrentDictionary<string, string> ExtensionIndexDefinitions { get; } = new(StringComparer.Ordinal);
 
     public ulong Version => _version;
     internal ulong SchemaVersion { get; private set; }
@@ -79,12 +86,14 @@ public sealed class Catalog : IDisposable
 
     public bool ContainsTable(Transaction.Transaction? transaction, string tableName, bool useInternal = true)
     {
+        _checkUsable?.Invoke();
         return _tables.ContainsEntry(transaction, tableName) || 
                (useInternal && _internalTables.ContainsEntry(transaction, tableName));
     }
 
     public TableCatalogEntry? GetTableCatalogEntry(Transaction.Transaction? transaction, string tableName, bool useInternal = true)
     {
+        _checkUsable?.Invoke();
         var entry = _tables.GetEntry(transaction, tableName) as TableCatalogEntry;
         if (entry == null && useInternal)
         {
@@ -102,6 +111,7 @@ public sealed class Catalog : IDisposable
 
     public TableCatalogEntry? GetTableCatalogEntryByOID(ulong tableId, bool useInternal = true)
     {
+        _checkUsable?.Invoke();
         foreach (var entry in _tables.GetEntries())
         {
             if (entry is TableCatalogEntry tableEntry && tableEntry.TableID == tableId)
@@ -122,6 +132,7 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<TableCatalogEntry> GetNodeTableEntries()
     {
+        _checkUsable?.Invoke();
         foreach (var entry in _tables.GetEntries())
         {
             if (entry is NodeTableCatalogEntry nodeEntry)
@@ -131,6 +142,7 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<TableCatalogEntry> GetRelTableEntries()
     {
+        _checkUsable?.Invoke();
         foreach (var entry in _tables.GetEntries())
         {
             if (entry is RelGroupCatalogEntry relEntry)
@@ -242,6 +254,7 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<CatalogEntry> GetSequenceEntries()
     {
+        _checkUsable?.Invoke();
         lock (_sequenceLock)
         {
             var entries = _sequences.GetEntries();
@@ -283,6 +296,7 @@ public sealed class Catalog : IDisposable
 
     public IEnumerable<IndexCatalogEntry> GetIndexEntries()
     {
+        _checkUsable?.Invoke();
         foreach (var entry in _indexes.GetEntries())
         {
             if (entry is IndexCatalogEntry indexEntry)
@@ -407,6 +421,7 @@ public sealed class Catalog : IDisposable
         string tableName,
         string propertyName)
     {
+        _checkUsable?.Invoke();
         foreach (var entry in _indexes.GetEntries())
         {
             if (entry is not IndexCatalogEntry indexEntry)
@@ -427,6 +442,7 @@ public sealed class Catalog : IDisposable
 
     public void Serialize(BinaryWriter writer)
     {
+        _checkUsable?.Invoke();
         writer.Write(_version);
         _tables.Serialize(writer);
         lock (_sequenceLock) _sequences.Serialize(writer);
