@@ -454,6 +454,64 @@ public sealed class BogDatabaseOptionsTests
         finally { Directory.Delete(path, true); }
     }
 
+    [Theory]
+    [InlineData("clean")]
+    [InlineData("write-and-exit")]
+    [InlineData("exit-during-checkpoint")]
+    public async Task OpenRestoresEquivalentRowsIndexesAndSequence(string mode)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        string[] writes = {
+            "CREATE (:D {id:3, body:'fresh', emb:[0.0,0.0]})",
+            "MATCH (d:D {id:2}) SET d.body='updated'",
+            "MATCH (d:D {id:1}) DELETE d",
+            "MATCH (a:D {id:2}), (b:D {id:3}) CREATE (a)-[:L {w:1}]->(b)",
+            "MATCH (a:D {id:2}), (b:D {id:3}) CREATE (a)-[:L {w:2}]->(b)",
+            "RETURN nextval('ticket')"
+        };
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+            {
+                new BogDb.Extensions.Vector.VectorExtension().Load(db);
+                new BogDb.Extensions.FTS.FtsExtension().Load(db);
+                foreach (var q in new[] {
+                    "CREATE NODE TABLE D(id INT64 PRIMARY KEY, body STRING, emb FLOAT[])",
+                    "CREATE REL TABLE L(FROM D TO D, w INT64)", "CREATE SEQUENCE ticket START 40",
+                    "CREATE (:D {id:1, body:'removed', emb:[1.0,1.0]})",
+                    "CREATE (:D {id:2, body:'old', emb:[2.0,2.0]})",
+                    "CALL create_index('D','body') RETURN *",
+                    "CALL create_vector_index('D','v','emb','l2') RETURN *",
+                    "CALL CREATE_FTS_INDEX('D','f',['body']) RETURN *" })
+                    conn.Query(q).ThrowIfFailed();
+                if (mode == "clean")
+                    foreach (var q in writes) conn.Query(q).ThrowIfFailed();
+            }
+            if (mode != "clean")
+            {
+                using var child = StartProcessHost(new[] { mode, path }.Concat(writes).ToArray());
+                await WaitForExitAsync(child, 30000);
+                Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            }
+            using var recovered = BogDatabase.Open(path);
+            Assert.Equal(mode != "clean", recovered.CheckpointStatus.IsPending);
+            new BogDb.Extensions.Vector.VectorExtension().Load(recovered);
+            new BogDb.Extensions.FTS.FtsExtension().Load(recovered);
+            using var reader = new BogConnection(recovered);
+            Assert.Equal(new long[] { 2, 3 }, reader.Query("MATCH (d:D) RETURN d.id ORDER BY d.id").ThrowIfFailed().Select(r => r.GetInt64(0)));
+            Assert.Equal(new long[] { 1, 2 }, reader.Query("MATCH (:D {id:2})-[r:L]->(:D {id:3}) RETURN r.w ORDER BY r.w").ThrowIfFailed().Select(r => r.GetInt64(0)));
+            Assert.Equal(2, reader.Query("MATCH (d:D) WHERE d.body='updated' RETURN d.id").ThrowIfFailed().Single().GetInt64(0));
+            Assert.Empty(reader.Query("CALL QUERY_FTS_INDEX('f','removed') RETURN *").ThrowIfFailed());
+            Assert.Equal(2, reader.Query("CALL QUERY_FTS_INDEX('f','updated') RETURN *").ThrowIfFailed().Single().GetInt64(0));
+            Assert.Equal(3, reader.Query("CALL query_vector_index('D','v',[0.0,0.0],1) RETURN *").ThrowIfFailed().Single().GetInt64(1));
+            Assert.Equal(41, reader.Query("RETURN nextval('ticket')").ThrowIfFailed().Single().GetInt64(0));
+            recovered.Checkpoint();
+            Assert.False(recovered.CheckpointStatus.IsPending);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     public static IEnumerable<object[]> AlterRecoveryCases()
     {
         foreach (var blocker in new[] { "catalog.bin.tmp", "graph-data.bin.tmp", "after-graph" })
