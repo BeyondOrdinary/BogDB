@@ -70,6 +70,54 @@ public sealed class DurableCommitTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BulkInsertFlushesGraphBeforeWalCommitAndRecoversOnlyCommittedRows(bool failGraphSync)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var writer = new BogConnection(db))
+            {
+                Ok(writer, "CREATE NODE TABLE P(id INT64 PRIMARY KEY)");
+                var calls = new List<string>();
+                db.GraphLog.FlushForCommit = stream =>
+                {
+                    calls.Add("graph");
+                    if (failGraphSync) throw new IOException("graph sync failed");
+                    stream.Flush(true);
+                };
+                db.StorageManager.GetWAL().FlushCommit = stream =>
+                {
+                    calls.Add("wal");
+                    stream.Flush(true);
+                };
+                var blocker = Directory.CreateDirectory(Path.Combine(path, "catalog.bin.tmp"));
+                try
+                {
+                    var result = writer.Query("UNWIND range(1,12) AS i CREATE (:P {id:i})");
+                    if (failGraphSync) Assert.Contains("graph sync failed", result.ErrorMessage);
+                    else Assert.True(result.IsSuccess, result.ErrorMessage);
+                    Assert.Equal(failGraphSync ? new[] { "graph" } : new[] { "graph", "wal" }, calls);
+                    using var recovered = BogDatabase.Open(path,
+                        new BogDatabaseOptions().WithReadOnly().WithReadCommittedRecoveryState());
+                    using var reader = new BogConnection(recovered);
+                    Assert.Equal(failGraphSync ? 0 : 12, Ids(reader).Length);
+                    Assert.Equal(Ids(reader), Ids(writer));
+                }
+                finally { blocker.Delete(); }
+                db.GraphLog.FlushForCommit = stream => stream.Flush(true);
+                Ok(writer, "CREATE (:P {id:13})");
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var check = new BogConnection(reopened);
+            Assert.Equal(failGraphSync ? new long[] { 13 } : Enumerable.Range(1,13).Select(i => (long)i), Ids(check));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Theory]
     [InlineData("auto")]
     [InlineData("api")]
     [InlineData("cypher")]

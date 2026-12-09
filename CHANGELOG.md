@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DDL inside an explicit transaction now raises an error. Run table, sequence and index DDL as its own statement outside the transaction. Other work in the open transaction can still commit or roll back.
 - A commit succeeds once its WAL record is flushed. If the checkpoint that follows fails, the commit still reports success and the checkpoint stays pending; later commits, `Checkpoint()` and close retry it. An explicit `Checkpoint()` still throws the storage error. Read `CheckpointStatus` to detect a checkpoint that keeps failing.
 - Database-level catalog calls such as `BogDatabase.CreateIndex` no longer fail while another connection has a read transaction open. While another connection has a write in progress, including a short auto-commit write, they fail immediately with an error naming that cause. Retry once the write finishes.
+- File-backed writes sync the graph log once per transaction before publishing its WAL commit marker. This reduces the cost of bulk inserts.
 
 ### Fixed
 

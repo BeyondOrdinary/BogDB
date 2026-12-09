@@ -17,6 +17,22 @@ internal sealed class GraphLogWriter : IDisposable
     private readonly object _lock = new object();
     private FileStream? _stream;
     private BinaryWriter? _writer;
+    private bool _needsDurableFlush;
+    internal Action<FileStream> FlushForCommit { get; set; } = stream => stream.Flush(flushToDisk: true);
+
+    internal long FlushAndGetCommitOffset()
+    {
+        lock (_lock)
+        {
+            if (_stream == null) return 0;
+            if (_needsDurableFlush)
+            {
+                FlushForCommit(_stream);
+                _needsDurableFlush = false;
+            }
+            return _stream.Length;
+        }
+    }
 
     public GraphLogWriter(string dbPath, WAL wal, bool inMemory, bool readOnly = false)
     {
@@ -74,6 +90,7 @@ internal sealed class GraphLogWriter : IDisposable
             _stream.SetLength(0);
             _stream.Seek(0, SeekOrigin.Begin);
             _stream.Flush(true);
+            _needsDurableFlush = false;
         }
     }
 
@@ -97,6 +114,7 @@ internal sealed class GraphLogWriter : IDisposable
             _stream.SetLength(checked((long)length));
             _stream.Seek(0, SeekOrigin.End);
             _stream.Flush(true);
+            _needsDurableFlush = false;
         }
     }
 
@@ -110,7 +128,9 @@ internal sealed class GraphLogWriter : IDisposable
 
             GraphLogFormat.WriteRecord(_writer, recordType, tableName, id, id2, props, edgeOrdinal);
             _writer.Flush();
-            _stream.Flush(true);
+            // WAL page images still see every record. Sync the graph file once before
+            // publishing the commit marker that makes this transaction's tail visible.
+            _needsDurableFlush = true;
 
             var endOffset = _stream.Position;
             LogTouchedPages(startOffset, endOffset);

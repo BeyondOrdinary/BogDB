@@ -2640,8 +2640,9 @@ public partial class BogDatabase : IDisposable
             Options.BufferPoolSizeBytes,
             Options.MaxMappedDatabaseSizeBytes,
             StorageManager.GetWAL());
-        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts, FinishLogRetirement);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
+        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts, FinishLogRetirement,
+            GraphLog.FlushAndGetCommitOffset);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
         Catalog.AttachMutationGuard(TransactionManager.EnterCatalogMutation, TransactionManager.ThrowIfFaulted);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
