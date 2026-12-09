@@ -439,9 +439,7 @@ public sealed class WALReplayer
         // Deserialize the catalog entry and create the table
         if (record.SerializedEntry.Length > 0)
         {
-            using var ms = new MemoryStream(record.SerializedEntry);
-            using var br = new BinaryReader(ms);
-            var entry = Catalog.CatalogEntry.Deserialize(br);
+            var entry = record.ReadEntry();
             if (entry != null)
             {
                 database.ReplayCreateTable(entry);

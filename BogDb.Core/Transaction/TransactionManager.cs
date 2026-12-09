@@ -26,12 +26,15 @@ namespace BogDb.Core.Transaction
 
         private readonly Action<Transaction>? _discardRecoveryArtifacts;
 
+        private readonly Action? _prepareNextWriter;
+
         public TransactionManager(StorageManager storageManager) : this(storageManager, null) { }
 
-        internal TransactionManager(StorageManager storageManager, Action<Transaction>? discardRecoveryArtifacts)
+        internal TransactionManager(StorageManager storageManager, Action<Transaction>? discardRecoveryArtifacts, Action? prepareNextWriter = null)
         {
             _storageManager = storageManager;
             _discardRecoveryArtifacts = discardRecoveryArtifacts;
+            _prepareNextWriter = prepareNextWriter;
             _lastTransactionID = Transaction.START_TRANSACTION_ID;
             _lastTimestamp = 1;
         }
@@ -59,6 +62,7 @@ namespace BogDb.Core.Transaction
                                     "Cannot start a new write transaction in the system. " +
                                     "Only one write transaction at a time is allowed in the system.");
                             }
+                            _prepareNextWriter?.Invoke();
                             var transaction = new Transaction(type, ++_lastTransactionID, _lastTimestamp);
                             _activeTransactions.Add(transaction);
                             
@@ -80,6 +84,9 @@ namespace BogDb.Core.Transaction
         }
 
         public void Commit(ClientContext clientContext, Transaction transaction)
+            => Commit(clientContext, transaction, null);
+
+        internal void Commit(ClientContext clientContext, Transaction transaction, Action? afterCommit)
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
@@ -97,13 +104,22 @@ namespace BogDb.Core.Transaction
                     case TransactionType.RECOVERY:
                     case TransactionType.WRITE:
                     {
-                        _lastTimestamp++;
-                        transaction.Commit(_lastTimestamp);
+                        try
+                        {
+                            _storageManager.EnsureDirectoryOwnership();
+                            _storageManager.GetWAL().LogAndFlushCommit(transaction, _storageManager.GetGraphLogFileSize());
+                        }
+                        catch
+                        {
+                            transaction.RollbackOnly = true;
+                            // Remove a marker whose write completed but whose flush failed.
+                            _discardRecoveryArtifacts?.Invoke(transaction);
+                            throw;
+                        }
+
+                        CheckpointPending = !_storageManager.IsInMemory;
+                        transaction.Commit(++_lastTimestamp);
                         transaction.CommitVersionedChanges();
-                        _storageManager.GetWAL().LogAndFlushCommit(
-                            transaction,
-                            _storageManager.GetGraphLogFileSize());
-                        
                         var shouldCheckpoint = transaction.ForceCheckpoint; // Emulate Checkpointer::canAutoCheckpoint
                         
                         ClearTransactionNoLock(transaction.ID);
@@ -117,6 +133,8 @@ namespace BogDb.Core.Transaction
                     default:
                         throw new TransactionManagerException("Invalid transaction type to commit.");
                 }
+                // Keep the checkpoint decision and publication serialized with new writers.
+                afterCommit?.Invoke();
             }
         }
 
@@ -148,14 +166,28 @@ namespace BogDb.Core.Transaction
             }
         }
 
-        internal bool TryPersistSnapshot(Action persist)
+        internal bool CheckpointPending { get; private set; }
+
+        internal bool TryPersistSnapshot(Action persist, bool afterCommit = false)
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
                 if (HasActiveWriteTransactionNoLock())
                     return false;
-                persist();
-                return true;
+                try
+                {
+                    persist();
+                    CheckpointPending = false;
+                    return true;
+                }
+                catch (Exception ex) when (afterCommit && ex is not OutOfMemoryException)
+                {
+                    // The commit is durable. Explicit CHECKPOINT still surfaces storage
+                    // errors; subsequent commits and close retry the snapshot.
+                    CheckpointPending = true;
+                    System.Diagnostics.Trace.TraceWarning($"Checkpoint pending: {ex.Message}");
+                    return false;
+                }
             }
         }
 

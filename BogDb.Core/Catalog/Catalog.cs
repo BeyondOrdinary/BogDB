@@ -54,7 +54,13 @@ public sealed class Catalog : IDisposable
     }
 
     public ulong Version => _version;
-    public void IncrementVersion() => _version++;
+    internal ulong SchemaVersion { get; private set; }
+    internal void InvalidateQueryCache() => _version++;
+    public void IncrementVersion()
+    {
+        SchemaVersion++;
+        InvalidateQueryCache();
+    }
     public void ResetVersion() => _version = 0;
     public bool ChangedSinceLastCheckpoint() => _version != 0;
 
@@ -166,13 +172,13 @@ public sealed class Catalog : IDisposable
     internal void CreateSequenceEntry(Transaction.Transaction tx, SequenceCatalogEntry entry)
     {
         ChangeSequences(set => set.CreateEntry(tx, entry));
-        IncrementVersion();
+        InvalidateQueryCache();
     }
 
     internal void DropSequenceEntry(Transaction.Transaction tx, string name)
     {
         ChangeSequences(set => set.DropEntry(tx, name));
-        IncrementVersion();
+        InvalidateQueryCache();
     }
 
     internal long SetSequenceValue(string name, long value)

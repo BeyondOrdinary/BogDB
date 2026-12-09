@@ -151,6 +151,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
             RegisterRowUpdateUndo(tx, rowIndex, id);
             _propertyStore.ClearRowProperties(tx, rowIndex);
             _propertyStore.ApplyRowProperties(tx, rowIndex, properties);
+            PersistNodeChange(rowIndex, properties);
             LogNodeInsertionToWal(properties);
             return;
         }
@@ -276,6 +277,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         ThrowIfColumnWriteConflict(rowIndex, tx, "deleting");
         tx.TrackVersionedRowAction(Storage.UndoRecordType.DELETE_INFO, UndoReplayHandler, rowIndex);
         _rowVersions.Set(rowIndex, rowVersion with { DeleteVersion = tx.ID });
+        PersistNodeChange(rowIndex, null);
         _wal?.LogNodeDeletion(_tableId, rowIndex, id);
         return true;
     }
@@ -328,6 +330,8 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         RegisterRowUpdateUndo(tx, rowIndex, id, propertyName);
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.Update(tx, rowIndex, value);
+        if (_graphLog?.IsEnabled == true)
+            PersistNodeChange(rowIndex, _propertyStore.BuildVisibleProperties(tx, rowIndex));
         _wal?.LogNodeUpdate(_tableId, GetColumnOrdinal(propertyName), rowIndex, value);
         return true;
     }
@@ -743,20 +747,11 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     void IRowUndoReplayHost.TrimRolledBackTail()
         => TrimRolledBackTail();
 
-    void IRowUndoReplayHost.PersistCommittedUpdate(int rowIndex, Dictionary<string, object> properties)
+    private void PersistNodeChange(int rowIndex, Dictionary<string, object>? properties)
     {
-        if (_graphLog is null || string.IsNullOrEmpty(_tableName) || rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
-            return;
-
-        _graphLog.AppendNode(_tableName, _rowKeyIndex[rowIndex], properties);
-    }
-
-    void IRowUndoReplayHost.PersistCommittedDelete(int rowIndex)
-    {
-        if (_graphLog is null || string.IsNullOrEmpty(_tableName) || rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
-            return;
-
-        _graphLog.AppendNodeDelete(_tableName, _rowKeyIndex[rowIndex]);
+        if (_graphLog?.IsEnabled != true || _tableName == null) return;
+        if (properties == null) _graphLog.AppendNodeDelete(_tableName, _rowKeyIndex[rowIndex]);
+        else _graphLog.AppendNode(_tableName, _rowKeyIndex[rowIndex], properties);
     }
 }
 
@@ -944,6 +939,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             RegisterRowUpdateUndo(tx, rowIndex, key);
             _propertyStore.ClearRowProperties(tx, rowIndex);
             _propertyStore.ApplyRowProperties(tx, rowIndex, properties);
+            PersistEdgeChange(tx, rowIndex, properties);
             LogRelInsertionToWal(key, properties);
             return false;
         }
@@ -1087,6 +1083,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         tx.TrackVersionedRowAction(Storage.UndoRecordType.DELETE_INFO, UndoReplayHandler, rowIndex);
         _rowVersions.Set(rowIndex, rowVersion with { DeleteVersion = tx.ID });
         var key = _rowKeyIndex[rowIndex];
+        PersistEdgeChange(tx, rowIndex, null);
         _wal?.LogRelDeletion(_tableId, key.From.GetHashCode(), key.To.GetHashCode(), rowIndex);
         return true;
     }
@@ -1186,6 +1183,8 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.Update(tx, rowIndex, value);
         var key = _rowKeyIndex[rowIndex];
+        if (_graphLog?.IsEnabled == true)
+            PersistEdgeChange(tx, rowIndex, _propertyStore.BuildVisibleProperties(tx, rowIndex));
         _wal?.LogRelUpdate(_tableId, GetColumnOrdinal(propertyName),
             key.From.GetHashCode(), key.To.GetHashCode(), rowIndex, value);
         return true;
@@ -1329,6 +1328,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         RegisterRowUpdateUndo(tx, rowIndex, _rowKeyIndex[rowIndex]);
         _propertyStore.ClearRowProperties(tx, rowIndex);
         _propertyStore.ApplyRowProperties(tx, rowIndex, properties);
+        PersistEdgeChange(tx, rowIndex, properties);
         return true;
     }
 
@@ -1678,28 +1678,19 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     void IRowUndoReplayHost.TrimRolledBackTail()
         => TrimRolledBackTail();
 
-    void IRowUndoReplayHost.PersistCommittedUpdate(int rowIndex, Dictionary<string, object> properties)
-        => PersistEdgeChange(rowIndex, properties);
-
-    void IRowUndoReplayHost.PersistCommittedDelete(int rowIndex)
-        => PersistEdgeChange(rowIndex, null);
-
-    private void PersistEdgeChange(int rowIndex, Dictionary<string, object>? properties)
+    private void PersistEdgeChange(Transaction.Transaction tx, int rowIndex, Dictionary<string, object>? properties)
     {
         if (_graphLog?.IsEnabled != true || _tableName == null)
             return;
 
         var key = _rowKeyIndex[rowIndex];
         int ordinal = 0;
-        // Checkpoints compact tombstones. Count siblings still present in the log at this
-        // commit callback, including siblings whose pending delete has yet to be logged.
+        // The graph log contains preceding changes in this writer’s operation order.
         foreach (var entry in _outAdj[key.From])
         {
             if (entry.RowIndex >= rowIndex || _rowKeyIndex[entry.RowIndex] != key)
                 continue;
-            var version = _rowVersions.Get(entry.RowIndex);
-            if (version.InsertVersion != VersionInfo.InvalidVersion &&
-                version.DeleteVersion >= Transaction.Transaction.START_TRANSACTION_ID)
+            if (_rowVersions.IsVisible(tx, entry.RowIndex))
                 ordinal++;
         }
         _graphLog.AppendEdgeChange(_tableName, key, ordinal, properties);
@@ -2377,8 +2368,10 @@ public class BogDatabase : IDisposable
         }
 
         StorageManager.GetWAL().LogDropTableRecord(checked((uint)entry.TableID));
+        var beforeDrop = Catalog.SchemaVersion;
         Catalog.DropIndexEntriesForTable(transaction, tableName);
         Catalog.DropTableEntry(transaction, tableName);
+        transaction.LoggedSchemaChanges += Catalog.SchemaVersion - beforeDrop;
     }
 
     internal void AlterTableAddProperty(
@@ -2660,7 +2653,7 @@ public class BogDatabase : IDisposable
             Options.BufferPoolSizeBytes,
             Options.MaxMappedDatabaseSizeBytes,
             StorageManager.GetWAL());
-        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts);
+        TransactionManager = new TransactionManager(StorageManager, DiscardPendingRecoveryArtifacts, PrepareNextWriter);
         GraphLog = new Storage.GraphLogWriter(path, StorageManager.GetWAL(), _isInMemory, IsReadOnly);
         GraphStore = new Storage.GraphStore(path, _isInMemory);
         _columnFactory = new Storage.Table.ColumnFactory(BufferManager, path, _isInMemory);
@@ -2813,9 +2806,7 @@ public class BogDatabase : IDisposable
         {
             if (record is Transaction.CreateCatalogEntryWALRecord createRecord && createRecord.SerializedEntry.Length > 0)
             {
-                using var ms = new System.IO.MemoryStream(createRecord.SerializedEntry);
-                using var br = new System.IO.BinaryReader(ms);
-                var entry = BogDb.Core.Catalog.CatalogEntry.Deserialize(br);
+                var entry = createRecord.ReadEntry();
                 if (!catalog.ContainsTable(null, entry.Name))
                 {
                     if (entry is not BogDb.Core.Catalog.TableCatalogEntry tableEntry)
@@ -2956,20 +2947,35 @@ public class BogDatabase : IDisposable
         }
     }
 
+    private bool _retiringCheckpointLogs;
+    private bool _catalogCheckpointRequired;
+    internal bool CheckpointPending => TransactionManager.CheckpointPending;
+
+    internal void CheckpointAfterCommit(bool requiresCatalogSnapshot)
+    {
+        if (_isInMemory || IsReadOnly) return;
+        _catalogCheckpointRequired |= requiresCatalogSnapshot;
+        TransactionManager.TryPersistSnapshot(WriteSnapshot, afterCommit: !requiresCatalogSnapshot);
+    }
+
     internal bool PersistState()
         => _isInMemory || IsReadOnly || TransactionManager.TryPersistSnapshot(WriteSnapshot);
 
     private void WriteSnapshot()
     {
         StorageManager.EnsureDirectoryOwnership();
+        FinishLogRetirement();
         Directory.CreateDirectory(DatabasePath);
 
         var catalogPath = Path.Combine(DatabasePath, CatalogFileName);
-        using (var stream = new FileStream(catalogPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var stream = new FileStream(catalogPath + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
         using (var writer = new BinaryWriter(stream))
         {
             Catalog.Serialize(writer);
+            writer.Flush();
+            stream.Flush(true);
         }
+        File.Move(catalogPath + ".tmp", catalogPath, overwrite: true);
 
         // Flush all page-backed columns to their .kz files and write the manifest
         _columnFactory?.CheckpointAll();
@@ -3000,8 +3006,26 @@ public class BogDatabase : IDisposable
         foreach (var nodeIdx in NodeIndexes.Values)
             nodeIdx.CheckpointDiskIndexes();
 
+        _retiringCheckpointLogs = true;
+        FinishLogRetirement();
+        _catalogCheckpointRequired = false;
+    }
+
+    private void PrepareNextWriter()
+    {
+        // Later graph writes may depend on a rename or other schema change without redo.
+        if (_catalogCheckpointRequired) PersistState();
+        else FinishLogRetirement();
+    }
+
+    // The published snapshot names this WAL generation and graph-log offset. Finish
+    // retiring both before accepting another writer, even if an earlier truncate failed.
+    private void FinishLogRetirement()
+    {
+        if (!_retiringCheckpointLogs) return;
         GraphLog.Clear();
         StorageManager.GetWAL().Clear();
+        _retiringCheckpointLogs = false;
     }
 
     internal void DiscardPendingRecoveryArtifacts(Transaction.Transaction transaction)
@@ -3011,8 +3035,8 @@ public class BogDatabase : IDisposable
 
         ArgumentNullException.ThrowIfNull(transaction);
 
-        GraphLog.Truncate(transaction.RecoveryGraphLogOffset);
         StorageManager.GetWAL().Truncate(transaction.RecoveryWalOffset);
+        GraphLog.Truncate(transaction.RecoveryGraphLogOffset);
     }
 
     private static CatalogModel? LoadCatalog(string databasePath)

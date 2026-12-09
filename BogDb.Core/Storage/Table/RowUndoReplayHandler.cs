@@ -8,8 +8,6 @@ internal interface IRowUndoReplayHost
 {
     void ReplaceCommittedRow(int rowIndex, Dictionary<string, object> properties);
     void TrimRolledBackTail();
-    void PersistCommittedUpdate(int rowIndex, Dictionary<string, object> properties);
-    void PersistCommittedDelete(int rowIndex);
 }
 
 internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
@@ -90,8 +88,7 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
     {
         if (rowIndex < _rowVersions.Count)
         {
-            if (_rowVersions.CommitDelete(context, rowIndex))
-                _host.PersistCommittedDelete(rowIndex);
+            _rowVersions.CommitDelete(context, rowIndex);
         }
     }
 
@@ -118,7 +115,6 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
         if (rowVersion.InsertVersion == context.CommitVersion && rowVersion.DeleteVersion != context.PendingVersion)
             CommitColumnSnapshot(rowIndex, properties, context.CommitVersion);
         _host.ReplaceCommittedRow(rowIndex, properties);
-        _host.PersistCommittedUpdate(rowIndex, properties);
     }
 
     private void RollbackUpdatedRow(UndoReplayContext context, int rowIndex)
