@@ -80,27 +80,16 @@ public class FtsExtension : IExtension
         RebuildAll(database);
     }
 
-    /// <summary>Incrementally applies a committed node upsert to a live index (remove-then-add) and advances the fingerprint.</summary>
-    internal void ApplyIncrementalUpsert(BogDatabase database, FtsIndexDefinition definition, long docId, string text)
+    internal void ApplyCommittedChange(BogDatabase database, BogDb.Core.Transaction.Transaction writer,
+        FtsIndexDefinition definition, long docId, string? text)
     {
         lock (Indexes)
         {
-            if (!Indexes.TryGetValue(definition.IndexName, out var index))
-                return;
-            index.RemoveDocument(docId);
-            index.AddDocument(docId, text);
-            Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
-        }
-    }
-
-    /// <summary>Incrementally applies a committed node delete to a live index and advances the fingerprint.</summary>
-    internal void ApplyIncrementalDelete(BogDatabase database, FtsIndexDefinition definition, long docId)
-    {
-        lock (Indexes)
-        {
-            if (!Indexes.TryGetValue(definition.IndexName, out var index))
-                return;
-            index.RemoveDocument(docId);
+            if (!Indexes.TryGetValue(definition.IndexName, out var index)) return;
+            if (index.Remember(writer.CommitTS, docId) is { } retire)
+                database.TransactionManager.RetireIndexVersion(writer, () => { lock (Indexes) retire(); });
+            if (text == null) index.RemoveDocument(docId);
+            else index.AddDocument(docId, text);
             Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
         }
     }
@@ -113,6 +102,7 @@ public class FtsExtension : IExtension
     internal FtsIndex BuildAndRegister(BogDatabase database, FtsIndexDefinition definition)
     {
         var index = FtsIndexBuilder.Build(database, definition);
+        index.BuiltAt = database.GetReadSnapshot().StartTS;
         Definitions[definition.IndexName] = definition;
         Indexes[definition.IndexName] = index;
         Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
@@ -121,29 +111,37 @@ public class FtsExtension : IExtension
 
     internal List<(long docId, double score)> Search(BogDatabase database, string name, string text, int topK, bool conjunctive)
     {
-        var snapshot = database.GetReadSnapshot();
+        BogDb.Core.Transaction.Transaction snapshot;
         FtsIndexDefinition? definition;
         lock (Indexes)
         {
+            snapshot = database.GetReadSnapshot();
             Definitions.TryGetValue(name, out definition);
-            if (Indexes.TryGetValue(name, out var index) && database.CanReadLatestIndex(snapshot) &&
-                (definition == null || Fingerprints.GetValueOrDefault(name) == database.GetNodeWriteFingerprint(definition.TableName)))
-                return index.Query(text, topK, conjunctive);
+            if (Indexes.TryGetValue(name, out var index) && snapshot.IsReadOnly() && snapshot.StartTS >= index.BuiltAt)
+                return index.QueryAt(snapshot.StartTS, text, topK, conjunctive);
         }
-        // A historical or private writer view can differ in both term membership and BM25 statistics.
+        // A writer needs its uncommitted changes. A snapshot predating this index build
+        // or an index missing at open also has no maintained version to query.
         if (definition == null) return [];
+        return RebuildForSnapshot(database, definition, snapshot).Query(text, topK, conjunctive);
+    }
+
+    internal FtsIndex RebuildForSnapshot(BogDatabase database, FtsIndexDefinition definition,
+        BogDb.Core.Transaction.Transaction snapshot)
+    {
+        var name = definition.IndexName;
         var rebuilt = FtsIndexBuilder.Build(database, definition, snapshot);
-        var results = rebuilt.Query(text, topK, conjunctive);
         if (database.CanReadLatestIndex(snapshot))
             database.PublishIndexIfCurrent(snapshot, () =>
             {
                 lock (Indexes)
                 {
+                    rebuilt.BuiltAt = snapshot.StartTS;
                     Indexes[name] = rebuilt;
                     Fingerprints[name] = database.GetNodeWriteFingerprint(definition.TableName);
                 }
             });
-        return results;
+        return rebuilt;
     }
 
     /// <summary>Removes an index (definition + live instance + fingerprint) and persists the change.</summary>
@@ -399,20 +397,10 @@ internal sealed class FtsMutationListener : INodeMutationListener
             if (!_ext.Indexes.ContainsKey(definition.IndexName))
                 continue;
 
-            if (kind == NodeMutationKind.Delete)
-            {
-                transaction.TrackVersionedAction(
-                    BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
-                    () => _ext.ApplyIncrementalDelete(_db, definition, docId),
-                    () => { });
-                continue;
-            }
-
-            // Upsert: capture the concatenated indexed text now so a rollback simply never applies it.
-            var text = BuildText(definition, properties);
+            var text = kind == NodeMutationKind.Delete ? null : BuildText(definition, properties);
             transaction.TrackVersionedAction(
                 BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
-                () => _ext.ApplyIncrementalUpsert(_db, definition, docId, text),
+                () => _ext.ApplyCommittedChange(_db, transaction, definition, docId, text),
                 () => { });
         }
     }
@@ -674,7 +662,7 @@ internal sealed class RebuildFtsIndexTableFunction : ITableFunction
 
         foreach (var indexName in targets)
         {
-            var index = _ext.BuildAndRegister(_db, _ext.Definitions[indexName]);
+            var index = _ext.RebuildForSnapshot(_db, _ext.Definitions[indexName], _db.GetReadSnapshot());
             yield return new Dictionary<string, object?>
             {
                 ["index"] = indexName,

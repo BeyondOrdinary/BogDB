@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Full-text search uses versioned postings and BM25 corpus statistics during ingest. Older readers can query the maintained index while newer writes commit.
+
 - Queries and catalog reads wait for concurrent schema changes to commit. An already running query finishes against its bound schema.
 - Concurrent scans, direct reads, graph algorithms, and full-text and vector searches use the reader’s transaction snapshot while another connection changes data.
 - A failed schema commit takes the open database handle out of service. Close it and reopen the database before continuing. Extension index definitions now commit atomically with the catalog. Existing FTS and vector definition files are read until the first change to that extension's indexes.
