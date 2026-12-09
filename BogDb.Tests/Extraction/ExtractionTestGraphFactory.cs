@@ -9,8 +9,6 @@ internal static class ExtractionTestGraphFactory
     {
         var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["name"] = LogicalTypeID.STRING,
@@ -28,6 +26,7 @@ internal static class ExtractionTestGraphFactory
         {
             ["since"] = LogicalTypeID.INT64
         });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNode("Person", "alice", new Dictionary<string, object>
         {
@@ -70,8 +69,6 @@ internal static class ExtractionTestGraphFactory
     {
         var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["name"] = LogicalTypeID.STRING
@@ -84,6 +81,7 @@ internal static class ExtractionTestGraphFactory
         {
             ["since"] = LogicalTypeID.INT64
         });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNode("Person", "shared-id", new Dictionary<string, object>
         {

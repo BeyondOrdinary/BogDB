@@ -18,7 +18,6 @@ public class WindowFunctionTests
         var db   = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Employee", new Dictionary<string, LogicalTypeID>
         {
             ["id"]     = LogicalTypeID.INT64,
@@ -26,6 +25,7 @@ public class WindowFunctionTests
             ["dept"]   = LogicalTypeID.STRING,
             ["salary"] = LogicalTypeID.INT64,
         });
+        conn.BeginWriteTransaction();
 
         // dept=Sales: Alice(9000), Bob(7000), Carol(8000)
         // dept=Eng:   Dave(10000), Eve(9500)

@@ -19,7 +19,6 @@ public class OptimizerRuleBreadthTests
         var conn = new BogConnection(db);
 
         // EnsureNodeTable and EnsureRelTable require an active write transaction
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"]   = LogicalTypeID.INT64,
@@ -27,6 +26,7 @@ public class OptimizerRuleBreadthTests
             ["dept"] = LogicalTypeID.STRING,
         });
         conn.EnsureRelTable("KNOWS", "Person", "Person", new Dictionary<string, LogicalTypeID>());
+        conn.BeginWriteTransaction();
 
         for (int i = 1; i <= 10; i++)
         {

@@ -163,7 +163,7 @@ The graph seeds in ~100ms and is ready immediately.
 | `EnsureRelTable` | `MADE`, `TO`, `USED`, `LINKED_TO`, `FLAGGED_BY` |
 | `UpsertNodeById` | Seed — 150 accounts, 820+ transactions, 60+ identifiers |
 | `UpsertRelationshipById` | All 1,200+ edges with optional properties |
-| `BeginWriteTransaction` / `Commit` | Schema + seed in two separate transactions |
+| `BeginWriteTransaction` / `Commit` | Seed data in one transaction after schema setup |
 | `conn.Query(cypher)` | All commands via `Execute()` |
 | `(a)-[:USED]->(id)<-[:USED]-(b)` | Diamond identifier-sharing pattern |
 | `COUNT(DISTINCT id)` + `WITH … WHERE` | Graph-level HAVING equivalent |

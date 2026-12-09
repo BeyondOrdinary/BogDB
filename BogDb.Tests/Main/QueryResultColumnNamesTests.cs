@@ -19,12 +19,12 @@ public class QueryResultColumnNamesTests
     {
         var db   = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("P", new Dictionary<string, LogicalTypeID>
         {
             ["name"]  = LogicalTypeID.STRING,
             ["score"] = LogicalTypeID.DOUBLE,
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNodeById("P", "p1", new() { ["name"] = "Alice", ["score"] = 90.0 });
         conn.UpsertNodeById("P", "p2", new() { ["name"] = "Bob",   ["score"] = 70.0 });
         conn.UpsertNodeById("P", "p3", new() { ["name"] = "Carol", ["score"] = 80.0 });

@@ -20,12 +20,12 @@ public class EndToEndPipelineTests
         using var connection = new BogConnection(database);
 
         // Set up the schema so the binder can resolve n.age
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             { "age", 25L }
@@ -48,11 +48,11 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             { "age", 25L }
@@ -77,12 +77,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
         connection.UpsertRelationship("KNOWS", 1L, 2L, new System.Collections.Generic.Dictionary<string, object>());
@@ -104,12 +104,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
@@ -136,12 +136,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
@@ -168,7 +168,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
@@ -177,6 +176,7 @@ public class EndToEndPipelineTests
         {
             { "since", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
         connection.UpsertRelationship("KNOWS", 1L, 2L, new System.Collections.Generic.Dictionary<string, object> { { "since", 2020L } });
@@ -198,7 +198,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
@@ -207,6 +206,7 @@ public class EndToEndPipelineTests
         {
             { "since", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object> { { "age", 55L } });
@@ -232,7 +232,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Metric", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -243,7 +242,6 @@ public class EndToEndPipelineTests
             { "active", BogDb.Core.Common.LogicalTypeID.BOOL },
             { "label", BogDb.Core.Common.LogicalTypeID.STRING },
         });
-        connection.Commit();
 
         Assert.True(connection.Query("CREATE (:Metric {id:1, active:true, label:'alpha'})").IsSuccess);
         Assert.True(connection.Query("MATCH (m:Metric {id:1}) SET m.small = CAST(7 AS INT16), m.qty = CAST(100 AS INT32), m.ratio = CAST(1.5 AS FLOAT), m.exact = CAST(1.125 AS DOUBLE)").IsSuccess);
@@ -270,13 +268,13 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("TestRun", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "passed", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "total", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("TestRun", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             { "passed", 1L },
@@ -304,12 +302,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 20L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 30L } });
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
@@ -335,12 +333,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object> { { "age", 55L } });
@@ -365,12 +363,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }, { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "age", 20L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "age", 30L } });
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object> { { "age", 40L } });
@@ -406,11 +404,9 @@ public class EndToEndPipelineTests
         var cypherString = $"COPY Person FROM '{tempFile}'";
 
         // Pre-create the local node table to intercept the insert.
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID> {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
-        connection.Commit();
 
         // Act
         var result = connection.Query(cypherString);
@@ -439,7 +435,6 @@ public class EndToEndPipelineTests
 
         using var database = BogDatabase.Open(dbPath);
         using var connection = new BogConnection(database);
-        connection.BeginWriteTransaction();
 
         // Schema
         var schema = new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
@@ -448,6 +443,7 @@ public class EndToEndPipelineTests
             {"age", BogDb.Core.Common.LogicalTypeID.INT64}
         };
         connection.EnsureNodeTable("Person", schema);
+        connection.BeginWriteTransaction();
 
         // Insert nodes (unsorted)
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object> {{"name", "Charlie"}, {"age", 30L}});
@@ -587,13 +583,13 @@ public class EndToEndPipelineTests
 
         using var database = BogDatabase.Open(dbPath);
         using var connection = new BogConnection(database);
-        connection.BeginWriteTransaction();
 
         var schema = new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             {"val", BogDb.Core.Common.LogicalTypeID.INT64}
         };
         connection.EnsureNodeTable("Num", schema);
+        connection.BeginWriteTransaction();
 
         for (long i = 0; i < 10; i++)
         {
@@ -634,7 +630,6 @@ public class EndToEndPipelineTests
 
         using var database = BogDatabase.Open(dbPath);
         using var connection = new BogConnection(database);
-        connection.BeginWriteTransaction();
 
         var schema = new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
@@ -642,6 +637,7 @@ public class EndToEndPipelineTests
             {"age", BogDb.Core.Common.LogicalTypeID.INT64}
         };
         connection.EnsureNodeTable("Person", schema);
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> {{"name", "Alice"}, {"age", 20L}});
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> {{"name", "Bob"}, {"age", 30L}});
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object> {{"name", "Charlie"}, {"age", 40L}});
@@ -661,7 +657,6 @@ public class EndToEndPipelineTests
 
         using var database = BogDatabase.Open(dbPath);
         using var connection = new BogConnection(database);
-        connection.BeginWriteTransaction();
 
         var schema = new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
@@ -670,6 +665,7 @@ public class EndToEndPipelineTests
         };
         connection.EnsureNodeTable("Person", schema);
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> {{"id", 1L}, {"name", "Alice"}});
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> {{"id", 2L}, {"name", "Bob"}});
@@ -697,7 +693,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -712,6 +707,7 @@ public class EndToEndPipelineTests
         {
             { "since", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -747,7 +743,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Node", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -757,6 +752,7 @@ public class EndToEndPipelineTests
         {
             { "weight", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Node", 1L, new System.Collections.Generic.Dictionary<string, object> { { "id", 1L }, { "label", "A" } });
         connection.UpsertNode("Node", 2L, new System.Collections.Generic.Dictionary<string, object> { { "id", 2L }, { "label", "B" } });
@@ -794,12 +790,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Node", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("EDGE", "Node", "Node", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         for (long i = 1; i <= 5; i++)
         {
@@ -827,7 +823,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -837,6 +832,7 @@ public class EndToEndPipelineTests
         {
             { "score", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Company", 10L, new System.Collections.Generic.Dictionary<string, object> { { "id", 10L }, { "name", "Acme" } });
         connection.UpsertNode("Company", 30L, new System.Collections.Generic.Dictionary<string, object> { { "id", 30L }, { "name", "Core" } });
@@ -870,13 +866,13 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING }
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "id", 1L }, { "name", "Ada" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "id", 2L }, { "name", "Bob" } });
@@ -902,13 +898,13 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING }
         });
         connection.EnsureRelTable("PARTNERS_WITH", "Company", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Company", 10L, new System.Collections.Generic.Dictionary<string, object> { { "id", 10L }, { "name", "Acme" } });
         connection.UpsertNode("Company", 30L, new System.Collections.Generic.Dictionary<string, object> { { "id", 30L }, { "name", "Core" } });
@@ -1031,13 +1027,13 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING },
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" }, { "age", 25L } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" }, { "age", 40L } });
         connection.Commit();
@@ -1074,13 +1070,13 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING },
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" }, { "age", 25L } });
         connection.Commit();
 
@@ -1112,7 +1108,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1120,7 +1115,6 @@ public class EndToEndPipelineTests
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "active", BogDb.Core.Common.LogicalTypeID.BOOL }
         });
-        connection.Commit();
 
         var firstCreate = connection.Query("CREATE (:Person {id:1, nickname:'Ace', age:30, active:true})");
         Assert.True(firstCreate.IsSuccess, firstCreate.ErrorMessage);
@@ -1145,14 +1139,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING },
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
-        connection.Commit();
 
         var createResult = connection.Query(
             "CREATE (:Person $props)",
@@ -1188,13 +1180,13 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING },
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             ["id"] = 1L,
@@ -1245,7 +1237,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1257,6 +1248,7 @@ public class EndToEndPipelineTests
             { "name", BogDb.Core.Common.LogicalTypeID.STRING }
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -1285,7 +1277,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1297,6 +1288,7 @@ public class EndToEndPipelineTests
             { "name", BogDb.Core.Common.LogicalTypeID.STRING }
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -1325,7 +1317,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1337,6 +1328,7 @@ public class EndToEndPipelineTests
             { "name", BogDb.Core.Common.LogicalTypeID.STRING }
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -1374,7 +1366,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1382,6 +1373,7 @@ public class EndToEndPipelineTests
         });
         connection.EnsureRelTable("KNOWS", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
         connection.EnsureRelTable("LIKES", "Person", "Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Ann" } });
@@ -1429,7 +1421,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1441,6 +1432,7 @@ public class EndToEndPipelineTests
             { "name", BogDb.Core.Common.LogicalTypeID.STRING }
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -1481,7 +1473,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1494,6 +1485,7 @@ public class EndToEndPipelineTests
             { "revenue", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -1535,7 +1527,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1548,6 +1539,7 @@ public class EndToEndPipelineTests
             { "revenue", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
         connection.EnsureRelTable("WORKS_AT", "Person", "Company", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>());
+        connection.BeginWriteTransaction();
 
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
@@ -1585,14 +1577,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "name", BogDb.Core.Common.LogicalTypeID.STRING },
             { "visits", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
-        connection.Commit();
 
         var create = connection.Query(
             "MERGE (p:Person {id:1}) " +
@@ -1625,7 +1615,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1633,7 +1622,6 @@ public class EndToEndPipelineTests
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "active", BogDb.Core.Common.LogicalTypeID.BOOL }
         });
-        connection.Commit();
 
         Assert.True(connection.Query(
             "MERGE (:Person {id:1, nickname:'Ace', age:30, active:true})").IsSuccess);
@@ -1659,12 +1647,12 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "age", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             { "age", 35L }
@@ -1690,7 +1678,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1706,6 +1693,7 @@ public class EndToEndPipelineTests
             { "since", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "note", BogDb.Core.Common.LogicalTypeID.STRING }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Company", 10L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Acme" } });
         connection.Commit();
@@ -1750,7 +1738,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1766,6 +1753,7 @@ public class EndToEndPipelineTests
             { "score", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "active", BogDb.Core.Common.LogicalTypeID.BOOL }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Alice" } });
         connection.UpsertNode("Person", 2L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Bob" } });
         connection.UpsertNode("Company", 10L, new System.Collections.Generic.Dictionary<string, object> { { "name", "Acme" } });
@@ -1800,7 +1788,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1816,7 +1803,6 @@ public class EndToEndPipelineTests
             { "since", BogDb.Core.Common.LogicalTypeID.INT64 },
             { "note", BogDb.Core.Common.LogicalTypeID.STRING }
         });
-        connection.Commit();
 
         var createResult = connection.Query(
             "MERGE (p:Person {id:1})-[r:WORKS_AT {since:2020}]->(c:Company {id:10}) " +
@@ -1861,7 +1847,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1887,7 +1872,6 @@ public class EndToEndPipelineTests
             { "hq", BogDb.Core.Common.LogicalTypeID.BOOL },
             { "note", BogDb.Core.Common.LogicalTypeID.STRING }
         });
-        connection.Commit();
 
         var createResult = connection.Query(
             "MERGE (p:Person {id:1})-[w:WORKS_AT {since:2020}]->(c:Company {id:10})-[l:LOCATED_IN {hq:true}]->(city:City {id:100}) " +
@@ -1939,7 +1923,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 },
@@ -1962,7 +1945,6 @@ public class EndToEndPipelineTests
             { "active", BogDb.Core.Common.LogicalTypeID.BOOL },
             { "note", BogDb.Core.Common.LogicalTypeID.STRING }
         });
-        connection.Commit();
 
         var createResult = connection.Query(
             "MERGE (p:Person {id:4})-[w:WORKS_AT {score:8, active:true}]->(c:Company {id:12}), (city:City {id:101}) " +
@@ -2014,7 +1996,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.INT64 }
@@ -2027,6 +2008,7 @@ public class EndToEndPipelineTests
         {
             { "length", BogDb.Core.Common.LogicalTypeID.STRING }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 0L, new System.Collections.Generic.Dictionary<string, object>());
         connection.UpsertNode("Person", 3L, new System.Collections.Generic.Dictionary<string, object>());
         connection.Commit();
@@ -2062,7 +2044,6 @@ public class EndToEndPipelineTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Step", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             { "id", BogDb.Core.Common.LogicalTypeID.STRING },
@@ -2070,6 +2051,7 @@ public class EndToEndPipelineTests
             { "name", BogDb.Core.Common.LogicalTypeID.STRING },
             { "duration_ms", BogDb.Core.Common.LogicalTypeID.INT64 }
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Step", "s1", new System.Collections.Generic.Dictionary<string, object>
         {
             { "keyword", "Given " },

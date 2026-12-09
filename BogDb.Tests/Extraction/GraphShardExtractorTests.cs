@@ -281,10 +281,10 @@ public sealed class GraphShardExtractorTests
             using (var db = BogDatabase.Open(path))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID> { ["name"] = LogicalTypeID.STRING });
                 conn.EnsureNodeTable("City", new Dictionary<string, LogicalTypeID> { ["name"] = LogicalTypeID.STRING });
                 conn.EnsureRelTable("LIVES_IN", "Person", "City", new Dictionary<string, LogicalTypeID> { ["since"] = LogicalTypeID.INT64 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object> { ["name"] = "Alice" });
                 conn.UpsertNode("City", "seattle", new Dictionary<string, object> { ["name"] = "Seattle" });
                 conn.UpsertRelationship("LIVES_IN", "alice", "seattle", new Dictionary<string, object> { ["since"] = 2019L });

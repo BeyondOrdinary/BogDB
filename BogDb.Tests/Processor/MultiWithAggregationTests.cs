@@ -20,12 +20,12 @@ public class MultiWithAggregationTests
     {
         var db   = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Item", new Dictionary<string, LogicalTypeID>
         {
             ["cat"]   = LogicalTypeID.STRING,
             ["score"] = LogicalTypeID.DOUBLE,
         });
+        conn.BeginWriteTransaction();
         // Two categories: A (scores 80, 90 → avg 85), B (score 70 → avg 70)
         conn.UpsertNodeById("Item", "i1", new() { ["cat"] = "A", ["score"] = 80.0 });
         conn.UpsertNodeById("Item", "i2", new() { ["cat"] = "A", ["score"] = 90.0 });

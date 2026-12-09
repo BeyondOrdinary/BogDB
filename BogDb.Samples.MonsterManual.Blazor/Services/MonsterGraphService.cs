@@ -73,8 +73,6 @@ public class MonsterGraphService
     private void SetupSchema()
     {
         if (_schemaInitialized) return;
-        _conn.BeginWriteTransaction();
-
         // Monster Node
         _conn.EnsureNodeTable("Monster", new()
         {
@@ -105,8 +103,6 @@ public class MonsterGraphService
 
         // Add to Dungeon Edge
         _conn.EnsureRelTable("IN_DUNGEON", "Monster", "Dungeon", new());
-
-        _conn.Commit();
         _schemaInitialized = true;
     }
 

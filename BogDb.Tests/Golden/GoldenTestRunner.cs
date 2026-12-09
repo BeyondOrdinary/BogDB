@@ -348,13 +348,11 @@ public static class GoldenTestRunner
         new JsonExtension().Load(db);
         using var conn = new BogConnection(db);
 
-        // 1. Apply schema (programmatic API, inside a write tx)
-        conn.BeginWriteTransaction();
+        // 1. Apply schema as standalone statements.
         foreach (var nt in corpus.Schema.NodeTables)
             conn.EnsureNodeTable(nt.TableName, nt.Columns);
         foreach (var rt in corpus.Schema.RelTables)
             conn.EnsureRelTable(rt.RelType, rt.FromTable, rt.ToTable, rt.Properties);
-        conn.Commit();
 
         // 2. Apply DML setup statements (Query API, inside a write tx)
         conn.BeginWriteTransaction();

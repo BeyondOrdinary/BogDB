@@ -13,13 +13,13 @@ public class IndexPredicateExtractionTests
         var db = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             { "id", LogicalTypeID.STRING },
             { "name", LogicalTypeID.STRING },
             { "age", LogicalTypeID.INT64 }
         });
+        conn.BeginWriteTransaction();
         conn.UpsertNode("Person", "alice", new Dictionary<string, object>
             { { "id", "alice" }, { "name", "Alice" }, { "age", 30L } });
         conn.UpsertNode("Person", "bob", new Dictionary<string, object>

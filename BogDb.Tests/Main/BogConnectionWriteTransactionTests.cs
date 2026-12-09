@@ -14,7 +14,6 @@ public sealed class BogConnectionWriteTransactionTests
         {
             using var db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING
@@ -24,6 +23,7 @@ public sealed class BogConnectionWriteTransactionTests
                 "Person",
                 "Person",
                 new Dictionary<string, LogicalTypeID>());
+            conn.BeginWriteTransaction();
             conn.UpsertNodeById("Person", "p1", new Dictionary<string, object>
             {
                 ["id"] = "p1"
@@ -68,7 +68,6 @@ public sealed class BogConnectionWriteTransactionTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
@@ -78,7 +77,6 @@ public sealed class BogConnectionWriteTransactionTests
                 {
                     ["id"] = LogicalTypeID.STRING
                 });
-                conn.Commit();
 
                 conn.ExecuteWriteTransaction(() =>
                 {

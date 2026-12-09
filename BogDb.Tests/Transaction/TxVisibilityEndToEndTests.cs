@@ -27,8 +27,6 @@ public sealed class TxVisibilityEndToEndTests
     {
         var db   = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("Person", new()
         {
             ["name"]  = LogicalTypeID.STRING,
@@ -38,6 +36,7 @@ public sealed class TxVisibilityEndToEndTests
         {
             ["weight"] = LogicalTypeID.INT64,
         });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNode("Person", "alice", new() { ["name"] = "Alice", ["score"] = 10L });
         conn.UpsertNode("Person", "bob",   new() { ["name"] = "Bob",   ["score"] = 20L });
@@ -62,8 +61,6 @@ public sealed class TxVisibilityEndToEndTests
     {
         var db = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("Person", new()
         {
             ["name"] = LogicalTypeID.STRING,
@@ -77,6 +74,7 @@ public sealed class TxVisibilityEndToEndTests
         {
             ["weight"] = LogicalTypeID.INT64,
         });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNode("Person", "alice", new() { ["name"] = "Alice", ["score"] = 10L });
         conn.UpsertNode("Person", "bob", new() { ["name"] = "Bob", ["score"] = 20L });

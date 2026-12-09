@@ -176,12 +176,12 @@ public class DiskBackedNodeIndexTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogDb.Core.Main.BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 {
                     { "id", BogDb.Core.Common.LogicalTypeID.STRING },
                     { "name", BogDb.Core.Common.LogicalTypeID.STRING }
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     { "id", "alice" }, { "name", "Alice" }
@@ -214,12 +214,12 @@ public class DiskBackedNodeIndexTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogDb.Core.Main.BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 {
                     { "id", BogDb.Core.Common.LogicalTypeID.STRING },
                     { "name", BogDb.Core.Common.LogicalTypeID.STRING }
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     { "id", "alice" }, { "name", "Alice" }
@@ -264,12 +264,12 @@ public class DiskBackedNodeIndexTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogDb.Core.Main.BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 {
                     { "id", BogDb.Core.Common.LogicalTypeID.STRING },
                     { "name", BogDb.Core.Common.LogicalTypeID.STRING }
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     { "id", "alice" }, { "name", "Alice" }
@@ -324,12 +324,12 @@ public class DiskBackedNodeIndexTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogDb.Core.Main.BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 {
                     { "id", BogDb.Core.Common.LogicalTypeID.STRING },
                     { "name", BogDb.Core.Common.LogicalTypeID.STRING }
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     { "id", "alice" }, { "name", "Alice" }

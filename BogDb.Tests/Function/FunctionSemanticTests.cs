@@ -21,11 +21,9 @@ public class FunctionSemanticTests
     {
         var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person");
         conn.EnsureNodeTable("City");
         conn.EnsureRelTable("KNOWS", "Person", "Person");
-        conn.Commit();
         return db;
     }
 

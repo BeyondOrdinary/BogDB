@@ -344,13 +344,13 @@ public sealed class LoadFromTests
             using var db   = OpenDb();
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 { "id",   LogicalTypeID.INT64  },
                 { "name", LogicalTypeID.STRING },
                 { "age",  LogicalTypeID.INT64  },
             });
+            conn.BeginWriteTransaction();
             conn.UpsertNode("Person", 1L, new Dictionary<string, object> { { "name", "Alice"   }, { "age", 30L } });
             conn.UpsertNode("Person", 2L, new Dictionary<string, object> { { "name", "Bob"     }, { "age", 25L } });
             conn.UpsertNode("Person", 3L, new Dictionary<string, object> { { "name", "Charlie" }, { "age", 35L } });
@@ -383,13 +383,13 @@ public sealed class LoadFromTests
             using var db   = OpenDb();
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 { "id",   LogicalTypeID.INT64  },
                 { "name", LogicalTypeID.STRING },
                 { "age",  LogicalTypeID.INT64  },
             });
+            conn.BeginWriteTransaction();
             conn.UpsertNode("Person", 1L, new Dictionary<string, object> { { "name", "Alice"   }, { "age", 30L } });
             conn.UpsertNode("Person", 2L, new Dictionary<string, object> { { "name", "Bob"     }, { "age", 25L } });
             conn.UpsertNode("Person", 3L, new Dictionary<string, object> { { "name", "Charlie" }, { "age", 35L } });

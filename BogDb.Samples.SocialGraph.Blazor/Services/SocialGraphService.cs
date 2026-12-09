@@ -498,8 +498,6 @@ public sealed class SocialGraphService
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
-
         _conn.EnsureNodeTable("Person", new()
         {
             ["id"]         = LogicalTypeID.STRING,
@@ -531,8 +529,6 @@ public sealed class SocialGraphService
         _conn.EnsureRelTable("MEMBER_OF",  "Person", "Team",   new());
         _conn.EnsureRelTable("PART_OF",    "Team",   "Department", new());
         _conn.EnsureRelTable("REPORTS_TO", "Person", "Person", new());
-
-        _conn.Commit();
     }
 
     // ── Seed data ────────────────────────────────────────────────────────────

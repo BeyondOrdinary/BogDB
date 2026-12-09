@@ -92,12 +92,12 @@ public class TransactionStatementTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.INT64,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             ["id"] = 1L,
@@ -121,12 +121,12 @@ public class TransactionStatementTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.INT64,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             ["id"] = 1L,
@@ -151,12 +151,12 @@ public class TransactionStatementTests
         using var database = BogDatabase.Open(":memory:");
         using var connection = new BogConnection(database);
 
-        connection.BeginWriteTransaction();
         connection.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
         {
             ["id"] = BogDb.Core.Common.LogicalTypeID.INT64,
             ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
         });
+        connection.BeginWriteTransaction();
         connection.UpsertNode("Person", 1L, new System.Collections.Generic.Dictionary<string, object>
         {
             ["id"] = 1L,

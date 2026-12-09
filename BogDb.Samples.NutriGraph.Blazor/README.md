@@ -81,7 +81,7 @@ The Dietary Lab page generates exactly this kind of query from the slider/chip U
 | `EnsureRelTable` | `CONTAINS` (with `amount` edge property), `TAGGED`, `FREE_FROM` |
 | `UpsertNodeById` | Reference seeding (allergens + diets) and per-search recipe/ingredient ingest |
 | `UpsertRelationshipById` | All three relationship types created during ingest |
-| `BeginWriteTransaction()` / `Commit()` | Schema, static seed, and each batch ingest are separate transactions |
+| `BeginWriteTransaction()` / `Commit()` | Static seed and each batch ingest run in separate transactions after schema setup |
 | `conn.Query(cypher)` | Dashboard stats, search re-query, lab traversal, free-form editor |
 | `MATCH (a)-[:R]->(b)` patterns | All diet/allergen/ingredient joins |
 | `WHERE` predicates on numeric properties | All 7 nutrient threshold filters |

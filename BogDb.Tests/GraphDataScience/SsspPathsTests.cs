@@ -20,13 +20,13 @@ namespace BogDb.Tests.GraphDataScience
             var db   = BogDatabase.Open(":memory:");
             var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Node", new Dictionary<string, LogicalTypeID>
             {
                 ["id"]   = LogicalTypeID.INT64,
                 ["name"] = LogicalTypeID.STRING,
             });
             conn.EnsureRelTable("Edge", "Node", "Node", new Dictionary<string, LogicalTypeID>());
+            conn.BeginWriteTransaction();
 
             conn.UpsertNodeById("Node", "0", new Dictionary<string, object> { ["id"]=0L, ["name"]="A" });
             conn.UpsertNodeById("Node", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="B" });
@@ -49,13 +49,13 @@ namespace BogDb.Tests.GraphDataScience
             var db   = BogDatabase.Open(":memory:");
             var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Node", new Dictionary<string, LogicalTypeID>
             {
                 ["id"]   = LogicalTypeID.INT64,
                 ["name"] = LogicalTypeID.STRING,
             });
             conn.EnsureRelTable("Edge", "Node", "Node", new Dictionary<string, LogicalTypeID>());
+            conn.BeginWriteTransaction();
 
             conn.UpsertNodeById("Node", "0", new Dictionary<string, object> { ["id"]=0L, ["name"]="A" });
             conn.UpsertNodeById("Node", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="B" });
@@ -147,13 +147,13 @@ namespace BogDb.Tests.GraphDataScience
             var conn = new BogConnection(db);
             using (db) using (conn)
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Node", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"]   = LogicalTypeID.INT64,
                     ["name"] = LogicalTypeID.STRING,
                 });
                 conn.EnsureRelTable("Edge", "Node", "Node", new Dictionary<string, LogicalTypeID>());
+                conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Node", "0", new Dictionary<string, object> { ["id"]=0L, ["name"]="A" });
                 conn.UpsertNodeById("Node", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="B" });
                 // No edges
@@ -193,7 +193,6 @@ namespace BogDb.Tests.GraphDataScience
             var conn = new BogConnection(db);
             using (db) using (conn)
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("City", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"]   = LogicalTypeID.INT64,
@@ -203,6 +202,7 @@ namespace BogDb.Tests.GraphDataScience
                 {
                     ["distance"] = LogicalTypeID.DOUBLE,
                 });
+                conn.BeginWriteTransaction();
 
                 conn.UpsertNodeById("City", "0", new Dictionary<string, object> { ["id"]=0L, ["name"]="X" });
                 conn.UpsertNodeById("City", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="Y" });
