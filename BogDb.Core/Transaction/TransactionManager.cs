@@ -280,9 +280,35 @@ namespace BogDb.Core.Transaction
             return _activeTransactions.Any(t => !t.IsReadOnly());
         }
 
+        private readonly Dictionary<(NodeTableData Table, long Offset), (ulong Version, List<Action> Actions)> _retiredPostings = new();
+
+        private readonly Queue<((NodeTableData Table, long Offset) Key, ulong Version)> _retirementOrder = new();
+
+        internal void RetireIndexPosting(NodeTableData table, long offset, ulong version, Action remove)
+        {
+            // Called by the writer's commit actions while holding the transaction lock.
+            var key = (table, offset);
+            if (!_retiredPostings.TryGetValue(key, out var pending))
+                pending.Actions = new List<Action>();
+            if (pending.Version != version)
+                _retirementOrder.Enqueue((key, version));
+            pending.Actions.Add(remove);
+            _retiredPostings[key] = (version, pending.Actions);
+        }
+
         private void ClearTransactionNoLock(ulong transactionID)
         {
             _activeTransactions.RemoveAll(t => t.ID == transactionID);
+            if (_retiredPostings.Count == 0 || HasActiveWriteTransactionNoLock()) return;
+            var oldest = _activeTransactions.Count == 0 ? ulong.MaxValue : _activeTransactions.Min(t => t.StartTS);
+            while (_retirementOrder.TryPeek(out var candidate) && candidate.Version <= oldest)
+            {
+                _retirementOrder.Dequeue();
+                var pending = _retiredPostings[candidate.Key];
+                if (pending.Version != candidate.Version) continue;
+                foreach (var remove in pending.Actions) remove();
+                _retiredPostings.Remove(candidate.Key);
+            }
         }
     }
 }
