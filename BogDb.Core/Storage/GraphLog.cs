@@ -54,6 +54,9 @@ internal sealed class GraphLogWriter : IDisposable
         AppendRecord(GraphLogRecordType.NodeUpsert, tableName, id, null, props);
     }
 
+    internal void AppendSerialValue(string tableName, long value) =>
+        AppendRecord(GraphLogRecordType.SerialValue, tableName, value, null, null);
+
     public void AppendNodeDelete(string tableName, object id)
     {
         AppendRecord(GraphLogRecordType.NodeDelete, tableName, id, null, props: null);

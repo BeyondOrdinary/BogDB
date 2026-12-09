@@ -32,6 +32,7 @@ internal enum GraphLogRecordType : byte
     // The ordinal selects a live row among parallel edges in insertion order.
     RelReplaceAt = 6,
     RelDeleteAt = 7,
+    SerialValue = 8,
 }
 
 /// <summary>A decoded graph-log record.</summary>
@@ -166,6 +167,10 @@ internal static class GraphLogFormat
         {
             case GraphLogRecordType.NodeUpsert:
                 GetOrAdd(nodeTables, record.TableName).Upsert(record.Id, record.Properties);
+                break;
+
+            case GraphLogRecordType.SerialValue:
+                GetOrAdd(nodeTables, record.TableName).LastSerial = (long)record.Id;
                 break;
 
             case GraphLogRecordType.NodeDelete:

@@ -58,9 +58,8 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         if (string.IsNullOrEmpty(tableName) || !_database.NodeTables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException("MERGE node table must exist.");
 
-        var properties = EvaluateInlineProperties(context);
         var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
-        properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
+        var properties = PropertyValueCoercion.CoerceProperties(tableEntry, EvaluateInlineProperties(context, tableEntry));
         var foundId = TryFindExistingNodeId(table, tableEntry, properties, context, out var existingProps);
         var created = false;
 
@@ -74,8 +73,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         else
         {
             created = true;
-            nodeId = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties);
-
+            nodeId = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties, table, context.Transaction);
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);
             _database.UpdateNodeIndexes(tableName, context.Transaction, nodeId, properties, table);
@@ -86,7 +84,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         ApplyActions(created, nodeId, tableName, table, context);
     }
 
-    private Dictionary<string, object> EvaluateInlineProperties(ExecutionContext context)
+    private Dictionary<string, object> EvaluateInlineProperties(ExecutionContext context, Catalog.TableCatalogEntry? entry)
     {
         var properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
@@ -108,8 +106,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
             {
                 specifiedKeyCount++;
                 var normalized = TypeCoercionHelper.Normalize(value);
-                if (normalized is not null)
-                    properties[key] = normalized;
+                PrimaryKeyHelper.AddSuppliedProperty(properties, entry, key, normalized);
             }
         }
 
@@ -117,8 +114,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         {
             specifiedKeyCount++;
             var normalized = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(expression, context));
-            if (normalized is not null)
-                properties[key] = normalized;
+            PrimaryKeyHelper.AddSuppliedProperty(properties, entry, key, normalized);
         }
 
         if (specifiedKeyCount > 0 && properties.Count == 0)

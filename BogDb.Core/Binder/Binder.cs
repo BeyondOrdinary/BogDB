@@ -1247,6 +1247,15 @@ public class Binder
                 : ReadCsvHeader(copyFrom.FilePath);
         }
 
+        if (copyFrom.Columns is { } columns)
+        {
+            if (columns.Count != columnOrder.Count || columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != columns.Count)
+                throw new InvalidOperationException("COPY column list must name each input column once.");
+            columnOrder = columns.ToList();
+        }
+        else if (tableEntry is NodeTableCatalogEntry { HasSerialKey: true } serial &&
+            columnOrder.Contains(serial.GetPrimaryKeyName()!, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Specify an explicit COPY column list to import a SERIAL primary key.");
         ValidateCopyFromColumns(tableEntry, columnOrder);
         return new BoundCopyFrom(copyFrom.TableName, copyFrom.FilePath, columnOrder);
     }
@@ -1313,11 +1322,13 @@ public class Binder
             return;
         }
 
-        if (tableEntry is NodeTableCatalogEntry)
+        if (tableEntry is NodeTableCatalogEntry nodeEntry)
         {
             var expected = new HashSet<string>(
                 tableEntry.GetProperties().Select(property => property.ColumnDef.Name),
                 StringComparer.OrdinalIgnoreCase);
+            if (nodeEntry.HasSerialKey && !actual.Contains(nodeEntry.GetPrimaryKeyName()!))
+                expected.Remove(nodeEntry.GetPrimaryKeyName()!);
             ValidateCopyHeaderMatches(tableEntry.Name, expected, actual);
             return;
         }

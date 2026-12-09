@@ -35,6 +35,13 @@ internal static class PropertyValueCoercion
         if (value is null)
             return null;
 
+        if (property.ColumnDef.Type == LogicalTypeID.SERIAL)
+            return TypeCoercionHelper.Normalize(value) switch
+            {
+                long n => n,
+                double n => checked((long)Math.Round(n, MidpointRounding.ToEven)),
+                _ => throw new InvalidOperationException($"Property '{property.Name}' requires a numeric SERIAL value.")
+            };
         var descriptor = property.TypeDescriptor;
         if (!descriptor.IsNestedList)
             return TypeCoercionHelper.Normalize(value);

@@ -8,18 +8,25 @@ namespace BogDb.Core.GraphDataScience;
 
 /// <summary>
 /// Maps the arguments of <c>CALL algorithm(...)</c> in a Cypher query to
-/// <see cref="GdsCallOptions"/>. Positional arguments follow the order of the
-/// <c>CALL algorithm(...) YIELD *</c> shortcut in <c>BogConnection</c>: source node, max
-/// iterations, damping factor, weight property, direction. Named arguments
+/// <see cref="GdsCallOptions"/>. Positional arguments follow the algorithm's signature. Named arguments
 /// (<c>maxHops := 2</c>) can come in any order; case and underscores in their names are ignored.
 /// </summary>
 internal static class GdsCallArguments
 {
-    private static readonly string[] Positions =
-        ["source", "maxiterations", "dampingfactor", "weightproperty", "direction"];
-
     internal static GdsCallOptions Parse(string algorithm, IReadOnlyList<object?> arguments)
     {
+        string[] positions = algorithm.ToLowerInvariant() switch
+        {
+            "pagerank" or "page_rank" => ["maxiterations", "dampingfactor", "tolerance", "concurrency"],
+            "wcc" or "weakly_connected_components" => ["concurrency"],
+            "k_hop" or "k_hop_neighbors" or "variable_length_path" or "var_length_path"
+                => ["source", "maxhops", "direction", "concurrency"],
+            "sssp" or "shortest_path" or "all_shortest_paths" or "single_source_shortest_paths"
+                or "sssp_paths" or "shortest_paths" or "single_sp_paths"
+                => ["source", "weightproperty", "direction", "maxhops", "concurrency"],
+            "delta_stepping" or "sssp_delta" => ["source", "weightproperty", "direction", "concurrency"],
+            _ => throw new InvalidOperationException($"Unknown graph algorithm '{algorithm}'."),
+        };
         NodeId? source = null;
         var maxIterations = 20;
         var damping = 0.85;
@@ -42,10 +49,10 @@ internal static class GdsCallArguments
             }
             else
             {
-                if (position >= Positions.Length)
+                if (position >= positions.Length)
                     throw new InvalidOperationException(
-                        $"{algorithm} takes at most {Positions.Length} positional arguments.");
-                written = name = Positions[position++];
+                        $"{algorithm} takes at most {positions.Length} positional arguments.");
+                written = name = positions[position++];
                 value = argument;
             }
 

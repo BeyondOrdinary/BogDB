@@ -59,6 +59,51 @@ public class GdsProjectionVisibilityTests
         Assert.Empty(c.RunGds("sssp", new GdsCallOptions { SourceNode = new NodeId(0, 0), MaxDegreeOfParallelism = 1 }));
     }
 
+    public static IEnumerable<object[]> AlgorithmNames => GdsRegistry.RegisteredNames.Append("page_rank")
+        .Select(name => new object[] { name });
+
+    [Theory]
+    [MemberData(nameof(AlgorithmNames))]
+    public void PositionalAndNamedCallsAgreeAcrossTables(string name)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        foreach (var q in new[] { "CREATE NODE TABLE A(id INT64 PRIMARY KEY)", "CREATE NODE TABLE B(id INT64 PRIMARY KEY)",
+            "CREATE REL TABLE L(FROM A TO B)", "CREATE REL TABLE R(FROM B TO B)",
+            "CREATE (:A {id:0}),(:A {id:1}),(:B {id:0}),(:B {id:1})",
+            "MATCH (a:A {id:0}),(b:B {id:0}) CREATE (a)-[:L]->(b)",
+            "MATCH (b:B {id:0}),(d:B {id:1}) CREATE (b)-[:R]->(d)" }) c.Query(q).ThrowIfFailed();
+        (string positional, string named) = name switch
+        {
+            "page_rank" or "pagerank" => ("7,0.7,0.0001,1", "maxIterations:=7,damping:=0.7,tolerance:=0.0001,concurrency:=1"),
+            "wcc" or "weakly_connected_components" => ("1", "concurrency:=1"),
+            "k_hop" or "k_hop_neighbors" or "variable_length_path" or "var_length_path" =>
+                ("'0',1,'OUT',1", "source:='0',maxHops:=1,direction:='OUT',concurrency:=1"),
+            "delta_stepping" or "sssp_delta" =>
+                ("'0',NULL,'OUT',1", "source:='0',direction:='OUT',concurrency:=1"),
+            _ => ("'0',NULL,'OUT',2,1", "source:='0',direction:='OUT',maxHops:=2,concurrency:=1")
+        };
+        var rows = c.Query($"CALL {name}({positional}) RETURN *").ThrowIfFailed().Select(r => r.GetAsDictionary()).ToArray();
+        Assert.NotEmpty(rows);
+        Assert.Equal(rows.Select(Format).Order(), c.Query($"CALL {name}({named}) YIELD *").ThrowIfFailed()
+            .Select(r => Format(r.GetAsDictionary())).Order());
+        if (name is "k_hop" or "k_hop_neighbors")
+            Assert.Equal("1:0", Assert.Single(rows)["node"]);
+        if (name is "wcc" or "weakly_connected_components")
+        {
+            var expected = rows.ToDictionary(r => (string)r["node"]!, r => Convert.ToInt64(r["component_id"]));
+            Assert.Equal(2, expected.Values.Distinct().Count());
+            Assert.Equal(expected["0:0"], expected["1:1"]);
+            Assert.NotEqual(expected["0:0"], expected["0:1"]);
+            foreach (var row in c.RunGds("wcc", new GdsCallOptions { MaxDegreeOfParallelism = 2 }))
+            {
+                var node = (string)row["node"]!;
+                Assert.Equal(expected[node], row["component_id"]);
+                Assert.Equal(expected[node], c.Query($"RETURN wcc_component('{node}')").ThrowIfFailed().Single().GetInt64(0));
+            }
+        }
+    }
+
     private static void CheckAlgorithms(BogConnection reader)
     {
         var nodes = reader.Query("MATCH (d:D) RETURN d.slot ORDER BY d.slot").ThrowIfFailed()

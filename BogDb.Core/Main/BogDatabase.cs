@@ -18,6 +18,18 @@ namespace BogDb.Core.Main;
 
 internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayHost
 {
+    internal long LastSerial { get; set; } = -1;
+
+    internal long AllocateSerial(Transaction.Transaction tx)
+    {
+        long previous = LastSerial;
+        long next = checked(previous + 1);
+        tx.TrackVersionedAction(UndoRecordType.UPDATE_INFO, () => { }, () => LastSerial = previous);
+        LastSerial = next;
+        _graphLog?.AppendSerialValue(_tableName!, next);
+        return next;
+    }
+
     private readonly List<object> _nodeIds = new();
     private readonly Dictionary<object, int> _rowIndexById = new();
     private readonly Dictionary<string, List<object?>> _columns = new(StringComparer.OrdinalIgnoreCase);
