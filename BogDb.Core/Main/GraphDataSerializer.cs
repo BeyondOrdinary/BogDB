@@ -34,6 +34,11 @@ public static class GraphDataSerializer
     {
         switch (value)
         {
+            case QualifiedEndpoint endpoint:
+                writer.Write((byte)9);
+                writer.Write(endpoint.TableId);
+                WriteValue(writer, endpoint.Key);
+                break;
             case null:
                 writer.Write((byte)0);
                 break;
@@ -96,6 +101,7 @@ public static class GraphDataSerializer
             6 => reader.ReadSingle(),
             7 => reader.ReadDecimal(),
             8 => ReadList(reader),
+            9 => new QualifiedEndpoint(reader.ReadUInt64(), ReadValue(reader) ?? throw new InvalidDataException("Missing relationship endpoint key.")),
             255 => reader.ReadString(),
             _ => throw new InvalidDataException("Unknown serialized value type in graph data file.")
         };

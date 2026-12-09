@@ -153,6 +153,11 @@ public class Binder
             var dstEntry = _catalog.GetTableEntry(relTable.DstTableName);
             if (dstEntry == null) throw new InvalidOperationException($"Table {relTable.DstTableName} does not exist.");
 
+            foreach (var (source, target) in relTable.AdditionalConnections)
+                foreach (var name in new[] { source, target })
+                    if (_catalog.GetTableEntry(name) is not NodeTableCatalogEntry)
+                        throw new InvalidOperationException($"Node table {name} does not exist.");
+
             return new BoundCreateRelTable(new BoundCreateTableInfo(relTable.Info.TableName, props), srcEntry.TableID, dstEntry.TableID);
         }
         throw new NotSupportedException("Only CreateNodeTable and CreateRelTable are supported.");

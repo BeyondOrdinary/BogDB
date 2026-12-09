@@ -58,7 +58,7 @@ public sealed class GraphShardExtractor
                 {
                     foreach (var (edgeKey, props) in relTable.Value.EnumerateOutgoingRows(current.NodeId, tx))
                     {
-                        if (!state.TryResolveEdgeTables(relTable.Value, current.TableName, edgeKey.To, outgoing: true, out var fromTable, out var toTable, out var neighborTable))
+                        if (!state.TryResolveEdgeTables(relTable.Value, edgeKey, current.TableName, edgeKey.To, outgoing: true, out var fromTable, out var toTable, out var neighborTable))
                             continue;
 
                         ProcessDiscoveredEdge(
@@ -80,7 +80,7 @@ public sealed class GraphShardExtractor
                 {
                     foreach (var (edgeKey, props) in relTable.Value.EnumerateIncomingRows(current.NodeId, tx))
                     {
-                        if (!state.TryResolveEdgeTables(relTable.Value, current.TableName, edgeKey.From, outgoing: false, out var fromTable, out var toTable, out var neighborTable))
+                        if (!state.TryResolveEdgeTables(relTable.Value, edgeKey, current.TableName, edgeKey.From, outgoing: false, out var fromTable, out var toTable, out var neighborTable))
                             continue;
 
                         ProcessDiscoveredEdge(
@@ -132,7 +132,7 @@ public sealed class GraphShardExtractor
                 {
                     foreach (var (edgeKey, props) in relTable.Value.EnumerateOutgoingRows(current.NodeId, tx))
                     {
-                        if (!state.TryResolveEdgeTables(relTable.Value, current.TableName, edgeKey.To, outgoing: true, out var fromTable, out var toTable, out var neighborTable))
+                        if (!state.TryResolveEdgeTables(relTable.Value, edgeKey, current.TableName, edgeKey.To, outgoing: true, out var fromTable, out var toTable, out var neighborTable))
                             continue;
                         if (!state.TryBuildExternalNodeId(neighborTable, edgeKey.To, out var neighborExternalId))
                             continue;
@@ -155,7 +155,7 @@ public sealed class GraphShardExtractor
                 {
                     foreach (var (edgeKey, props) in relTable.Value.EnumerateIncomingRows(current.NodeId, tx))
                     {
-                        if (!state.TryResolveEdgeTables(relTable.Value, current.TableName, edgeKey.From, outgoing: false, out var fromTable, out var toTable, out var neighborTable))
+                        if (!state.TryResolveEdgeTables(relTable.Value, edgeKey, current.TableName, edgeKey.From, outgoing: false, out var fromTable, out var toTable, out var neighborTable))
                             continue;
                         if (!state.TryBuildExternalNodeId(neighborTable, edgeKey.From, out var neighborExternalId))
                             continue;
@@ -325,7 +325,7 @@ public sealed class GraphShardExtractor
         }
 
         public bool TryResolveEdgeTables(
-            RelTableData relTable,
+            RelTableData relTable, EdgeKey edge,
             string currentTableName,
             object neighborNodeId,
             bool outgoing,
@@ -333,7 +333,14 @@ public sealed class GraphShardExtractor
             out string toTable,
             out string neighborTable)
         {
-            if (relTable.TryGetEndpointTables(out var declaredFrom, out var declaredTo))
+            bool declared = relTable.TryGetEndpointTables(out var declaredFrom, out var declaredTo);
+            if (edge.FromTableId is { } src && edge.ToTableId is { } dst)
+            {
+                declaredFrom = _database.Catalog.GetTableCatalogEntryByOID(src)?.Name ?? string.Empty;
+                declaredTo = _database.Catalog.GetTableCatalogEntryByOID(dst)?.Name ?? string.Empty;
+                declared = true;
+            }
+            if (declared)
             {
                 var expectedCurrent = outgoing ? declaredFrom : declaredTo;
                 var expectedNeighbor = outgoing ? declaredTo : declaredFrom;

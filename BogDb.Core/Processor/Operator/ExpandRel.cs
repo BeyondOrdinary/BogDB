@@ -237,13 +237,18 @@ public sealed class ExpandRel : PhysicalOperator
         if (hasSrc && !Equals(boundSrcId, fromId))
             return false;
 
-        if (!TryResolveNode(fromId, _queryRel.SrcNode.TableNames, context,
+        bool reverse = _queryRel.Direction == ArrowDirection.LEFT || _doingReverseForCurrentTable;
+        var sourceTable = reverse ? edge.ToTableId : edge.FromTableId;
+        var targetTable = reverse ? edge.FromTableId : edge.ToTableId;
+        if (!TryResolveNode(fromId, _queryRel.SrcNode.TableNames, context, sourceTable,
+                sourceTable.HasValue ? Main.NodeProperties.Owner(context, _queryRel.SrcNode.VariableName) : null,
                 out var actualSrcTableName, out var resolvedSrcProps))
         {
             return false;
         }
 
-        if (!TryResolveNode(toId, _queryRel.DstNode.TableNames, context,
+        if (!TryResolveNode(toId, _queryRel.DstNode.TableNames, context, targetTable,
+                null,
                 out var actualDstTableName, out var resolvedDstProps))
         {
             return false;
@@ -260,7 +265,7 @@ public sealed class ExpandRel : PhysicalOperator
     private bool TryResolveNode(
         object nodeId,
         IReadOnlyList<string> candidateTableNames,
-        ExecutionContext context,
+        ExecutionContext context, ulong? requiredId, string? boundOwner,
         out string actualTableName,
         out Dictionary<string, object> properties)
     {
@@ -271,6 +276,8 @@ public sealed class ExpandRel : PhysicalOperator
 
         foreach (var tableName in tableNames)
         {
+            if (boundOwner != null && !string.Equals(boundOwner, tableName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (requiredId.HasValue && _database.Catalog.GetTableEntry(tableName)?.TableID != requiredId) continue;
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
                 continue;
             sawConfiguredCandidate = true;
@@ -284,7 +291,7 @@ public sealed class ExpandRel : PhysicalOperator
             return true;
         }
 
-        if (candidateTableNames.Count > 0 && !sawConfiguredCandidate)
+        if (!requiredId.HasValue && boundOwner == null && candidateTableNames.Count > 0 && !sawConfiguredCandidate)
         {
             actualTableName = candidateTableNames[0];
             properties = new Dictionary<string, object> { ["id"] = nodeId };

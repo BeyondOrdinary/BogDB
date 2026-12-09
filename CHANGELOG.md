@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Deleting a node removes its incident relationship rows. Relationships created in multi-connection tables retain both endpoint table identities across checkpoint and recovery.
+
 - Graph algorithms resolve relationship endpoints against visible node keys and preserve node offsets across deletions in the query snapshot.
 
 - Graph algorithm scalar accessors and `clear_gds_cache()` now use the calling connection’s last run of each algorithm. Disposing the connection releases its results.

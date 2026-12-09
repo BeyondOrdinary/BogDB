@@ -79,7 +79,7 @@ internal sealed class GraphLogWriter : IDisposable
     public void AppendEdgeChange(string tableName, EdgeKey key, int ordinal, Dictionary<string, object>? properties)
     {
         var type = properties == null ? GraphLogRecordType.RelDeleteAt : GraphLogRecordType.RelReplaceAt;
-        AppendRecord(type, tableName, key.From, key.To, properties, ordinal);
+        AppendRecord(type, tableName, key.StoredFrom, key.StoredTo, properties, ordinal);
     }
 
     public void Clear()
