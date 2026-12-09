@@ -283,6 +283,7 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
 {
     private readonly Main.BogDatabase _database;
     private readonly List<Expression> _deleteNodes;
+    private readonly Dictionary<string, List<Main.BogDatabase.IncidentTable>> _incidentTables = new(StringComparer.OrdinalIgnoreCase);
 
     public PhysicalDeleteNode(
         Main.BogDatabase database,
@@ -327,7 +328,10 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
                     continue;
 
                 // Remove index entries BEFORE deleting the row, while properties are still readable
-                _database.DeleteIncidentEdges(context.Transaction, tableName, nodeId);
+                if (!_incidentTables.TryGetValue(tableName, out var incident))
+                    _incidentTables[tableName] = incident = _database.GetIncidentTables(context.Transaction, tableName);
+                foreach (var target in incident)
+                    target.Table.RemoveIncident(context.Transaction, nodeId, target.NodeTableId, target.Outgoing, target.Incoming);
                 _database.RemoveNodeFromIndexes(tableName, context.Transaction, nodeId, table);
                 table.Remove(context.Transaction, nodeId);
                 break;

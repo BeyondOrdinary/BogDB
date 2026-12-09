@@ -903,7 +903,8 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     private ColumnFactory? _columnFactory;
 
     // Compatibility view for existing call sites; do not mutate directly in new code.
-    public Dictionary<EdgeKey, Dictionary<string, object>> Data { get; } = new();
+    private readonly Dictionary<EdgeKey, Dictionary<string, object>> _data = new();
+    internal bool HasCompatibilityRows => _data.Count != 0;
     private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this, _rowLock);
     public string FromTableName { get; private set; } = string.Empty;
     public string ToTableName { get; private set; } = string.Empty;
@@ -912,7 +913,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     {
         _columnMirror = new CompatibilityColumnMirror(_columns, _columnStores);
         _propertyStore = new VersionedPropertyStore(_columnStores, () => _edgeKeys.Count);
-        _compatibilityRows = new CompatibilityKeyedRowStore<EdgeKey>(_edgeKeys, Data, _columnMirror);
+        _compatibilityRows = new CompatibilityKeyedRowStore<EdgeKey>(_edgeKeys, _data, _columnMirror);
         _rowKeyIndex = new RowKeyIndex<EdgeKey>(_edgeKeys, _rowIndexByKey);
         _adjacencyIndex = new RelAdjacencyIndex(_outAdj, _inAdj);
     }
@@ -921,7 +922,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     {
         _columnMirror = new CompatibilityColumnMirror(_columns, _columnStores);
         _propertyStore = new VersionedPropertyStore(_columnStores, () => _edgeKeys.Count);
-        _compatibilityRows = new CompatibilityKeyedRowStore<EdgeKey>(_edgeKeys, Data, _columnMirror);
+        _compatibilityRows = new CompatibilityKeyedRowStore<EdgeKey>(_edgeKeys, _data, _columnMirror);
         _rowKeyIndex = new RowKeyIndex<EdgeKey>(_edgeKeys, _rowIndexByKey);
         _adjacencyIndex = new RelAdjacencyIndex(_outAdj, _inAdj);
         SetEndpointTables(fromTableName, toTableName);
@@ -940,7 +941,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     internal void RenameProperty(string propertyName, string newPropertyName)
     {
-        SyncFromCompatibilityViewIfNeeded();
         if (string.Equals(propertyName, newPropertyName, StringComparison.OrdinalIgnoreCase))
             return;
         if (!_columnStores.TryGetValue(propertyName, out var columnStore))
@@ -957,7 +957,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             _columns[newPropertyName] = compatibilityColumn;
         }
 
-        foreach (var row in Data.Values)
+        foreach (var row in _data.Values)
         {
             if (!row.TryGetValue(propertyName, out var value))
                 continue;
@@ -971,7 +971,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         get
         {
             using var guard = _rowLock.EnterScope();
-            SyncFromCompatibilityViewIfNeeded();
             return _edgeKeys.Count;
         }
     }
@@ -1010,7 +1009,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     internal void NormalizeCommittedValues(BogDb.Core.Catalog.TableCatalogEntry? entry)
     {
-        SyncFromCompatibilityViewIfNeeded();
         for (var rowIndex = 0; rowIndex < _rowKeyIndex.Count; rowIndex++)
         {
             if (!_rowVersions.IsCommittedVisible(rowIndex))
@@ -1032,14 +1030,12 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public int Insert(EdgeKey key, Dictionary<string, object> properties)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         return AppendCommittedRow(key, properties);
     }
 
     public bool Upsert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(key, out var latestRowIndexForKey))
         {
             var latestRowVersion = _rowVersions.Get(latestRowIndexForKey);
@@ -1102,7 +1098,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public int Insert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         var rowIndex = AppendNewRowVersion(key, properties, tx.ID);
         RegisterInsertUndo(tx, rowIndex, key);
         LogRelInsertionToWal(key, properties);
@@ -1127,7 +1122,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
         rowIndex = _rowKeyIndex.Count;
         _rowKeyIndex.Add(key);
-        Data[key] = properties;
+        _data[key] = properties;
         _rowVersions.Add(insertVersion);
         if (insertVersion == VersionInfo.AlwaysInsertedVersion)
             _columnMirror.AppendCommittedRow(_edgeKeys.Count, properties);
@@ -1144,7 +1139,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         _rowVersions.Add(VersionInfo.AlwaysInsertedVersion);
         _columnMirror.AppendCommittedRow(_edgeKeys.Count, properties);
         _adjacencyIndex.Add(key, rowIndex);
-        Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
+        _data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
         return rowIndex;
     }
 
@@ -1171,7 +1166,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         {
             _adjacencyIndex.Replace(lastKey, lastIndex, rowIndex);
         }
-        Data.Remove(key);
+        _data.Remove(key);
         _rowVersions.Copy(rowIndex, lastIndex);
         _rowVersions.RemoveLast();
 
@@ -1193,7 +1188,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public bool Remove(Transaction.Transaction tx, EdgeKey key)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, key, out var rowIndex))
             return false;
         return Remove(tx, rowIndex);
@@ -1202,7 +1196,11 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public bool Remove(Transaction.Transaction tx, int rowIndex)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
+        return RemoveRow(tx, rowIndex, firstParallel: false);
+    }
+
+    private bool RemoveRow(Transaction.Transaction tx, int rowIndex, bool firstParallel)
+    {
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, rowIndex))
             return false;
 
@@ -1215,9 +1213,35 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         tx.TrackVersionedRowAction(Storage.UndoRecordType.DELETE_INFO, UndoReplayHandler, rowIndex);
         _rowVersions.Set(rowIndex, rowVersion with { DeleteVersion = tx.ID });
         var key = _rowKeyIndex[rowIndex];
-        PersistEdgeChange(tx, rowIndex, null);
+        PersistEdgeChange(tx, rowIndex, null, firstParallel);
         _wal?.LogRelDeletion(_tableId, key.From.GetHashCode(), key.To.GetHashCode(), rowIndex);
         return true;
+    }
+
+    internal void RemoveIncident(Transaction.Transaction tx, object id, ulong? tableId, bool outgoing, bool incoming)
+    {
+        using var guard = _rowLock.EnterScope();
+        if (outgoing) RemoveDirection(_adjacencyIndex.GetOutgoing(id), true);
+        if (incoming) RemoveDirection(_adjacencyIndex.GetIncoming(id), false);
+
+        void RemoveDirection(IReadOnlyList<AdjacencyEntry> rows, bool source)
+        {
+            // Once earlier parallel edges have been deleted, each WAL record addresses ordinal zero.
+            // Normal inserts append in physical order. A legacy swap-remove can disturb that order.
+            if (_graphLog?.IsEnabled == true)
+                for (int i = 1; i < rows.Count; i++)
+                    if (rows[i].RowIndex < rows[i - 1].RowIndex)
+                    {
+                        rows = rows.OrderBy(row => row.RowIndex).ToArray();
+                        break;
+                    }
+            foreach (var row in rows)
+            {
+                var key = _rowKeyIndex[row.RowIndex];
+                var owner = source ? key.FromTableId : key.ToTableId;
+                if (owner == null || owner == tableId) RemoveRow(tx, row.RowIndex, firstParallel: true);
+            }
+        }
     }
 
     /// <summary>
@@ -1226,7 +1250,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     /// </summary>
     internal void RemoveByRowIndex(long rowOffset)
     {
-        SyncFromCompatibilityViewIfNeeded();
         var rowIndex = (int)rowOffset;
         if (rowIndex < 0 || rowIndex >= _edgeKeys.Count)
             return;
@@ -1236,7 +1259,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         {
             DeleteVersion = VersionInfo.AlwaysInsertedVersion
         });
-        Data.Remove(key);
+        _data.Remove(key);
     }
 
     /// <summary>
@@ -1245,7 +1268,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     /// </summary>
     internal void SetPropertyByRowIndex(long rowOffset, string propertyName, object? value)
     {
-        SyncFromCompatibilityViewIfNeeded();
         var rowIndex = (int)rowOffset;
         if (rowIndex < 0 || rowIndex >= _edgeKeys.Count)
             return;
@@ -1253,16 +1275,15 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         var columnStore = GetOrCreateColumnStore(propertyName);
         columnStore.DirectSet(rowIndex, value);
 
-        // Also update the compatibility Data view
+        // Also update the compatibility _data view
         var key = _edgeKeys[rowIndex];
-        if (Data.TryGetValue(key, out var props))
+        if (_data.TryGetValue(key, out var props))
             props[propertyName] = value!;
     }
 
     public bool TryGetProperties(EdgeKey key, out Dictionary<string, object>? props)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (!_rowKeyIndex.TryGetIndex(key, out var rowIndex))
         {
             props = null;
@@ -1275,7 +1296,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
             return false;
         }
 
-        return Data.TryGetValue(key, out props);
+        return _data.TryGetValue(key, out props);
     }
 
     public bool TryGetProperties(
@@ -1284,7 +1305,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         out Dictionary<string, object>? props)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, key, out var rowIndex))
         {
             props = null;
@@ -1298,7 +1318,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public bool SetProperty(Transaction.Transaction tx, EdgeKey key, string propertyName, object? value)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, key, out var rowIndex))
             return false;
         return SetProperty(tx, rowIndex, propertyName, value);
@@ -1307,7 +1326,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public bool SetProperty(Transaction.Transaction tx, int rowIndex, string propertyName, object? value)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, rowIndex))
             return false;
         var rowVersion = _rowVersions.Get(rowIndex);
@@ -1382,21 +1400,18 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public IReadOnlyList<AdjacencyEntry> GetOutgoingEdgeRows(object nodeId)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         return _adjacencyIndex.GetOutgoing(nodeId).ToArray();
     }
 
     public IReadOnlyList<AdjacencyEntry> GetIncomingEdgeRows(object nodeId)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         return _adjacencyIndex.GetIncoming(nodeId).ToArray();
     }
 
     public bool TryGetRowByIndex(int rowIndex, out EdgeKey key, out Dictionary<string, object>? props)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
         {
             key = default;
@@ -1423,7 +1438,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         out Dictionary<string, object>? props)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
         {
             key = default;
@@ -1446,7 +1460,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     public bool ReplaceRow(Transaction.Transaction tx, int rowIndex, Dictionary<string, object> properties)
     {
         using var guard = _rowLock.EnterScope();
-        SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, rowIndex))
             return false;
 
@@ -1528,58 +1541,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     private void OverwriteColumnRow(int rowIndex, Dictionary<string, object> properties)
         => _columnMirror.OverwriteRow(rowIndex, _edgeKeys.Count, properties);
 
-    private void SyncFromCompatibilityViewIfNeeded()
-    {
-        if (Data.Count <= _rowKeyIndex.Count)
-        {
-            foreach (var key in Data.Keys)
-            {
-                if (!_rowKeyIndex.ContainsKey(key))
-                {
-                    RebuildFromCompatibilityView();
-                    return;
-                }
-            }
-            return;
-        }
-
-        RebuildFromCompatibilityView();
-    }
-
-    private void RebuildFromCompatibilityView()
-    {
-        _rowKeyIndex.Clear();
-        _columns.Clear();
-        _columnStores.Clear();
-        _rowVersions.Clear();
-        _adjacencyIndex.Clear();
-
-        foreach (var (key, props) in Data)
-        {
-            var rowIndex = _rowKeyIndex.Count;
-            _rowKeyIndex.Add(key);
-            _adjacencyIndex.Add(key, rowIndex);
-            _rowVersions.Add(VersionInfo.AlwaysInsertedVersion);
-
-            foreach (var col in _columns.Values)
-                col.Add(null);
-
-            foreach (var (propName, value) in props)
-            {
-                if (!_columns.TryGetValue(propName, out var col))
-                {
-                    col = new List<object?>(_rowKeyIndex.Count);
-                    for (var i = 0; i < _rowKeyIndex.Count; i++)
-                        col.Add(null);
-                    _columns[propName] = col;
-                }
-
-                col[rowIndex] = value;
-            }
-            CommitColumnSnapshot(rowIndex, props, VersionInfo.AlwaysInsertedVersion);
-        }
-    }
-
     private static bool HaveEquivalentProperties(
         Dictionary<string, object> left,
         Dictionary<string, object> right)
@@ -1598,7 +1559,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     private void RefreshCommittedCompatibilityView()
     {
-        Data.Clear();
+        _data.Clear();
         for (var rowIndex = 0; rowIndex < _rowKeyIndex.Count; rowIndex++)
         {
             if (!_rowVersions.IsCommittedVisible(rowIndex))
@@ -1606,7 +1567,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
             var key = _rowKeyIndex[rowIndex];
             var props = _propertyStore.BuildVisibleProperties(ulong.MaxValue, rowIndex);
-            Data[key] = props;
+            _data[key] = props;
         }
     }
 
@@ -1747,7 +1708,6 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     internal bool AddProperty(string propertyName, object? defaultValue = null)
     {
-        SyncFromCompatibilityViewIfNeeded();
         if (_columnStores.ContainsKey(propertyName))
             return false;
 
@@ -1764,7 +1724,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         _columns[propertyName] = compatibilityColumn;
         if (defaultValue is not null)
         {
-            foreach (var row in Data.Values)
+            foreach (var row in _data.Values)
                 row[propertyName] = defaultValue;
         }
         return true;
@@ -1772,13 +1732,12 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     internal bool DropProperty(string propertyName)
     {
-        SyncFromCompatibilityViewIfNeeded();
         var removed = _columnStores.Remove(propertyName);
         removed = _columns.Remove(propertyName) || removed;
         if (!removed)
             return false;
 
-        foreach (var row in Data.Values)
+        foreach (var row in _data.Values)
             row.Remove(propertyName);
 
         return true;
@@ -1810,7 +1769,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     void IRowUndoReplayHost.TrimRolledBackTail()
         => TrimRolledBackTail();
 
-    private void PersistEdgeChange(Transaction.Transaction tx, int rowIndex, Dictionary<string, object>? properties)
+    private void PersistEdgeChange(Transaction.Transaction tx, int rowIndex, Dictionary<string, object>? properties, bool firstParallel = false)
     {
         if (_graphLog?.IsEnabled != true || _tableName == null)
             return;
@@ -1818,12 +1777,15 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         var key = _rowKeyIndex[rowIndex];
         int ordinal = 0;
         // The graph log contains preceding changes in this writer’s operation order.
-        foreach (var entry in _outAdj[key.From])
+        if (!firstParallel)
         {
-            if (entry.RowIndex >= rowIndex || _rowKeyIndex[entry.RowIndex] != key)
-                continue;
-            if (_rowVersions.IsVisible(tx, entry.RowIndex))
-                ordinal++;
+            foreach (var entry in _outAdj[key.From])
+            {
+                if (entry.RowIndex >= rowIndex || _rowKeyIndex[entry.RowIndex] != key)
+                    continue;
+                if (_rowVersions.IsVisible(tx, entry.RowIndex))
+                    ordinal++;
+            }
         }
         _graphLog.AppendEdgeChange(_tableName, key, ordinal, properties);
     }
@@ -1851,9 +1813,9 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
                 CommitColumnSnapshot(row, properties, VersionInfo.AlwaysInsertedVersion);
             }
             if (_rowKeyIndex.TryFindVisibleIndex(key, _rowVersions.IsCommittedVisible, out int latest))
-                Data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, latest);
+                _data[key] = _propertyStore.BuildVisibleProperties(ulong.MaxValue, latest);
             else
-                Data.Remove(key);
+                _data.Remove(key);
             return;
         }
         throw new System.IO.InvalidDataException($"Graph log refers to a missing relationship between {key.From} and {key.To}.");
@@ -2508,30 +2470,27 @@ public partial class BogDatabase : IDisposable
         new QualifiedEndpoint(Catalog.GetTableEntry(pair.SrcTableName)!.TableID, from),
         new QualifiedEndpoint(Catalog.GetTableEntry(pair.DstTableName)!.TableID, to));
 
-    internal void DeleteIncidentEdges(Transaction.Transaction tx, string nodeTable, object id)
+    internal sealed record IncidentTable(RelTableData Table, ulong? NodeTableId, bool Outgoing, bool Incoming);
+
+    internal List<IncidentTable> GetIncidentTables(Transaction.Transaction tx, string nodeTable)
     {
-        ulong? tableId = Catalog.GetTableCatalogEntry(tx, nodeTable)?.TableID;
+        var tableId = Catalog.GetTableCatalogEntry(tx, nodeTable)?.TableID;
+        List<IncidentTable> result = [];
+        bool Matches(string name) => string.Equals(nodeTable, name, StringComparison.OrdinalIgnoreCase);
         foreach (var (name, table) in RelTables)
         {
-            var group = Catalog.GetTableCatalogEntry(tx, name) as Catalog.RelGroupCatalogEntry;
-            var seen = new HashSet<int>();
-            foreach (bool outgoing in new[] { true, false })
+            bool outgoing = true, incoming = true;
+            if (Catalog.GetTableCatalogEntry(tx, name) is Catalog.RelGroupCatalogEntry group)
             {
-                var pairs = group?.GetConnections();
-                if (pairs != null && !pairs.Any(c => string.Equals(nodeTable,
-                    outgoing ? c.SrcTableName : c.DstTableName, StringComparison.OrdinalIgnoreCase))) continue;
-                if (pairs == null && table.TryGetEndpointTables(out var from, out var to) &&
-                    !string.Equals(nodeTable, outgoing ? from : to, StringComparison.OrdinalIgnoreCase)) continue;
-                var rows = outgoing ? table.EnumerateOutgoingRowsWithRefs(name, id, tx)
-                    : table.EnumerateIncomingRowsWithRefs(name, id, tx);
-                foreach (var (row, _) in rows.ToArray())
-                {
-                    var owner = outgoing ? row.EdgeKey.FromTableId : row.EdgeKey.ToTableId;
-                    if (owner.HasValue && owner != tableId) continue;
-                    if (seen.Add(row.RowIndex)) table.Remove(tx, row.RowIndex);
-                }
+                var pairs = group.GetConnections();
+                outgoing = pairs.Any(p => Matches(p.SrcTableName));
+                incoming = pairs.Any(p => Matches(p.DstTableName));
             }
+            else if (table.TryGetEndpointTables(out var from, out var to))
+                (outgoing, incoming) = (Matches(from), Matches(to));
+            if (outgoing || incoming) result.Add(new(table, tableId, outgoing, incoming));
         }
+        return result;
     }
 
     internal void DropTable(Transaction.Transaction transaction, string tableName)
