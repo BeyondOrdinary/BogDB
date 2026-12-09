@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Look up graph algorithm node IDs by table and primary key with `GetGdsNodeId` and `GetGdsNodeKey`. Start an algorithm by key with the table/key overload of `RunGds` or paired Cypher arguments `source_table` and `source_key`.
+
 - `BogDatabase.CheckpointStatus` reports whether a checkpoint is pending, the message from the last failed checkpoint and the time of the last successful one on this handle. A database reopened with committed WAL still to checkpoint starts as pending.
 
 ### Changed

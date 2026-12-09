@@ -104,6 +104,69 @@ public class GdsProjectionVisibilityTests
         }
     }
 
+    [Theory]
+    [MemberData(nameof(AlgorithmNames))]
+    public void KeyBasedCallsAndDirectRunsUseTheSameSource(string name)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        foreach (var sql in new[] { "CREATE NODE TABLE A(id INT64 PRIMARY KEY)", "CREATE NODE TABLE B(id INT64 PRIMARY KEY)",
+            "CREATE REL TABLE R(FROM B TO A)", "CREATE (:A {id:42}), (:B {id:42})",
+            "MATCH (b:B),(a:A) CREATE (b)-[:R]->(a)" }) c.Query(sql).ThrowIfFailed();
+        var source = c.GetGdsNodeId("B", 42L)!.Value;
+        Assert.NotEqual(c.GetGdsNodeId("A", 42L), source);
+        var canonical = name == "page_rank" ? "pagerank" : name;
+        var expected = c.RunGds(canonical, new GdsCallOptions { SourceNode = source, MaxDegreeOfParallelism = 1 })
+            .Select(Format).Order().ToArray();
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, c.RunGds(canonical, "B", 42L, GdsCallOptions.Sequential).Select(Format).Order());
+        Assert.Equal(expected, c.Query($"CALL {name}(source_key:=42,source_table:='B',concurrency:=1) RETURN *")
+            .ThrowIfFailed().Select(r => Format(r.GetAsDictionary())).Order());
+    }
+
+    [Theory]
+    [InlineData("INT64", "42")]
+    [InlineData("STRING", "'42'")]
+    [InlineData("SERIAL", "0")]
+    public void KeyResolutionTracksSnapshotAndReopen(string type, string literal)
+    {
+        string path = Directory.CreateTempSubdirectory().FullName;
+        object key = type == "STRING" ? "42" : long.Parse(literal);
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var c = new BogConnection(db))
+            using (var older = new BogConnection(db))
+            {
+                c.Query($"CREATE NODE TABLE D(pk {type} PRIMARY KEY)").ThrowIfFailed();
+                c.Query(type == "SERIAL" ? "CREATE (:D)" : $"CREATE (:D {{pk:{literal}}})").ThrowIfFailed();
+                older.Query("BEGIN TRANSACTION READ ONLY").ThrowIfFailed();
+                var original = older.GetGdsNodeId("d", key)!.Value;
+                c.Query("MATCH (d:D) DELETE d").ThrowIfFailed();
+                Assert.Null(c.GetGdsNodeKey(original));
+                Assert.Null(c.GetGdsNodeId("D", key));
+                c.Query($"CREATE (:D {{pk:{literal}}})").ThrowIfFailed();
+                var replacement = c.GetGdsNodeId("D", key)!.Value;
+                Assert.NotEqual(original, replacement);
+                Assert.Equal(new GdsNodeKey("D", key), c.GetGdsNodeKey(replacement));
+                Assert.Null(older.GetGdsNodeKey(replacement));
+                Assert.Equal(original, older.GetGdsNodeId("D", key));
+                Assert.Equal(new GdsNodeKey("D", key), older.GetGdsNodeKey(original));
+                older.Commit();
+                db.Checkpoint();
+                Assert.Equal(new GdsNodeKey("D", key), c.GetGdsNodeKey(c.GetGdsNodeId("D", key)!.Value));
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal(new GdsNodeKey("D", key), reader.GetGdsNodeKey(reader.GetGdsNodeId("D", key)!.Value));
+            Assert.False(reader.Query("CALL k_hop(source_key:=42) RETURN *").IsSuccess);
+            Assert.False(reader.Query("CALL k_hop(source_table:='D') RETURN *").IsSuccess);
+            Assert.False(reader.Query($"CALL k_hop('0',source_table:='D',source_key:={literal}) RETURN *").IsSuccess);
+            Assert.False(reader.Query("CALL k_hop(source_table:='Missing',source_key:=1) RETURN *").IsSuccess);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     private static void CheckAlgorithms(BogConnection reader)
     {
         var nodes = reader.Query("MATCH (d:D) RETURN d.slot ORDER BY d.slot").ThrowIfFailed()

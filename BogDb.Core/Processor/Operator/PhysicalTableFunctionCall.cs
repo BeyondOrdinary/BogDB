@@ -175,7 +175,7 @@ public class PhysicalTableFunctionCall : PhysicalOperator
                 var database = context.Database
                     ?? throw new InvalidOperationException($"{algorithm} needs a database to run on.");
                 var call = new PhysicalGdsCall(database, algorithm,
-                    GdsCallArguments.Parse(algorithm, args), context.Transaction,
+                    GdsCallArguments.Parse(algorithm, args, key => GdsNodeKeys.Require(database, context.Transaction, key)), context.Transaction,
                     Function.Gds.GdsFunctions.CurrentResults ?? new GdsResultCache());
                 var rows = new List<Dictionary<string, object?>>();
                 while (call.Next(out var row))
