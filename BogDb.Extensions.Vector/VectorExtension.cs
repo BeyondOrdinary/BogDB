@@ -229,13 +229,10 @@ namespace BogDb.Extensions.Vector
         internal static Func<float[], float[], double> ResolveDistance(string metric) => metric switch
         {
             "cosine" => (a, b) => 1.0 - SimilaritySearch.CosineSimilarity(a, b),
-            "dotproduct" => (a, b) => VectorMetric.Distance("dotproduct", a, b),
-            _ => (a, b) =>
-            {
-                var sum = 0.0;
-                for (var i = 0; i < a.Length; i++) { var d = a[i] - b[i]; sum += d * d; }
-                return sum;
-            }
+            "dotproduct" => (a, b) => a.Length == b.Length
+                ? -(double)SimilaritySearch.Dot(a, b)
+                : throw new ArgumentException("Vectors must have the same length."),
+            _ => SimilaritySearch.SquaredDistance
         };
 
         internal static string ResolvePrimaryKeyName(NodeTableCatalogEntry entry)

@@ -30,7 +30,8 @@ internal sealed class HnswGraph
     private readonly bool _cosine;
 
     // Node storage: nodeId → HnswNode
-    private readonly Dictionary<int, HnswNode> _nodes = new();
+    private readonly List<HnswNode> _nodes = new();
+    private SearchWorkspace? _workspace;
 
     // Tombstoned node IDs (soft-deleted: excluded from results, still traversable for routing) plus the
     // reverse external-id → node-id map that lets incremental delete/update find nodes to tombstone.
@@ -54,7 +55,7 @@ internal sealed class HnswGraph
         _Mmax0 = 2 * m;
         _efConstruction = efConstruction;
         _mL = 1.0 / Math.Log(m);
-        _distanceFunc = distanceFunc ?? DefaultL2Distance;
+        _distanceFunc = distanceFunc ?? SimilaritySearch.SquaredDistance;
     }
 
     public int Count => _nodes.Count;
@@ -70,7 +71,7 @@ internal sealed class HnswGraph
         var id = _nextNodeId++;
         var level = RandomLevel();
         var node = new HnswNode(id, vector, level, externalId, _cosine);
-        _nodes[id] = node;
+        _nodes.Add(node);
 
         if (externalId != null)
         {
@@ -136,12 +137,12 @@ internal sealed class HnswGraph
     /// </summary>
     public int Remove(object externalId)
     {
-        if (externalId == null || !_externalToNodeIds.TryGetValue(externalId, out var nodeIds))
+        if (externalId == null || !_externalToNodeIds.Remove(externalId, out var nodeIds))
             return 0;
 
         var removed = 0;
         foreach (var nodeId in nodeIds)
-            if (_nodes.ContainsKey(nodeId) && _deleted.Add(nodeId))
+            if (_deleted.Add(nodeId))
                 removed++;
         return removed;
     }
@@ -215,9 +216,9 @@ internal sealed class HnswGraph
         writer.Write(_nextNodeId);
 
         writer.Write(_nodes.Count);
-        foreach (var (id, node) in _nodes)
+        foreach (var node in _nodes)
         {
-            writer.Write(id);
+            writer.Write(node.Id);
             writer.Write(node.Level);
 
             writer.Write(node.Vector.Length);
@@ -253,6 +254,9 @@ internal sealed class HnswGraph
         graph._nextNodeId = reader.ReadInt32();
 
         var nodeCount = reader.ReadInt32();
+        if (nodeCount != graph._nextNodeId || nodeCount < 0)
+            throw new InvalidDataException("Unexpected HNSW node count.");
+        graph._nodes.AddRange(Enumerable.Repeat<HnswNode>(null!, nodeCount));
         for (var i = 0; i < nodeCount; i++)
         {
             var id = reader.ReadInt32();
@@ -275,6 +279,8 @@ internal sealed class HnswGraph
                 node.SetNeighbors(layer, neighbors);
             }
 
+            if ((uint)id >= (uint)nodeCount || graph._nodes[id] != null)
+                throw new InvalidDataException("Invalid HNSW node ID.");
             graph._nodes[id] = node;
             if (externalId != null)
             {
@@ -327,11 +333,41 @@ internal sealed class HnswGraph
     /// </summary>
     internal List<SearchCandidate> SearchLayer(float[] query, int entryNodeId, int ef, int layer)
     {
-        var visited = new HashSet<int> { entryNodeId };
+        var workspace = Interlocked.Exchange(ref _workspace, null) ?? new SearchWorkspace();
+        try { return SearchLayer(query, entryNodeId, ef, layer, workspace); }
+        finally { Interlocked.CompareExchange(ref _workspace, workspace, null); }
+    }
+
+    private sealed class SearchWorkspace
+    {
+        internal readonly PriorityQueue<int, SearchCandidate> Frontier = new(SearchCandidate.ByDistance);
+        internal readonly PriorityQueue<int, SearchCandidate> Retained = new(SearchCandidate.ByDistanceDescending);
+        private int[] _visited = [];
+        private int _generation;
+
+        internal (int[] Marks, int Generation) Start(int count)
+        {
+            Frontier.Clear();
+            Retained.Clear();
+            if (_visited.Length < count)
+                _visited = new int[Math.Max(count, Math.Max(16, _visited.Length * 2))];
+            if (_generation == int.MaxValue)
+            {
+                Array.Clear(_visited);
+                _generation = 0;
+            }
+            return (_visited, ++_generation);
+        }
+    }
+
+    private List<SearchCandidate> SearchLayer(float[] query, int entryNodeId, int ef, int layer, SearchWorkspace workspace)
+    {
+        var (visited, generation) = workspace.Start(_nodes.Count);
+        visited[entryNodeId] = generation;
         float norm = QueryNorm(query);
         var entry = new SearchCandidate(entryNodeId, Distance(query, norm, _nodes[entryNodeId]));
-        var frontier = new PriorityQueue<int, SearchCandidate>(SearchCandidate.ByDistance);
-        var retained = new PriorityQueue<int, SearchCandidate>(SearchCandidate.ByDistanceDescending);
+        var frontier = workspace.Frontier;
+        var retained = workspace.Retained;
         frontier.Enqueue(entryNodeId, entry);
         retained.Enqueue(entryNodeId, entry);
 
@@ -342,7 +378,8 @@ internal sealed class HnswGraph
             foreach (var link in _nodes[id].GetNeighbors(layer))
             {
                 int neighbor = link.NodeId;
-                if (!visited.Add(neighbor)) continue;
+                if (visited[neighbor] == generation) continue;
+                visited[neighbor] = generation;
                 var candidate = new SearchCandidate(neighbor, Distance(query, norm, _nodes[neighbor]));
                 retained.TryPeek(out _, out worst);
                 if (retained.Count == ef && SearchCandidate.ByDistance.Compare(candidate, worst) >= 0) continue;
@@ -365,7 +402,16 @@ internal sealed class HnswGraph
         foreach (var candidate in candidates)
         {
             var node = _nodes[candidate.NodeId];
-            if (selected.Any(link => Distance(node.Vector, node.Norm, _nodes[link.NodeId]) < candidate.Distance))
+            bool covered = false;
+            foreach (var link in selected)
+            {
+                if (Distance(node.Vector, node.Norm, _nodes[link.NodeId]) < candidate.Distance)
+                {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered)
                 skipped.Add(candidate);
             else selected.Add(candidate);
             if (selected.Count == capacity) break;
@@ -388,17 +434,6 @@ internal sealed class HnswGraph
     {
         var r = _rng.NextDouble();
         return (int)Math.Floor(-Math.Log(r) * _mL);
-    }
-
-    private static double DefaultL2Distance(float[] a, float[] b)
-    {
-        var sum = 0.0;
-        for (var i = 0; i < a.Length; i++)
-        {
-            var d = a[i] - b[i];
-            sum += d * d;
-        }
-        return sum; // squared L2 for performance (monotonic, skips sqrt)
     }
 
     // ── Inner Types ──────────────────────────────────────────────────────────

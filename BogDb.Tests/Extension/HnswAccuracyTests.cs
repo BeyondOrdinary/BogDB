@@ -17,6 +17,31 @@ public class HnswAccuracyTests
     }
 
     [Theory]
+    [InlineData("l2")]
+    [InlineData("dotproduct")]
+    public void ConstructionDistanceIncludesTheSimdTail(string metric)
+    {
+        var distance = HnswIndexBuilder.ResolveDistance(metric);
+        var left = Enumerable.Range(0, 37).Select(i => (float)(i % 5 - 2)).ToArray();
+        var right = Enumerable.Range(0, 37).Select(i => (float)(i % 7 - 3)).ToArray();
+        double expected = left.Zip(right, (a, b) => metric == "l2" ? (a - b) * (a - b) : -a * b).Sum();
+        Assert.Equal(expected, distance(left, right));
+        Assert.Throws<ArgumentException>(() => distance(left, right[..^1]));
+    }
+
+    [Fact]
+    public void OverlappingSearchesUseIndependentCandidateAndVisitedState()
+    {
+        var graph = new HnswGraph(m: 8, seed: 83);
+        for (int i = 0; i < 512; i++) graph.Insert([(float)i], i);
+        Parallel.For(0, 512, i =>
+        {
+            var nearest = graph.Search([(float)i], 1, 32);
+            Assert.Equal(i, Assert.Single(nearest).ExternalId);
+        });
+    }
+
+    [Theory]
     [InlineData(128, "cosine", false)]
     [InlineData(384, "cosine", false)]
     [InlineData(128, "dotproduct", false)]

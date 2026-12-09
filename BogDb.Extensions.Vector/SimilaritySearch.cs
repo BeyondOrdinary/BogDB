@@ -22,6 +22,30 @@ namespace BogDb.Extensions.Vector
             return sum;
         }
 
+        // HNSW only needs squared L2. Widen products before accumulating to retain the
+        // precision of the construction metric over long embeddings.
+        internal static double SquaredDistance(float[] left, float[] right)
+        {
+            if (left.Length != right.Length) throw new ArgumentException("Vectors must have the same length.");
+            var lo = Vector<double>.Zero;
+            var hi = Vector<double>.Zero;
+            int i = 0, width = Vector<float>.Count;
+            for (; i <= left.Length - width; i += width)
+            {
+                var delta = new Vector<float>(left, i) - new Vector<float>(right, i);
+                System.Numerics.Vector.Widen(delta * delta, out var first, out var second);
+                lo += first;
+                hi += second;
+            }
+            double sum = System.Numerics.Vector.Sum(lo + hi);
+            for (; i < left.Length; i++)
+            {
+                float delta = left[i] - right[i];
+                sum += delta * delta;
+            }
+            return sum;
+        }
+
         public static float CosineSimilarity(ReadOnlySpan<float> vectorA, ReadOnlySpan<float> vectorB)
         {
             if (vectorA.Length != vectorB.Length)
