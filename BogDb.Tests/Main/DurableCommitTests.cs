@@ -129,11 +129,14 @@ public sealed class DurableCommitTests
             {
                 Ok(writer, "CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))");
                 Ok(writer, "CREATE (:P {id:1})");
+                Ok(writer, "CALL create_index('P','id') RETURN *");
                 var wal = db.StorageManager.GetWAL();
                 var flush = wal.FlushCommit;
                 wal.FlushCommit = stream =>
                 {
                     stream.Flush(); // The commit marker can already have reached the file.
+                    Assert.Equal(1L, Assert.Single(observer.Query(
+                        "MATCH (p:P) WHERE p.id = 1 RETURN p.id")).GetInt64(0));
                     throw new IOException("injected WAL flush failure");
                 };
                 if (autoCommit)
@@ -147,6 +150,8 @@ public sealed class DurableCommitTests
                 }
                 wal.FlushCommit = flush;
                 Assert.Equal(new long[] { 1 }, Ids(observer));
+                Assert.Equal(1L, Assert.Single(observer.Query(
+                    "MATCH (p:P) WHERE p.id = 1 RETURN p.id")).GetInt64(0));
                 using (var recovered = BogDatabase.Open(path,
                     new BogDatabaseOptions().WithReadOnly().WithReadCommittedRecoveryState()))
                 using (var reader = new BogConnection(recovered))

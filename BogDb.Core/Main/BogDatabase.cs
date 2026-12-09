@@ -2311,34 +2311,26 @@ public class BogDatabase : IDisposable
 
         var normalizedProps = NormalizeNodePropertiesForRead(tableName, props);
 
-        var removed = new List<(string Property, object Value)>();
+        var postings = new List<(string Property, object Value)>();
         foreach (var propertyName in nodeIdx.IndexedProperties)
         {
-            if (normalizedProps.TryGetValue(propertyName, out var value) && value is not null &&
-                nodeIdx.Remove(propertyName, value, offset))
-            {
-                removed.Add((propertyName, value));
-            }
+            if (normalizedProps.TryGetValue(propertyName, out var value) && value is not null)
+                postings.Add((propertyName, value));
         }
 
-        if (removed.Count == 0)
-            return;
+        if (postings.Count == 0) return;
+        void RemovePostings()
+        {
+            foreach (var (property, value) in postings)
+                nodeIdx.Remove(property, value, offset);
+        }
 
-        // The row itself comes back on rollback via its own row-undo record, but the index removal above
-        // is not transactional — without a compensating action, an aborted DELETE leaves the secondary
-        // index permanently stripped and later index scans miss the still-live node. The transactional
-        // delete is a tombstone (not a compaction), so the offset is stable across delete+rollback; a
-        // rollback simply re-Puts each removed posting at that same offset. On commit there is nothing to
-        // do — the removal already stands.
-        var capturedOffset = offset;
-        tx.TrackVersionedAction(
-            Storage.UndoRecordType.UPDATE_INFO,
-            commit: () => { },
-            rollback: () =>
-            {
-                foreach (var (property, value) in removed)
-                    nodeIdx.Put(property, value, capturedOffset);
-            });
+        // Index scans check row visibility. The writer already sees its tombstone;
+        // concurrent readers still need the postings until the delete commits.
+        if (tx.ShouldAppendToUndoBuffer())
+            tx.TrackVersionedAction(Storage.UndoRecordType.UPDATE_INFO, RemovePostings, () => { });
+        else
+            RemovePostings();
     }
 
     internal void DropTable(Transaction.Transaction transaction, string tableName)
