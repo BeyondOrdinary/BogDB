@@ -283,7 +283,7 @@ public sealed class BogConnection : IDisposable
         // P1-053: wire DB catalog into scalar table-function stubs.
         Function.Table.TableFunctions.SetCatalogContext(_database);
         // Wire DB into GDS scalar functions (node_degree, has_path, graph_density, k_hop_count).
-        Function.Gds.GdsFunctions.SetDatabaseContext(_database);
+        using var graphContext = Function.Gds.GdsFunctions.EnterDatabaseContext(_database);
 
         var trimmed = query.Trim();
 
@@ -512,7 +512,7 @@ public sealed class BogConnection : IDisposable
     {
         var stopwatch = Stopwatch.StartNew();
         using var schema = ReadSchema();
-        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seedTable, seedNodeId, options, GetCurrentTransactionOrNull());
+        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seedTable, seedNodeId, options, GetReadSnapshot());
         _database.MetricsRegistry.RecordExtraction(stopwatch.Elapsed.TotalMilliseconds);
         return result;
     }
@@ -523,7 +523,7 @@ public sealed class BogConnection : IDisposable
     {
         var stopwatch = Stopwatch.StartNew();
         using var schema = ReadSchema();
-        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seeds, options, GetCurrentTransactionOrNull());
+        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seeds, options, GetReadSnapshot());
         _database.MetricsRegistry.RecordExtraction(stopwatch.Elapsed.TotalMilliseconds);
         return result;
     }
@@ -534,7 +534,7 @@ public sealed class BogConnection : IDisposable
     {
         var stopwatch = Stopwatch.StartNew();
         using var schema = ReadSchema();
-        var result = new GraphShardExtractor(_database).ExtractNodeSet(nodes, options, GetCurrentTransactionOrNull());
+        var result = new GraphShardExtractor(_database).ExtractNodeSet(nodes, options, GetReadSnapshot());
         _database.MetricsRegistry.RecordExtraction(stopwatch.Elapsed.TotalMilliseconds);
         return result;
     }
@@ -1058,7 +1058,7 @@ public sealed class BogConnection : IDisposable
         try
         {
             using var schemaRead = ReadSchema();
-            var op   = new PhysicalGdsCall(_database, algoName, opts, GetCurrentTransactionOrNull());
+            var op   = new PhysicalGdsCall(_database, algoName, opts, GetReadSnapshot());
             var cols = op.OutputColumns;
             var rows = new List<Dictionary<string, object?>>();
             while (op.Next(out var row)) rows.Add(row);
@@ -1287,8 +1287,7 @@ public sealed class BogConnection : IDisposable
         _database.Catalog.CreateTableEntry(transaction, entry);
         
         var table = new NodeTableData();
-        _database.BindTablePersistenceSurface(tableName, table);
-        _database.NodeTables[tableName] = table;
+        _database.RegisterTable(tableName, table);
         
         _database.StorageManager.GetWAL().LogCreateTableRecord(checked((uint)entry.TableID), entry);
         transaction.LoggedSchemaChanges++;
@@ -1323,8 +1322,7 @@ public sealed class BogConnection : IDisposable
         _database.Catalog.CreateTableEntry(transaction, entry);
         
         var table = new RelTableData(fromTable, toTable);
-        _database.BindTablePersistenceSurface(tableName, table);
-        _database.RelTables[tableName] = table;
+        _database.RegisterTable(tableName, table);
         
         _database.StorageManager.GetWAL().LogCreateTableRecord(checked((uint)entry.TableID), entry);
         transaction.LoggedSchemaChanges++;
@@ -1337,8 +1335,7 @@ public sealed class BogConnection : IDisposable
         if (!_database.NodeTables.TryGetValue(tableName, out var table))
         {
             table = new NodeTableData();
-            _database.BindTablePersistenceSurface(tableName, table);
-            _database.NodeTables[tableName] = table;
+            _database.RegisterTable(tableName, table);
         }
 
         var normalized = NormalizeProperties(tableName, properties);
@@ -1362,8 +1359,7 @@ public sealed class BogConnection : IDisposable
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
             {
                 table = new NodeTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.NodeTables[tableName] = table;
+                _database.RegisterTable(tableName, table);
             }
             var normalized = NormalizeProperties(tableName, properties);
             ApplyCatalogDefaults(tableName, normalized);
@@ -1382,8 +1378,7 @@ public sealed class BogConnection : IDisposable
         if (!_database.RelTables.TryGetValue(relationshipTableName, out var table))
         {
             table = new RelTableData();
-            _database.BindTablePersistenceSurface(relationshipTableName, table);
-            _database.RelTables[relationshipTableName] = table;
+            _database.RegisterTable(relationshipTableName, table);
         }
 
         var key = new EdgeKey(fromNodeId, toNodeId);
@@ -1502,13 +1497,10 @@ public sealed class BogConnection : IDisposable
     public Dictionary<string, object>? ReadNode(string tableName, object id)
     {
         using var schema = ReadSchema();
-        var tx = GetCurrentTransactionOrNull();
+        var tx = GetReadSnapshot();
         if (_database.NodeTables.TryGetValue(tableName, out var table))
         {
-            Dictionary<string, object>? props;
-            var found = tx is null
-                ? table.TryGetProperties(id, out props)
-                : table.TryGetProperties(tx, id, out props);
+            var found = table.TryGetProperties(tx, id, out var props);
             if (found)
             {
                 _database.MetricsRegistry.AddNodeReads(1);
@@ -1534,13 +1526,10 @@ public sealed class BogConnection : IDisposable
     public Dictionary<string, object>? GetNodeById(string id, out string? tableName)
     {
         using var schema = ReadSchema();
-        var tx = GetCurrentTransactionOrNull();
+        var tx = GetReadSnapshot();
         foreach (var (name, table) in _database.NodeTables)
         {
-            Dictionary<string, object>? props;
-            var found = tx is null
-                ? table.TryGetProperties(id, out props)
-                : table.TryGetProperties(tx, id, out props);
+            var found = table.TryGetProperties(tx, id, out var props);
             if (found)
             {
                 _database.MetricsRegistry.AddNodeReads(1);
@@ -1574,32 +1563,22 @@ public sealed class BogConnection : IDisposable
         GetEdges(string endpoint, string? label, bool outgoing)
     {
         using var schema = ReadSchema();
-        bool ownsTransaction = GetCurrentTransactionOrNull() == null;
-        if (ownsTransaction)
-            ClientContext.StartTransaction();
-        try
+        var snapshot = GetReadSnapshot();
+        var results = new List<(string, string, string, Dictionary<string, object>)>();
+        foreach (var (tableName, table) in _database.RelTables)
         {
-            var results = new List<(string, string, string, Dictionary<string, object>)>();
-            foreach (var (tableName, table) in _database.RelTables)
+            if (label != null && !string.Equals(label, tableName, StringComparison.Ordinal))
+                continue;
+            foreach (var (key, props) in table.EnumerateRows(snapshot))
             {
-                if (label != null && !string.Equals(label, tableName, StringComparison.Ordinal))
-                    continue;
-                foreach (var (key, props) in table.EnumerateRows(ClientContext.ActiveTransaction))
-                {
-                    var from = key.From.ToString() ?? string.Empty;
-                    var to = key.To.ToString() ?? string.Empty;
-                    if (string.Equals(outgoing ? from : to, endpoint, StringComparison.Ordinal))
-                        results.Add((tableName, from, to, NormalizeReadProperties(tableName, props)));
-                }
+                var from = key.From.ToString() ?? string.Empty;
+                var to = key.To.ToString() ?? string.Empty;
+                if (string.Equals(outgoing ? from : to, endpoint, StringComparison.Ordinal))
+                    results.Add((tableName, from, to, NormalizeReadProperties(tableName, props)));
             }
-            _database.MetricsRegistry.AddRelReads(results.Count);
-            return results;
         }
-        finally
-        {
-            if (ownsTransaction)
-                ClientContext.Commit();
-        }
+        _database.MetricsRegistry.AddRelReads(results.Count);
+        return results;
     }
 
     private Dictionary<string, object> NormalizeReadProperties(
@@ -1670,6 +1649,9 @@ public sealed class BogConnection : IDisposable
     }
 
     private IDisposable? ReadSchema() => _database.TransactionManager.ReadSchema(ClientContext.ActiveTransaction);
+
+    internal Transaction.Transaction GetReadSnapshot() =>
+        GetCurrentTransactionOrNull() ?? _database.TransactionManager.CaptureCommittedSnapshot();
 
     internal Transaction.Transaction? GetCurrentTransactionOrNull()
     {

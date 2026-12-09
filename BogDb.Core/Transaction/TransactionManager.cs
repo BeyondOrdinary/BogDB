@@ -63,7 +63,7 @@ namespace BogDb.Core.Transaction
                     {
                         case TransactionType.READ_ONLY:
                         {
-                            var transaction = new Transaction(type, ++_lastTransactionID, _lastTimestamp);
+                            var transaction = new Transaction(type, ++_lastTransactionID, _publishedTimestamp);
                             _activeTransactions.Add(transaction);
                             return transaction;
                         }
@@ -168,8 +168,10 @@ namespace BogDb.Core.Transaction
 
             if (!_storageManager.IsInMemory && !_checkpointStatus.IsPending)
                 _checkpointStatus = _checkpointStatus with { IsPending = true };
-            transaction.Commit(++_lastTimestamp);
+            Volatile.Write(ref _lastTimestamp, _lastTimestamp + 1);
+            transaction.Commit(_lastTimestamp);
             transaction.CommitVersionedChanges();
+            Volatile.Write(ref _publishedTimestamp, transaction.CommitTS);
             ClearTransactionNoLock(transaction.ID);
             if (transaction.ForceCheckpoint) CheckpointNoLock(clientContext);
         }
@@ -305,7 +307,13 @@ namespace BogDb.Core.Transaction
         }
 
         // Read during index construction under EnterCatalogMutation's transaction lock.
-        internal ulong LastCommittedTimestamp => _lastTimestamp;
+        internal ulong LastCommittedTimestamp => Volatile.Read(ref _lastTimestamp);
+        private ulong _publishedTimestamp = 1;
+
+        internal Transaction CaptureCommittedSnapshot() =>
+            new(TransactionType.READ_ONLY, 0, Volatile.Read(ref _publishedTimestamp));
+
+        internal Transaction StatementSnapshot => _statementOwner.Value is { CommitTS: 0 } tx ? tx : CaptureCommittedSnapshot();
 
         // The single writer owns the schema until commit (including its required snapshot)
         // or rollback. Readers hold a shared lease for one operation, never for an idle transaction.

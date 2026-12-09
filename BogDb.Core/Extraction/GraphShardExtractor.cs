@@ -30,6 +30,7 @@ public sealed class GraphShardExtractor
         BogDb.Core.Transaction.Transaction? tx = null)
     {
         ArgumentNullException.ThrowIfNull(seeds);
+        tx ??= _database.GetReadSnapshot();
         var normalizedOptions = options ?? new GraphShardExtractionOptions();
         var state = new ExtractionState(_database, normalizedOptions, tx);
 
@@ -108,6 +109,7 @@ public sealed class GraphShardExtractor
         BogDb.Core.Transaction.Transaction? tx = null)
     {
         ArgumentNullException.ThrowIfNull(nodes);
+        tx ??= _database.GetReadSnapshot();
         var normalizedOptions = options ?? new GraphShardExtractionOptions();
         var state = new ExtractionState(_database, normalizedOptions, tx);
 

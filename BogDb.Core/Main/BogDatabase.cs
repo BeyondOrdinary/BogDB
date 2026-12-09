@@ -22,6 +22,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     private readonly Dictionary<object, int> _rowIndexById = new();
     private readonly Dictionary<string, List<object?>> _columns = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Column> _columnStores = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Threading.Lock _rowLock = new();
     private readonly RowVersionStore _rowVersions = new();
     private readonly CompatibilityColumnMirror _columnMirror;
     private readonly VersionedPropertyStore _propertyStore;
@@ -36,7 +37,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     // Compatibility view for existing call sites; do not mutate directly in new code.
     public Dictionary<object, Dictionary<string, object>> Data { get; } = new();
-    private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this);
+    private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this, _rowLock);
 
     public NodeTableData()
     {
@@ -109,6 +110,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     {
         get
         {
+            using var guard = _rowLock.EnterScope();
             SyncFromCompatibilityViewIfNeeded();
             return _nodeIds.Count;
         }
@@ -116,12 +118,14 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public void Upsert(object id, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         ObserveRowKey(id, properties);
         UpsertInternal(id, properties, VersionInfo.AlwaysInsertedVersion);
     }
 
     public void Upsert(Transaction.Transaction tx, object id, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         ObserveRowKey(id, properties);
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(id, out var latestRowIndexForKey))
@@ -240,6 +244,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool Remove(object id)
     {
+        using var guard = _rowLock.EnterScope();
         if (!_rowKeyIndex.TryGetIndex(id, out var rowIndex))
             return false;
         var (lastIndex, _, _) = _rowKeyIndex.RemoveSwap(id, rowIndex);
@@ -265,6 +270,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool Remove(Transaction.Transaction tx, object id)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, id, out var rowIndex))
             return false;
@@ -284,6 +290,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool TryGetProperties(object id, out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!_rowKeyIndex.TryGetIndex(id, out var rowIndex))
         {
@@ -304,6 +311,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool TryGetProperties(Transaction.Transaction tx, object id, out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, id, out var rowIndex))
         {
@@ -317,6 +325,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool SetProperty(Transaction.Transaction tx, object id, string propertyName, object? value)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, id, out var rowIndex))
             return false;
@@ -380,6 +389,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool TryGetOffset(object id, out long offset)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(id, out var idx))
         {
@@ -393,6 +403,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public bool TryGetByOffset(long offset, out object nodeId, out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (offset < 0 || offset >= _rowKeyIndex.Count)
         {
@@ -419,6 +430,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         out object nodeId,
         out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (offset < 0 || offset >= _rowKeyIndex.Count)
         {
@@ -439,32 +451,27 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         return props is not null;
     }
 
-    public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateRows()
+    private bool TryReadScanRow(int index, Transaction.Transaction? tx, out object key, out Dictionary<string, object> properties)
     {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = 0; i < _rowKeyIndex.Count; i++)
+        using var guard = _rowLock.EnterScope();
+        if (index >= _rowKeyIndex.Count || !(tx == null ? _rowVersions.IsCommittedVisible(index) : _rowVersions.IsVisible(tx, index)))
         {
-            if (!_rowVersions.IsCommittedVisible(i))
-                continue;
-            var id = _rowKeyIndex[i];
-            var props = BuildVisibleProperties(ulong.MaxValue, i);
-            if (props is not null)
-                yield return new KeyValuePair<object, Dictionary<string, object>>(id, props);
+            key = default!;
+            properties = null!;
+            return false;
         }
+        key = _rowKeyIndex[index];
+        properties = (tx == null ? BuildVisibleProperties(ulong.MaxValue, index) : GetVisibleProperties(tx, index, key))!;
+        return properties != null;
     }
 
-    public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateRows(Transaction.Transaction tx)
+    public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateRows(Transaction.Transaction? tx = null)
     {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = 0; i < _rowKeyIndex.Count; i++)
-        {
-            if (!_rowVersions.IsVisible(tx, i))
-                continue;
-            var id = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i, id);
-            if (props is not null)
-                yield return new KeyValuePair<object, Dictionary<string, object>>(id, props);
-        }
+        // Release the table lock before passing a row to downstream operators.
+        int limit = Count;
+        for (int i = 0; i < limit; ++i)
+            if (TryReadScanRow(i, tx, out var key, out var properties))
+                yield return new(key, properties);
     }
 
     public IReadOnlyDictionary<string, List<object?>> Columns => _columns;
@@ -558,6 +565,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public void CommitVersionedChanges(Transaction.Transaction tx, ulong commitTS)
     {
+        using var guard = _rowLock.EnterScope();
         var insertedRows = new HashSet<int>();
         var rowsWithColumnUpdates = new HashSet<int>();
 
@@ -599,6 +607,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     public void RollbackVersionedChanges(Transaction.Transaction tx)
     {
+        using var guard = _rowLock.EnterScope();
         _rowVersions.Rollback(tx);
 
         foreach (var columnStore in _columnStores.Values)
@@ -763,6 +772,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     private readonly Dictionary<EdgeKey, int> _rowIndexByKey = new();
     private readonly Dictionary<string, List<object?>> _columns = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Column> _columnStores = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Threading.Lock _rowLock = new();
     private readonly RowVersionStore _rowVersions = new();
     private readonly CompatibilityColumnMirror _columnMirror;
     private readonly VersionedPropertyStore _propertyStore;
@@ -780,7 +790,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     // Compatibility view for existing call sites; do not mutate directly in new code.
     public Dictionary<EdgeKey, Dictionary<string, object>> Data { get; } = new();
-    private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this);
+    private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this, _rowLock);
     public string FromTableName { get; private set; } = string.Empty;
     public string ToTableName { get; private set; } = string.Empty;
 
@@ -846,6 +856,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
     {
         get
         {
+            using var guard = _rowLock.EnterScope();
             SyncFromCompatibilityViewIfNeeded();
             return _edgeKeys.Count;
         }
@@ -879,6 +890,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public void Upsert(EdgeKey key, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         UpsertInternal(key, properties, VersionInfo.AlwaysInsertedVersion);
     }
 
@@ -905,12 +917,14 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public int Insert(EdgeKey key, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         return AppendCommittedRow(key, properties);
     }
 
     public bool Upsert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (_rowKeyIndex.TryGetIndex(key, out var latestRowIndexForKey))
         {
@@ -973,6 +987,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public int Insert(Transaction.Transaction tx, EdgeKey key, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         var rowIndex = AppendNewRowVersion(key, properties, tx.ID);
         RegisterInsertUndo(tx, rowIndex, key);
@@ -1031,6 +1046,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool Remove(EdgeKey key)
     {
+        using var guard = _rowLock.EnterScope();
         if (!_rowKeyIndex.TryGetIndex(key, out var rowIndex))
             return false;
         var (lastIndex, lastKey, moved) = _rowKeyIndex.RemoveSwap(key, rowIndex);
@@ -1062,6 +1078,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool Remove(Transaction.Transaction tx, EdgeKey key)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, key, out var rowIndex))
             return false;
@@ -1070,6 +1087,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool Remove(Transaction.Transaction tx, int rowIndex)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, rowIndex))
             return false;
@@ -1129,6 +1147,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool TryGetProperties(EdgeKey key, out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!_rowKeyIndex.TryGetIndex(key, out var rowIndex))
         {
@@ -1150,6 +1169,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         EdgeKey key,
         out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, key, out var rowIndex))
         {
@@ -1163,6 +1183,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool SetProperty(Transaction.Transaction tx, EdgeKey key, string propertyName, object? value)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (!TryFindVisibleRowIndex(tx, key, out var rowIndex))
             return false;
@@ -1171,6 +1192,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool SetProperty(Transaction.Transaction tx, int rowIndex, string propertyName, object? value)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, rowIndex))
             return false;
@@ -1210,64 +1232,56 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         _wal.LogTableInsertion(_tableId, 1 /* REL */, colNames, new List<List<object?>> { row });
     }
 
-    public IEnumerable<KeyValuePair<EdgeKey, Dictionary<string, object>>> EnumerateRows()
+    private bool TryReadScanRow(int index, Transaction.Transaction? tx, out EdgeKey key, out Dictionary<string, object> properties)
     {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = 0; i < _rowKeyIndex.Count; i++)
+        using var guard = _rowLock.EnterScope();
+        if (index >= _rowKeyIndex.Count || !(tx == null ? _rowVersions.IsCommittedVisible(index) : _rowVersions.IsVisible(tx, index)))
         {
-            if (!_rowVersions.IsCommittedVisible(i))
-                continue;
-            var key = _rowKeyIndex[i];
-            var props = BuildVisibleProperties(ulong.MaxValue, i);
-            if (props is not null)
-                yield return new KeyValuePair<EdgeKey, Dictionary<string, object>>(key, props);
+            key = default!;
+            properties = null!;
+            return false;
         }
+        key = _rowKeyIndex[index];
+        properties = (tx == null ? BuildVisibleProperties(ulong.MaxValue, index) : GetVisibleProperties(tx, index))!;
+        return properties != null;
     }
 
-    public IEnumerable<KeyValuePair<EdgeKey, Dictionary<string, object>>> EnumerateRows(Transaction.Transaction tx)
+    public IEnumerable<KeyValuePair<EdgeKey, Dictionary<string, object>>> EnumerateRows(Transaction.Transaction? tx = null)
     {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = 0; i < _rowKeyIndex.Count; i++)
-        {
-            if (!_rowVersions.IsVisible(tx, i))
-                continue;
-            var key = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i);
-            if (props is not null)
-                yield return new KeyValuePair<EdgeKey, Dictionary<string, object>>(key, props);
-        }
+        // Release the table lock before passing a row to downstream operators.
+        int limit = Count;
+        for (int i = 0; i < limit; ++i)
+            if (TryReadScanRow(i, tx, out var key, out var properties))
+                yield return new(key, properties);
     }
 
     public IEnumerable<KeyValuePair<RelRowRef, Dictionary<string, object>>> EnumerateRowsWithRefs(
-        string tableName,
-        Transaction.Transaction tx)
+        string tableName, Transaction.Transaction tx)
     {
-        SyncFromCompatibilityViewIfNeeded();
-        for (var i = 0; i < _rowKeyIndex.Count; i++)
-        {
-            if (!_rowVersions.IsVisible(tx, i))
-                continue;
-            var key = _rowKeyIndex[i];
-            var props = GetVisibleProperties(tx, i);
-            if (props is not null)
-                yield return new KeyValuePair<RelRowRef, Dictionary<string, object>>(new RelRowRef(tableName, i, key), props);
-        }
+        // Release the table lock before passing a row to downstream operators.
+        int limit = Count;
+        for (int i = 0; i < limit; ++i)
+            if (TryReadScanRow(i, tx, out var key, out var properties))
+                yield return new(new RelRowRef(tableName, i, key), properties);
     }
 
     public IReadOnlyList<AdjacencyEntry> GetOutgoingEdgeRows(object nodeId)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
-        return _adjacencyIndex.GetOutgoing(nodeId);
+        return _adjacencyIndex.GetOutgoing(nodeId).ToArray();
     }
 
     public IReadOnlyList<AdjacencyEntry> GetIncomingEdgeRows(object nodeId)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
-        return _adjacencyIndex.GetIncoming(nodeId);
+        return _adjacencyIndex.GetIncoming(nodeId).ToArray();
     }
 
     public bool TryGetRowByIndex(int rowIndex, out EdgeKey key, out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
         {
@@ -1294,6 +1308,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         out EdgeKey key,
         out Dictionary<string, object>? props)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count)
         {
@@ -1316,6 +1331,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public bool ReplaceRow(Transaction.Transaction tx, int rowIndex, Dictionary<string, object> properties)
     {
+        using var guard = _rowLock.EnterScope();
         SyncFromCompatibilityViewIfNeeded();
         if (rowIndex < 0 || rowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, rowIndex))
             return false;
@@ -1482,6 +1498,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public void CommitVersionedChanges(Transaction.Transaction tx, ulong commitTS)
     {
+        using var guard = _rowLock.EnterScope();
         var insertedRows = new HashSet<int>();
         var rowsWithColumnUpdates = new HashSet<int>();
 
@@ -1523,6 +1540,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
     public void RollbackVersionedChanges(Transaction.Transaction tx)
     {
+        using var guard = _rowLock.EnterScope();
         _rowVersions.Rollback(tx);
 
         foreach (var columnStore in _columnStores.Values)
@@ -1801,8 +1819,8 @@ public partial class BogDatabase : IDisposable
         new(StringComparer.OrdinalIgnoreCase);
     private string? _currentExtensionOwner;
 
-    private readonly Dictionary<string, NodeTableData> _nodeTables;
-    private readonly Dictionary<string, RelTableData> _relTables;
+    private volatile Dictionary<string, NodeTableData> _nodeTables;
+    private volatile Dictionary<string, RelTableData> _relTables;
     internal Dictionary<string, NodeTableData> NodeTables
     {
         get { TransactionManager.ThrowIfFaulted(); return _nodeTables; }
@@ -1810,6 +1828,20 @@ public partial class BogDatabase : IDisposable
     internal Dictionary<string, RelTableData> RelTables
     {
         get { TransactionManager.ThrowIfFaulted(); return _relTables; }
+    }
+
+    // Schemaless writes may introduce a storage table while a reader is traversing the
+    // registry. The single writer publishes a new dictionary, preserving table order.
+    internal void RegisterTable(string name, NodeTableData table)
+    {
+        BindTablePersistenceSurface(name, table);
+        _nodeTables = new Dictionary<string, NodeTableData>(_nodeTables, _nodeTables.Comparer) { [name] = table };
+    }
+
+    internal void RegisterTable(string name, RelTableData table)
+    {
+        BindTablePersistenceSurface(name, table);
+        _relTables = new Dictionary<string, RelTableData>(_relTables, _relTables.Comparer) { [name] = table };
     }
 
     // ── Hash Index Registry ───────────────────────────────────────────────────
@@ -1824,6 +1856,14 @@ public partial class BogDatabase : IDisposable
     public IReadOnlyDictionary<string, Extension.ExtensionOption> ExtensionOptions => _extensionOptions;
     public IReadOnlyDictionary<string, object> RegisteredExtensionServices => _registeredExtensionServices;
 
+    /// <summary>The snapshot to use for a table function invoked by the current statement.</summary>
+    public Transaction.Transaction GetReadSnapshot() => TransactionManager.StatementSnapshot;
+
+    /// <summary>Whether a committed-only index can serve this snapshot. Check under the
+    /// index publication lock so a commit cannot change the index during the lookup.</summary>
+    public bool CanReadLatestIndex(Transaction.Transaction snapshot) =>
+        snapshot.IsReadOnly() && snapshot.StartTS == TransactionManager.LastCommittedTimestamp;
+
     public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateVisibleNodeRows(
         string tableName,
         Transaction.Transaction? transaction = null)
@@ -1833,9 +1873,7 @@ public partial class BogDatabase : IDisposable
         if (!NodeTables.TryGetValue(tableName, out var table))
             return [];
 
-        return transaction is null
-            ? table.EnumerateRows()
-            : table.EnumerateRows(transaction);
+        return table.EnumerateRows(transaction ?? TransactionManager.CaptureCommittedSnapshot());
     }
 
     public IEnumerable<NodeRow> EnumerateNodeRowsWithOffsets(
@@ -2055,35 +2093,13 @@ public partial class BogDatabase : IDisposable
 
     public IEnumerable<KeyValuePair<object, Dictionary<string, object>>> EnumerateNodeRows(string tableName)
     {
-        var orderedIds = new List<object>();
-        var rowsById = new Dictionary<object, Dictionary<string, object>>();
-
-        if (!_isInMemory)
+        var rows = NodeTables.TryGetValue(tableName, out var table)
+            ? table.EnumerateRows(GetReadSnapshot())
+            : GraphStore.EnumerateNodes(tableName);
+        foreach (var (id, properties) in rows)
         {
-            foreach (var row in GraphStore.EnumerateNodes(tableName))
-            {
-                orderedIds.Add(row.Key);
-                rowsById[row.Key] = NormalizeNodePropertiesForRead(tableName, row.Value);
-            }
-        }
-
-        if (NodeTables.TryGetValue(tableName, out var table))
-        {
-            foreach (var row in table.EnumerateRows())
-            {
-                if (!rowsById.ContainsKey(row.Key))
-                    orderedIds.Add(row.Key);
-                rowsById[row.Key] = NormalizeNodePropertiesForRead(tableName, row.Value);
-            }
-        }
-
-        foreach (var id in orderedIds)
-        {
-            if (rowsById.TryGetValue(id, out var row))
-            {
-                _metricsRegistry.AddNodeReads(1);
-                yield return new KeyValuePair<object, Dictionary<string, object>>(id, row);
-            }
+            _metricsRegistry.AddNodeReads(1);
+            yield return new(id, NormalizeNodePropertiesForRead(tableName, properties));
         }
     }
 

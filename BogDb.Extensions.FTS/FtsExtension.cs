@@ -83,20 +83,26 @@ public class FtsExtension : IExtension
     /// <summary>Incrementally applies a committed node upsert to a live index (remove-then-add) and advances the fingerprint.</summary>
     internal void ApplyIncrementalUpsert(BogDatabase database, FtsIndexDefinition definition, long docId, string text)
     {
-        if (!Indexes.TryGetValue(definition.IndexName, out var index))
-            return;
-        index.RemoveDocument(docId);
-        index.AddDocument(docId, text);
-        Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
+        lock (Indexes)
+        {
+            if (!Indexes.TryGetValue(definition.IndexName, out var index))
+                return;
+            index.RemoveDocument(docId);
+            index.AddDocument(docId, text);
+            Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
+        }
     }
 
     /// <summary>Incrementally applies a committed node delete to a live index and advances the fingerprint.</summary>
     internal void ApplyIncrementalDelete(BogDatabase database, FtsIndexDefinition definition, long docId)
     {
-        if (!Indexes.TryGetValue(definition.IndexName, out var index))
-            return;
-        index.RemoveDocument(docId);
-        Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
+        lock (Indexes)
+        {
+            if (!Indexes.TryGetValue(definition.IndexName, out var index))
+                return;
+            index.RemoveDocument(docId);
+            Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
+        }
     }
 
     /// <summary>
@@ -113,23 +119,19 @@ public class FtsExtension : IExtension
         return index;
     }
 
-    /// <summary>
-    /// Returns a live, fresh inverted index, rebuilding it if it was only restored as a definition
-    /// (e.g. after reopen) or if writes have landed on its table since it was last built. FTS has no
-    /// cheap exact-scan fallback, so correctness after a write is preserved by rebuilding. Returns null
-    /// for an unknown index (no live instance and no definition).
-    /// </summary>
-    internal FtsIndex? EnsureFreshIndex(BogDatabase database, string indexName)
+    internal List<(long docId, double score)> Search(BogDatabase database, string name, string text, int topK, bool conjunctive)
     {
-        if (!Definitions.TryGetValue(indexName, out var definition))
-            return Indexes.TryGetValue(indexName, out var live) ? live : null;
-
-        var current = database.GetNodeWriteFingerprint(definition.TableName);
-        if (Indexes.TryGetValue(indexName, out var existing) &&
-            Fingerprints.TryGetValue(indexName, out var built) && built == current)
-            return existing;
-
-        return BuildAndRegister(database, definition);
+        var snapshot = database.GetReadSnapshot();
+        FtsIndexDefinition? definition;
+        lock (Indexes)
+        {
+            Definitions.TryGetValue(name, out definition);
+            if (Indexes.TryGetValue(name, out var index) && database.CanReadLatestIndex(snapshot) &&
+                (definition == null || Fingerprints.GetValueOrDefault(name) == database.GetNodeWriteFingerprint(definition.TableName)))
+                return index.Query(text, topK, conjunctive);
+        }
+        // A historical or private writer view can differ in both term membership and BM25 statistics.
+        return definition == null ? [] : FtsIndexBuilder.Build(database, definition, snapshot).Query(text, topK, conjunctive);
     }
 
     /// <summary>Removes an index (definition + live instance + fingerprint) and persists the change.</summary>
@@ -317,7 +319,7 @@ internal sealed class FtsPersistenceParticipant : BogDb.Core.Extension.IDatabase
 /// </summary>
 internal static class FtsIndexBuilder
 {
-    public static FtsIndex Build(BogDatabase database, FtsIndexDefinition definition)
+    public static FtsIndex Build(BogDatabase database, FtsIndexDefinition definition, BogDb.Core.Transaction.Transaction? snapshot = null)
     {
         var index = new FtsIndex(
             definition.IndexName,
@@ -336,10 +338,10 @@ internal static class FtsIndexBuilder
             if (!table.ContainsProperty(property))
                 throw new InvalidOperationException($"Property '{property}' not found on node 'n' (tables: {definition.TableName}).");
 
-        foreach (var row in database.EnumerateNodeRowsWithOffsets(definition.TableName))
+        foreach (var row in database.EnumerateVisibleNodeRows(definition.TableName, snapshot))
         {
-            var docId = Convert.ToInt64(row.Id);
-            index.AddDocument(docId, FtsMutationListener.BuildText(definition, row.Properties));
+            var docId = Convert.ToInt64(row.Key);
+            index.AddDocument(docId, FtsMutationListener.BuildText(definition, row.Value));
         }
 
         return index;
@@ -609,12 +611,6 @@ internal sealed class QueryFtsIndexTableFunction : ITableFunction
         var indexName = args[0]!.ToString()!;
         var queryText = args[1]!.ToString()!;
 
-        // Rebuild lazily if the index was only restored as a definition (e.g. after reopen) or if the
-        // table has been written to since the index was last built, so results reflect current data.
-        var index = _ext.EnsureFreshIndex(_db, indexName);
-        if (index == null)
-            yield break;
-
         // Parse optional args (top_k from 3rd positional arg)
         int topK = 10;
         bool conjunctive = false;
@@ -628,7 +624,7 @@ internal sealed class QueryFtsIndexTableFunction : ITableFunction
             conjunctive = mode == "conjunctive" || mode == "true";
         }
 
-        var results = index.Query(queryText, topK, conjunctive);
+        var results = _ext.Search(_db, indexName, queryText, topK, conjunctive);
         foreach (var (docId, score) in results)
         {
             yield return new Dictionary<string, object?>

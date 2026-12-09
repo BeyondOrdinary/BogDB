@@ -34,7 +34,7 @@ public sealed class PhysicalGdsCall
 
     // Last-run result cache (keyed by nodeId, value = first output column scalar)
     // This is what GdsFunctions.cs scalar functions read back.
-    private static readonly Dictionary<string, Dictionary<NodeId, object?>> _lastResults =
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<NodeId, object?>> _lastResults =
         new(StringComparer.OrdinalIgnoreCase);
 
     // ── Construction ──────────────────────────────────────────────────────────
@@ -51,7 +51,7 @@ public sealed class PhysicalGdsCall
         _database      = database;
         _algorithmName = algorithmName;
         _options       = options ?? GdsCallOptions.Defaults;
-        _tx            = tx;
+        _tx            = tx ?? database.GetReadSnapshot();
     }
 
     // ── Streaming interface ────────────────────────────────────────────────────
@@ -159,7 +159,7 @@ public static class GdsConnectionExtensions
         string algorithmName,
         GdsCallOptions? options = null)
     {
-        var op   = new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetCurrentTransactionOrNull());
+        var op   = new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetReadSnapshot());
         var rows = new List<Dictionary<string, object?>>();
         while (op.Next(out var row)) rows.Add(row);
         return rows;
