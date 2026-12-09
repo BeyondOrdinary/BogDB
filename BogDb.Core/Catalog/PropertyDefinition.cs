@@ -16,11 +16,39 @@ namespace BogDb.Core.Catalog;
 /// </summary>
 public class ColumnDefinition
 {
-    public string Name { get; set; }
+    internal Func<IDisposable>? EnterMutation { get; set; }
+    private string _name = string.Empty;
+    public string Name
+    {
+        get => _name;
+        set
+        {
+            using var guard = EnterMutation?.Invoke();
+            _name = value;
+        }
+    }
     
     // Using LogicalTypeID as the unmanaged bridge representations instead of the full LogicalType wrapper class for primitive schema parsing 
-    public LogicalTypeID Type { get; set; }
-    public string DeclaredType { get; set; }
+    private LogicalTypeID _type;
+    public LogicalTypeID Type
+    {
+        get => _type;
+        set
+        {
+            using var guard = EnterMutation?.Invoke();
+            _type = value;
+        }
+    }
+    private string _declaredType = string.Empty;
+    public string DeclaredType
+    {
+        get => _declaredType;
+        set
+        {
+            using var guard = EnterMutation?.Invoke();
+            _declaredType = value;
+        }
+    }
     public DeclaredTypeDescriptor TypeDescriptor => DeclaredTypeDescriptor.Parse(DeclaredType);
     public LogicalTypeID LeafType => TypeDescriptor.LeafType;
     public int ListDepth => TypeDescriptor.ListDepth;
@@ -38,14 +66,40 @@ public class ColumnDefinition
 /// </summary>
 public class PropertyDefinition
 {
-    public ColumnDefinition ColumnDef { get; set; }
+    private Func<IDisposable>? _enterMutation;
+    internal void AttachMutationGuard(Func<IDisposable>? enter)
+    {
+        _enterMutation = enter;
+        ColumnDef.EnterMutation = enter;
+    }
+
+    private ColumnDefinition _columnDef;
+    public ColumnDefinition ColumnDef
+    {
+        get => _columnDef;
+        set
+        {
+            using var guard = _enterMutation?.Invoke();
+            if (_enterMutation != null) value.EnterMutation = _enterMutation;
+            _columnDef = value;
+        }
+    }
     
     // Omitting ParsedExpression for Phase 3 since the Parser is not implemented.
-    public string DefaultExpressionName { get; set; }
+    private string _defaultExpressionName = string.Empty;
+    public string DefaultExpressionName
+    {
+        get => _defaultExpressionName;
+        set
+        {
+            using var guard = _enterMutation?.Invoke();
+            _defaultExpressionName = value;
+        }
+    }
 
     public PropertyDefinition(ColumnDefinition columnDef, string defaultExpressionName = "")
     {
-        ColumnDef = columnDef;
+        _columnDef = columnDef;
         DefaultExpressionName = defaultExpressionName;
     }
 

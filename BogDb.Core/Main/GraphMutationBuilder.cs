@@ -6,7 +6,7 @@ namespace BogDb.Core.Main;
 
 /// <summary>
 /// Fluent graph mutation builder. Queue schema, node, and edge operations,
-/// then commit them all in a single transaction.
+/// then commit the data operations in a single transaction. Queue schema setup first.
 ///
 /// Usage:
 ///   conn.Graph()
@@ -20,6 +20,7 @@ public sealed class GraphMutationBuilder
 {
     private readonly BogConnection _connection;
     private readonly List<Action<BogConnection>> _operations = new();
+    private int _schemaPrefix;
     private bool _committed;
 
     internal GraphMutationBuilder(BogConnection connection)
@@ -36,6 +37,7 @@ public sealed class GraphMutationBuilder
         string tableName,
         Dictionary<string, LogicalTypeID>? properties = null)
     {
+        if (_operations.Count == _schemaPrefix) _schemaPrefix++;
         _operations.Add(conn => conn.EnsureNodeTable(tableName, properties ?? new()));
         return this;
     }
@@ -49,6 +51,7 @@ public sealed class GraphMutationBuilder
         string toTable,
         Dictionary<string, LogicalTypeID>? properties = null)
     {
+        if (_operations.Count == _schemaPrefix) _schemaPrefix++;
         _operations.Add(conn => conn.EnsureRelTable(tableName, fromTable, toTable, properties ?? new()));
         return this;
     }
@@ -58,6 +61,7 @@ public sealed class GraphMutationBuilder
     /// </summary>
     public GraphMutationBuilder CreateIndex(string tableName, string propertyName)
     {
+        if (_operations.Count == _schemaPrefix) _schemaPrefix++;
         _operations.Add(conn => conn.CreateIndex(tableName, propertyName));
         return this;
     }
@@ -146,7 +150,7 @@ public sealed class GraphMutationBuilder
     // ── Execution ────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Executes all queued operations in a single write transaction and commits.
+    /// Applies schema setup, then commits the data batch in a single write transaction.
     /// </summary>
     public void Commit()
     {
@@ -156,11 +160,15 @@ public sealed class GraphMutationBuilder
             return;
 
         _committed = true;
+        // Schema operations run individually before the transactional data batch.
+        for (int i = 0; i < _schemaPrefix; i++)
+            _operations[i](_connection);
+        if (_operations.Count == _schemaPrefix) return;
         _connection.BeginWriteTransaction();
         try
         {
-            foreach (var op in _operations)
-                op(_connection);
+            for (int i = _schemaPrefix; i < _operations.Count; i++)
+                _operations[i](_connection);
             _connection.Commit();
         }
         catch

@@ -66,18 +66,21 @@ namespace BogDb.Core.Storage
         /// </summary>
         public static DatabaseLockManager? Acquire(string databasePath) => Acquire(databasePath, databasePath);
 
-        internal static DatabaseLockManager? Acquire(string databasePath, string requestedPath)
+        internal static DatabaseLockManager? Acquire(string databasePath, string requestedPath, Action? validateRecovery = null)
         {
             if (string.Equals(databasePath, ":memory:", StringComparison.OrdinalIgnoreCase))
                 return null;
 
             var manager = new DatabaseLockManager(Path.GetFullPath(databasePath));
-            manager.AcquireInternal(requestedPath);
+            manager.AcquireInternal(requestedPath, validateRecovery);
             return manager;
         }
 
-        private void AcquireInternal(string requestedPath)
+        private void AcquireInternal(string requestedPath, Action? validateRecovery)
         {
+            // A legacy export may have no lock file. Avoid creating one on a
+            // rejected archive, then revalidate under the exclusive lock.
+            if (!File.Exists(_lockFilePath)) validateRecovery?.Invoke();
             Directory.CreateDirectory(_databasePath);
 
             try
@@ -101,6 +104,7 @@ namespace BogDb.Core.Storage
 
             try
             {
+                validateRecovery?.Invoke();
                 _lockStream.Write(_ownership);
                 _lockStream.Flush();
                 if (!OperatingSystem.IsWindows())

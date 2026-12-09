@@ -82,12 +82,12 @@ public sealed class BogDatabaseOptionsTests
             using (var seedDb = BogDatabase.Open(dbPath))
             using (var seedConn = new BogConnection(seedDb))
             {
-                seedConn.BeginWriteTransaction();
                 seedConn.EnsureNodeTable("Person", new System.Collections.Generic.Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 {
                     ["id"] = BogDb.Core.Common.LogicalTypeID.STRING,
                     ["name"] = BogDb.Core.Common.LogicalTypeID.STRING
                 });
+                seedConn.BeginWriteTransaction();
                 seedConn.UpsertNodeById("Person", "p1", new System.Collections.Generic.Dictionary<string, object>
                 {
                     ["id"] = "p1",
@@ -127,13 +127,11 @@ public sealed class BogDatabaseOptionsTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var committedTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var committedProps = new Dictionary<string, object>
@@ -182,12 +180,12 @@ public sealed class BogDatabaseOptionsTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Person", "p1", new Dictionary<string, object>
                 {
                     ["id"] = "p1",
@@ -369,6 +367,184 @@ public sealed class BogDatabaseOptionsTests
             Assert.Equal(70L, reader.Query("RETURN nextval('other')").GetNext().GetValue(0));
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("CREATE NODE TABLE Extra(id INT64, PRIMARY KEY(id))")]
+    [InlineData("CREATE REL TABLE Extra(FROM P TO P)")]
+    [InlineData("DROP TABLE P")]
+    [InlineData("ALTER TABLE P RENAME TO Extra")]
+    [InlineData("ALTER TABLE P ADD extra INT64")]
+    [InlineData("ALTER TABLE P DROP value")]
+    [InlineData("ALTER TABLE P RENAME value TO extra")]
+    [InlineData("ALTER TABLE R ADD FROM P TO P")]
+    [InlineData("ALTER TABLE R DROP FROM P TO P")]
+    [InlineData("CREATE SEQUENCE extra")]
+    [InlineData("DROP SEQUENCE original")]
+    [InlineData("CALL create_index('P','value')")]
+    [InlineData("CALL create_fts_index('P','extra',['value'])")]
+    [InlineData("CALL drop_fts_index('original')")]
+    [InlineData("CALL create_vector_index('P','extra','value')")]
+    [InlineData("CALL drop_vector_index('P','original')")]
+    public async Task RejectedDdlSurvivesExitImmediatelyAfterRollback(string ddl)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var conn = new BogConnection(db))
+                foreach (var query in new[] { "CREATE NODE TABLE P(id INT64, value STRING, PRIMARY KEY(id))",
+                    "CREATE REL TABLE R(FROM P TO P)", "CREATE SEQUENCE original", "CREATE (:P {id:1,value:'seed'})" })
+                    Assert.True(conn.Query(query).IsSuccess, query);
+
+            var catalogBefore = File.ReadAllBytes(Path.Combine(path, "catalog.bin"));
+            using var child = StartProcessHost("reject-ddl-and-exit", path, ddl);
+            await WaitForExitAsync(child, 15000);
+            Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            using var reopened = BogDatabase.Open(path);
+            Assert.Equal(catalogBefore, File.ReadAllBytes(Path.Combine(path, "catalog.bin")));
+            Assert.Equal("original", Assert.Single(reopened.Catalog.GetSequenceEntries()).Name);
+            using var reader = new BogConnection(reopened);
+            Assert.Equal("seed", Assert.Single(reader.Query("MATCH (p:P) RETURN p.value")).GetValue(0));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void RejectedDdlDoesNotPoisonExplicitTransaction()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var conn = new BogConnection(db);
+        Assert.True(conn.Query("CREATE NODE TABLE P(id INT64, PRIMARY KEY(id))").IsSuccess);
+        using var prepared = conn.Prepare("ALTER TABLE P RENAME TO Q");
+        conn.BeginWriteTransaction();
+        Assert.Contains("outside the transaction", conn.Execute(prepared).ErrorMessage);
+        Assert.Contains("outside the transaction", conn.Prepare("ALTER TABLE Missing DROP nope").ErrorMessage);
+        Assert.Contains("outside the transaction", conn.Query("CALL { CALL create_index('P','id') RETURN 1 AS x } RETURN x").ErrorMessage);
+        Assert.Throws<InvalidOperationException>(() => conn.EnsureNodeTable("Q"));
+        Assert.Throws<InvalidOperationException>(() => conn.EnsureRelTable("R", "P", "P"));
+        Assert.Throws<InvalidOperationException>(() => conn.CreateIndex("P", "id"));
+        Assert.Throws<InvalidOperationException>(() => db.CreateIndex("P", "id"));
+        Assert.True(conn.Query("CREATE (:P {id:7})").IsSuccess);
+        conn.Commit();
+        Assert.Equal(7L, Assert.Single(conn.Query("MATCH (p:P) RETURN p.id")).GetValue(0));
+    }
+
+    [Theory]
+    [InlineData("BEGIN TRANSACTION")]
+    [InlineData("BEGIN TRANSACTION READ ONLY")]
+    public void CatalogAndProcedureApisRespectExplicitTransactions(string begin)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var conn = new BogConnection(db);
+        conn.EnsureNodeTable("P", new() { ["id"] = LogicalTypeID.INT64 });
+        new BogDb.Extensions.FTS.FtsExtension().Load(db);
+        new BogDb.Extensions.Vector.VectorExtension().Load(db);
+        var entry = db.Catalog.GetTableEntry("P")!;
+        var property = entry.GetProperty("id");
+        Assert.True(conn.Query(begin).IsSuccess);
+        Assert.Throws<InvalidOperationException>(() => db.Catalog.CreateIndexEntry("P", "id"));
+        Assert.Throws<InvalidOperationException>(() => entry.DropProperty("id"));
+        Assert.Throws<InvalidOperationException>(() => property.ColumnDef.Name = "other");
+        foreach (var proc in new[] { "create_fts_index", "drop_fts_index", "create_vector_index", "drop_vector_index" })
+        {
+            var registered = db.FunctionRegistry.TryGet(proc, out var function) ||
+                db.StandaloneTableFunctionRegistry.TryGet(proc, out function);
+            Assert.True(registered, proc);
+            Assert.Contains("outside the transaction", Assert.Throws<InvalidOperationException>(
+                () => function!.Invoke([]).ToList()).Message);
+        }
+        Assert.True(conn.Query("ROLLBACK").IsSuccess);
+        Assert.True(entry.ContainsProperty("id"));
+        Assert.False(db.Catalog.ContainsIndexEntry("P", "id"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AmbiguousLegacyRenameRefusesRecoveryWithoutChangingArchive(bool restoreOlderCatalog)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            // Produced by 2eff37d: checkpoint P(1), rename P to Q in a transaction,
+            // roll back, insert Q(3), interrupt the checkpoint before graph-data publication.
+            System.IO.Compression.ZipFile.ExtractToDirectory(Path.Combine(FindRepoRoot(), "BogDb.Tests",
+                "Fixtures", "Recovery", "legacy-cut-rename.zip"), path);
+            if (restoreOlderCatalog)
+            {
+                // A crash before catalog publication instead leaves the checkpoint's P.
+                var catalogPath = Path.Combine(path, "catalog.bin");
+                BogDb.Core.Catalog.Catalog catalog;
+                using (var input = new BinaryReader(File.OpenRead(catalogPath)))
+                    catalog = BogDb.Core.Catalog.Catalog.Deserialize(input);
+                catalog.RenameTableEntry(BogDb.Core.Transaction.Transaction.DUMMY_TRANSACTION, "Q", "P");
+                using var writer = new BinaryWriter(File.Create(catalogPath));
+                catalog.Serialize(writer);
+            }
+            var before = Directory.GetFiles(path).ToDictionary(p => p, File.ReadAllBytes);
+            foreach (bool readOnly in new[] { true, false })
+            {
+                var error = Assert.Throws<InvalidDataException>(() => BogDatabase.Open(path,
+                    new BogDatabaseOptions().WithReadOnly(readOnly).WithReadCommittedRecoveryState()));
+                Assert.Contains("read-only", error.Message);
+                Assert.Equal(before.Keys.Order(), Directory.GetFiles(path).Order());
+                foreach (var (file, bytes) in before) Assert.Equal(bytes, File.ReadAllBytes(file));
+            }
+            using var snapshot = BogDatabase.Open(path, new BogDatabaseOptions().WithReadOnly());
+            Assert.Contains(snapshot.EnumerateNodeRows("P"), row => Equals(row.Key, 1L));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void RecordedTableCreationsRecoverWithoutAnExistingCatalogSnapshot()
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (BogDatabase.Open(path)) { }
+            using (var wal = new WAL(path, readOnly: false, inMemory: false))
+            {
+                var node = new BogDb.Core.Catalog.NodeTableCatalogEntry("P", 0);
+                var rel = new BogDb.Core.Catalog.RelGroupCatalogEntry("RR", "P", "P");
+                node.SetOID(0);
+                rel.SetOID(1);
+                wal.LogBeginTransaction();
+                wal.LogCreateTableRecord(0, node);
+                wal.LogCreateTableRecord(1, rel);
+                wal.LogAndFlushCommit(new BogDb.Core.Transaction.Transaction(TransactionType.WRITE, 1, 1));
+            }
+            foreach (var readOnly in new[] { true, false })
+            {
+                using var db = BogDatabase.Open(path, new BogDatabaseOptions()
+                    .WithReadOnly(readOnly).WithReadCommittedRecoveryState());
+                Assert.Equal("P", Assert.Single(db.Catalog.GetNodeTableEntries()).Name);
+                Assert.Equal("RR", Assert.Single(db.Catalog.GetRelTableEntries()).Name);
+            }
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void UnambiguousLegacyRecordsRecoverOnBothOpenModes()
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            // The same older writer, checkpoint interruption and row rollback, without a rename.
+            System.IO.Compression.ZipFile.ExtractToDirectory(Path.Combine(FindRepoRoot(), "BogDb.Tests",
+                "Fixtures", "Recovery", "legacy-consistent.zip"), path);
+            foreach (bool readOnly in new[] { true, false, true })
+            {
+                using var db = BogDatabase.Open(path, new BogDatabaseOptions()
+                    .WithReadOnly(readOnly).WithReadCommittedRecoveryState());
+                using var conn = new BogConnection(db);
+                Assert.Equal(new long[] { 1, 3 }, conn.Query("MATCH (p:P) RETURN p.id ORDER BY p.id")
+                    .Select(row => row.GetInt64(0)));
+            }
+        }
+        finally { Directory.Delete(path, true); }
     }
 
     private static Process StartProcessHost(params string[] args)

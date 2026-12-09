@@ -77,7 +77,9 @@ public sealed class WALReplayer
     /// This is used by read-only opens that want visibility into committed recovery state
     /// without taking writer ownership or truncating the WAL.
     /// </summary>
-    public List<WALRecordBase> ReadCommittedRecordsWithoutTruncation()
+    public List<WALRecordBase> ReadCommittedRecordsWithoutTruncation() => ReadCommittedRecordsWithoutTruncation(null);
+
+    internal List<WALRecordBase> ReadCommittedRecordsWithoutTruncation(Action<PageUpdateWALRecord>? visitPage)
     {
         if (!File.Exists(_walPath))
             return new List<WALRecordBase>();
@@ -90,7 +92,7 @@ public sealed class WALReplayer
         if (info.LastValidOffset == 0 || info.IsLastRecordCheckpoint)
             return new List<WALRecordBase>();
 
-        return ReplayRecords(info.LastValidOffset, applyPhysicalPageUpdates: false);
+        return ReplayRecords(info.LastValidOffset, applyPhysicalPageUpdates: false, visitPage);
     }
 
     /// <summary>
@@ -156,7 +158,7 @@ public sealed class WALReplayer
     /// Reads and returns all records from the WAL up to the given offset.
     /// These records can be applied by the caller through the table APIs.
     /// </summary>
-    private List<WALRecordBase> ReplayRecords(long upToOffset, bool applyPhysicalPageUpdates)
+    private List<WALRecordBase> ReplayRecords(long upToOffset, bool applyPhysicalPageUpdates, Action<PageUpdateWALRecord>? visitPage = null)
     {
         var records = new List<WALRecordBase>();
 
@@ -180,6 +182,7 @@ public sealed class WALReplayer
                 var record = WALRecordBase.Deserialize(reader);
                 if (record is PageUpdateWALRecord pageUpdate)
                 {
+                    visitPage?.Invoke(pageUpdate);
                     if (applyPhysicalPageUpdates)
                     {
                         ApplyPhysicalPageUpdate(pageUpdate);
@@ -439,9 +442,7 @@ public sealed class WALReplayer
         // Deserialize the catalog entry and create the table
         if (record.SerializedEntry.Length > 0)
         {
-            using var ms = new MemoryStream(record.SerializedEntry);
-            using var br = new BinaryReader(ms);
-            var entry = Catalog.CatalogEntry.Deserialize(br);
+            var entry = record.ReadEntry();
             if (entry != null)
             {
                 database.ReplayCreateTable(entry);

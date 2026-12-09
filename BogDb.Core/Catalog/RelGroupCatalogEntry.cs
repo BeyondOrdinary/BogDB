@@ -36,11 +36,12 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
         return TableType.UNKNOWN;
     }
 
-    public IReadOnlyList<ulong> GetRelTableIDs() => _relTableIDs;
-    public IReadOnlyList<RelConnection> GetConnections() => _connections;
+    public IReadOnlyList<ulong> GetRelTableIDs() => _relTableIDs.AsReadOnly();
+    public IReadOnlyList<RelConnection> GetConnections() => _connections.AsReadOnly();
 
     public void AddRelTableID(ulong tableID)
     {
+        using var mutation = EnterMutation?.Invoke();
         _relTableIDs.Add(tableID);
     }
 
@@ -52,6 +53,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public bool AddConnection(string srcTableName, string dstTableName)
     {
+        using var mutation = EnterMutation?.Invoke();
         var connection = NormalizeConnection(srcTableName, dstTableName);
         if (connection is null || _connections.Contains(connection.Value))
             return false;
@@ -63,6 +65,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public bool DropConnection(string srcTableName, string dstTableName)
     {
+        using var mutation = EnterMutation?.Invoke();
         var connection = NormalizeConnection(srcTableName, dstTableName);
         if (connection is null)
             return false;
@@ -89,6 +92,7 @@ public sealed class RelGroupCatalogEntry : TableCatalogEntry
 
     public void RenameEndpointTable(string oldTableName, string newTableName)
     {
+        using var mutation = EnterMutation?.Invoke();
         for (var i = 0; i < _connections.Count; i++)
         {
             var connection = _connections[i];

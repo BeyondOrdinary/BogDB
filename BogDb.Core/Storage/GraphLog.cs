@@ -9,7 +9,7 @@ namespace BogDb.Core.Storage;
 
 internal sealed class GraphLogWriter : IDisposable
 {
-    private const int PageSize = 4096;
+    internal const int PageSize = 4096;
     private readonly string _logPath;
     private readonly WAL _wal;
     private readonly bool _inMemory;

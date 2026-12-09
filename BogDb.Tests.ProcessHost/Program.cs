@@ -55,6 +55,23 @@ try
             Environment.Exit(0);
             return 0;
         }
+        case "reject-ddl-and-exit":
+        {
+            using var db = BogDatabase.Open(args[1]);
+            using var conn = new BogConnection(db);
+            foreach (var query in new[] { "BEGIN TRANSACTION", "CREATE (:P {id:2})" })
+            {
+                var result = conn.Query(query);
+                if (!result.IsSuccess) throw new InvalidOperationException(result.ErrorMessage);
+            }
+            var rejected = conn.Query(args[2]);
+            if (rejected.IsSuccess || !rejected.ErrorMessage.Contains("outside the transaction"))
+                throw new InvalidOperationException($"Expected DDL rejection, got '{rejected.ErrorMessage}'");
+            var rollback = conn.Query("ROLLBACK");
+            if (!rollback.IsSuccess) throw new InvalidOperationException(rollback.ErrorMessage);
+            Environment.Exit(0);
+            return 0;
+        }
         case "writer-hold":
             return await RunWriterHoldAsync(args);
         case "readonly-query":
