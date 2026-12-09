@@ -151,7 +151,7 @@ public class PhysicalMergeGraph : PhysicalOperator
                 continue;
             var entry = ResolveNodeCatalogEntry(name);
             var props = boundId == null
-                ? PropertyValueCoercion.CoerceProperties(entry, EvaluateNodeInlineProperties(node, context))
+                ? PropertyValueCoercion.CoerceProperties(entry, EvaluateNodeInlineProperties(node, context, entry))
                 : new Dictionary<string, object>();
             PrimaryKeyHelper.TryGetValue(entry, props, out var key);
             var id = boundId ?? requiredId ?? key;
@@ -243,7 +243,7 @@ public class PhysicalMergeGraph : PhysicalOperator
             throw new InvalidOperationException("MERGE endpoint node table must exist.");
 
         var nodeEntry = ResolveNodeCatalogEntry(tableName);
-        var properties = PropertyValueCoercion.CoerceProperties(nodeEntry, EvaluateNodeInlineProperties(node, context));
+        var properties = PropertyValueCoercion.CoerceProperties(nodeEntry, EvaluateNodeInlineProperties(node, context, nodeEntry));
         var foundId = TryFindExistingNodeId(table, nodeEntry, properties, context, out var existingNodeProps);
 
         object nodeId;
@@ -255,7 +255,7 @@ public class PhysicalMergeGraph : PhysicalOperator
         }
         else
         {
-            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties);
+            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties, table, context.Transaction);
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);
             _database.UpdateNodeIndexes(tableName, context.Transaction, nodeId, properties, table);
@@ -266,7 +266,7 @@ public class PhysicalMergeGraph : PhysicalOperator
         return (nodeId, tableName);
     }
 
-    private static Dictionary<string, object> EvaluateNodeInlineProperties(QueryNode node, ExecutionContext context)
+    private static Dictionary<string, object> EvaluateNodeInlineProperties(QueryNode node, ExecutionContext context, Catalog.TableCatalogEntry? entry)
     {
         var properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
@@ -279,16 +279,14 @@ public class PhysicalMergeGraph : PhysicalOperator
             foreach (var (key, value) in dict)
             {
                 var normalized = TypeCoercionHelper.Normalize(value);
-                if (normalized is not null)
-                    properties[key] = normalized;
+                PrimaryKeyHelper.AddSuppliedProperty(properties, entry, key, normalized);
             }
         }
 
         foreach (var (key, expression) in node.InlineProperties)
         {
             var normalized = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(expression, context));
-            if (normalized is not null)
-                properties[key] = normalized;
+            PrimaryKeyHelper.AddSuppliedProperty(properties, entry, key, normalized);
         }
 
         return properties;

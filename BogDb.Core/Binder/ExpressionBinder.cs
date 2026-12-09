@@ -814,6 +814,7 @@ SkipConstantFold:
 
     public void ValidateExpectedDataType(Expression expr, LogicalTypeID expectedType)
     {
+        if (expectedType == LogicalTypeID.SERIAL) expectedType = LogicalTypeID.INT64;
         if (expr is BoundParameterExpression parameter && expectedType != LogicalTypeID.ANY)
         {
             _queryBinder.RegisterParameterExpectedType(parameter.ParameterName, expectedType);

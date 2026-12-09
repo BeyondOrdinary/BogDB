@@ -96,14 +96,14 @@ public sealed class PhysicalInsert : PhysicalOperator
             }
 
             var tableName = node.TableNames.Count > 0 ? node.TableNames[0] : "";
+            var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             var properties = new Dictionary<string, object>();
 
             if (node.InlinePropertyBag != null)
             {
                 foreach (var (key, value) in EvaluatePropertyBag(node.InlinePropertyBag, context))
                 {
-                    if (value is not null)
-                        properties[key] = value;
+                    PrimaryKeyHelper.AddSuppliedProperty(properties, tableEntry, key, value);
                 }
             }
 
@@ -112,13 +112,10 @@ public sealed class PhysicalInsert : PhysicalOperator
             {
                 var value = Common.TypeCoercionHelper.Normalize(
                     ExpressionExecutionHelper.Evaluate(inlineProp.Value, context));
-                if (value is not null)
-                    properties[inlineProp.Key] = value;
+                PrimaryKeyHelper.AddSuppliedProperty(properties, tableEntry, inlineProp.Key, value);
             }
 
-            var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
-            var idValue = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties);
 
             // The in-memory NodeTables dict is the live read model in BOTH modes: for a file-backed DB
             // it is the working copy the snapshot is written from and the graph log replays into on
@@ -130,6 +127,8 @@ public sealed class PhysicalInsert : PhysicalOperator
                 table = new Main.NodeTableData();
                 _database.RegisterTable(tableName, table);
             }
+
+            var idValue = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties, table, context.Transaction);
 
             // CREATE always makes a new node; it must never replace one. (Upsert would silently
             // overwrite the existing node's properties.) The lookup sees this transaction's own

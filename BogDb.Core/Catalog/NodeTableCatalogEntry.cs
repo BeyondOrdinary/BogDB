@@ -24,24 +24,38 @@ public sealed class NodeTableCatalogEntry : TableCatalogEntry
     public string? GetPrimaryKeyName()
     {
         using var read = EnterRead?.Invoke();
-        var index = 0;
         foreach (var property in GetProperties())
         {
-            if (index++ == PrimaryKeyPropertyID)
+            if (GetPropertyID(property.Name) == PrimaryKeyPropertyID)
                 return property.ColumnDef.Name;
         }
         return null;
     }
+
+    internal bool HasSerialKey => GetPrimaryKeyName() is { } key &&
+        GetProperty(key).ColumnDef.Type == LogicalTypeID.SERIAL;
 
     public override TableType GetTableType()
     {
         return TableType.NODE;
     }
 
+    // Copies and serialized entries assign fresh property IDs in enumeration order.
+    private uint PrimaryKeyOrdinal()
+    {
+        uint ordinal = 0;
+        foreach (var property in GetProperties())
+        {
+            if (GetPropertyID(property.Name) == PrimaryKeyPropertyID) return ordinal;
+            ordinal++;
+        }
+        return PrimaryKeyPropertyID;
+    }
+
     public override TableCatalogEntry Copy()
     {
         using var read = EnterRead?.Invoke();
-        var copy = new NodeTableCatalogEntry(Name, PrimaryKeyPropertyID);
+        var copy = new NodeTableCatalogEntry(Name, PrimaryKeyOrdinal());
         copy.SetOID(OID);
         copy.SetTimestamp(Timestamp);
         copy.SetDeleted(IsDeleted);
@@ -60,7 +74,7 @@ public sealed class NodeTableCatalogEntry : TableCatalogEntry
     {
         using var read = EnterRead?.Invoke();
         base.Serialize(writer);
-        writer.Write(PrimaryKeyPropertyID);
+        writer.Write(PrimaryKeyOrdinal());
     }
 
     public new static NodeTableCatalogEntry Deserialize(System.IO.BinaryReader reader)

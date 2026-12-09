@@ -85,7 +85,7 @@ public sealed class PageRankAlgorithm : GdsAlgorithm
 /// Weakly Connected Components via BFS label propagation.
 /// C++ parity: <c>src/extension/algo/weakly_connected_components.cpp</c>
 ///
-/// Each connected component is assigned the minimum NodeId offset of any node
+/// Each connected component is assigned the minimum projection ordinal of any node
 /// it contains.  Nodes in the same component share the same component label.
 /// </summary>
 public sealed class WccAlgorithm : GdsAlgorithm
@@ -102,6 +102,7 @@ public sealed class WccAlgorithm : GdsAlgorithm
         if (nodes.Count == 0) return;
 
         // Union-Find (path-compressed)
+        var ordinal = nodes.Select((node, index) => (node, index)).ToDictionary(p => p.node, p => p.index);
         var parent = new Dictionary<NodeId, NodeId>();
         foreach (var n in nodes) parent[n] = n;
 
@@ -121,8 +122,8 @@ public sealed class WccAlgorithm : GdsAlgorithm
             var ra = Find(a);
             var rb = Find(b);
             if (ra.Equals(rb)) return;
-            // Merge smaller component offset into larger to keep label minimal
-            if (ra.Offset < rb.Offset)
+            // Use the minimum projection ordinal, as in the parallel implementation.
+            if (ordinal[ra] < ordinal[rb])
                 parent[rb] = ra;
             else
                 parent[ra] = rb;
@@ -135,14 +136,14 @@ public sealed class WccAlgorithm : GdsAlgorithm
             foreach (var e in Graph.GetInEdges(n))  Union(e.Source, e.Target);
         }
 
-        // Materialise: component label = root's offset
+        // Projection ordinals distinguish equal offsets in different tables.
         foreach (var n in nodes)
         {
             var root = Find(n);
             Results[n] = new Dictionary<string, object?>
             {
                 ["node"]         = n.ToString(),
-                ["component_id"] = (long)root.Offset,
+                ["component_id"] = (long)ordinal[root],
             };
         }
     }

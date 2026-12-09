@@ -786,6 +786,49 @@ public sealed class BogDatabaseOptionsTests
         finally { Directory.Delete(path, true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SerialKeysResumeAfterCheckpointAndReplay(bool crash)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        string csv = Path.Combine(path, "people.csv");
+        string explicitCsv = Path.Combine(path, "explicit.csv");
+        File.WriteAllText(csv, "name\nd\ne\n");
+        File.WriteAllText(explicitCsv, "id,name\n77,explicit\n");
+        string[] writes = {
+            "BEGIN TRANSACTION", "UNWIND [1,2] AS i CREATE (:S {name:'rollback'})", "ROLLBACK",
+            "UNWIND ['a','b'] AS n CREATE (:S {name:n})", "MERGE (:S {name:'b'})", "MERGE (:S {name:'c'})",
+            $"COPY S FROM '{csv}'", $"COPY S(id,name) FROM '{explicitCsv}'", "MATCH (s:S {name:'e'}) DELETE s" };
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var c = new BogConnection(db))
+            {
+                c.Query(crash ? "CREATE NODE TABLE S(name STRING,id SERIAL,PRIMARY KEY(id))"
+                    : "CREATE NODE TABLE S(name STRING,id SERIAL PRIMARY KEY)").ThrowIfFailed();
+                c.Query("CREATE (:S {id:50,name:'fifty'})").ThrowIfFailed();
+                Assert.False(c.Query("CREATE (:S {id:null,name:'invalid'})").IsSuccess);
+                Assert.False(c.Query("MERGE (:S {id:null,name:'invalid'})").IsSuccess);
+                Assert.False(c.Query("CREATE (:S {id:'500',name:'invalid'})").IsSuccess);
+                if (!crash) foreach (var q in writes) c.Query(q).ThrowIfFailed();
+            }
+            if (crash)
+            {
+                using var child = StartProcessHost(new[] { "write-and-exit", path }.Concat(writes).ToArray());
+                await WaitForExitAsync(child, 30000);
+                Assert.True(child.ExitCode == 0, await child.StandardError.ReadToEndAsync());
+            }
+            using var reopened = BogDatabase.Open(path);
+            using var reader = new BogConnection(reopened);
+            reader.Query("CREATE (:S {name:'last'})").ThrowIfFailed();
+            Assert.Equal(new long[] { 0, 1, 2, 3, 5, 50, 77 }, reader.Query(
+                "MATCH (s:S) RETURN s.id ORDER BY s.id").ThrowIfFailed().Select(r => r.GetInt64(0)));
+            Assert.Equal(5, reader.Query("MATCH (s:S {name:'last'}) RETURN s.id").ThrowIfFailed().Single().GetInt64(0));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     private static Process StartProcessHost(params string[] args)
     {
         var helperDllPath = GetProcessHostDllPath();

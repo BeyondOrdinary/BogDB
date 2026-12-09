@@ -34,9 +34,12 @@ public class CreateNodeTable : DdlStatement
 {
     public CreateTableInfo Info { get; }
 
-    public CreateNodeTable(CreateTableInfo info) : base(StatementType.CREATE_TABLE, info.TableName)
+    public uint PrimaryKeyIndex { get; }
+
+    public CreateNodeTable(CreateTableInfo info, uint primaryKeyIndex = 0) : base(StatementType.CREATE_TABLE, info.TableName)
     {
         Info = info;
+        PrimaryKeyIndex = primaryKeyIndex;
     }
 }
 

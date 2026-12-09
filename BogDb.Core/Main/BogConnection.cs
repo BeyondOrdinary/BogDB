@@ -319,11 +319,6 @@ public sealed class BogConnection : IDisposable
                     success: true);
             }
 
-            // ── GDS CALL intercept ───────────────────────────────────────────────────
-            var gdsResult = TryExecuteGdsCall(trimmed);
-            if (gdsResult != null)
-                return FinalizeQueryResult(gdsResult, queryMetrics, success: gdsResult.IsSuccess);
-
             query = NormalizePlannerLoadFromLiteralPath(query);
 
             // 0.5. Pre-process CALL { subquery } blocks before ANTLR parsing
@@ -724,7 +719,7 @@ public sealed class BogConnection : IDisposable
                 return true;
             case CreateNodeTable createNode when boundStatement is BoundCreateNodeTable boundCreateNode:
             {
-                EnsureNodeTableWithDefinitions(createNode.TableName, ToPropertyDefinitions(boundCreateNode.Info.Properties));
+                EnsureNodeTableWithDefinitions(createNode.TableName, ToPropertyDefinitions(boundCreateNode.Info.Properties), createNode.PrimaryKeyIndex);
                 result = CreateNoOpSuccessResult();
                 return true;
             }
@@ -1029,115 +1024,6 @@ public sealed class BogConnection : IDisposable
             new[] { "result" });
     }
 
-    // ── GDS CALL helper ──────────────────────────────────────────────────────────
-
-    private static readonly System.Text.RegularExpressions.Regex _gdsCallRegex =
-        new System.Text.RegularExpressions.Regex(
-            @"^CALL\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?<args>[^)]*)\)\s*RETURN\s+\*\s*;?$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
-            System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    /// <summary>
-    /// Intercepts <c>CALL algorithmName([args]) RETURN *</c>
-    /// for registered GDS algorithms, runs the algorithm, and returns results
-    /// as a <see cref="QueryResult.QueryResult"/>.
-    /// Falls through to the Cypher parser for non-GDS CALL statements.
-    /// </summary>
-    private QueryResult.QueryResult? TryExecuteGdsCall(string query)
-    {
-        var match = _gdsCallRegex.Match(query);
-        if (!match.Success) return null;
-
-        var algoName = match.Groups["name"].Value;
-        if (!GdsRegistry.IsGdsFunction(algoName)) return null;
-
-        // Parse simple positional/keyword args from the argument string
-        var argsRaw = match.Groups["args"].Value.Trim();
-        var opts    = ParseGdsCallOptions(argsRaw);
-
-        try
-        {
-            using var schemaRead = ReadSchema();
-            var op   = new PhysicalGdsCall(_database, algoName, opts, GetReadSnapshot(), GdsResults);
-            var cols = op.OutputColumns;
-            var rows = new List<Dictionary<string, object?>>();
-            while (op.Next(out var row)) rows.Add(row);
-            return QueryResult.QueryResult.FromTableFunctionRows(rows);
-        }
-        catch (Exception ex)
-        {
-            return QueryResult.QueryResult.FromError(ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// Parses a CALL argument list into <see cref="GdsCallOptions"/>.
-    /// Supports:
-    ///   CALL algo('sourceId', maxIter, dampingFactor)    — positional
-    ///   No args                                          — defaults
-    /// </summary>
-    private static GdsCallOptions ParseGdsCallOptions(string argsRaw)
-    {
-        if (string.IsNullOrWhiteSpace(argsRaw)) return GdsCallOptions.Defaults;
-
-        // Split on commas (simple; does not handle nested parens)
-        var parts = argsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries);
-        NodeId? sourceNode = null;
-        int maxIter = 20;
-        double damping = 0.85;
-        string? weightProp = null;
-        string direction = "OUT";
-
-        for (int i = 0; i < parts.Length; i++)
-        {
-            var part = parts[i].Trim().Trim('\'', '"');
-            switch (i)
-            {
-                case 0:
-                    // First arg: source node id (string "offset" or "table:offset")
-                    if (ulong.TryParse(part, out ulong off))
-                        sourceNode = new NodeId(off);
-                    else if (part.Contains(':'))
-                    {
-                        var seg = part.Split(':');
-                        if (uint.TryParse(seg[0], out var tid) &&
-                            ulong.TryParse(seg[1], out var o2))
-                            sourceNode = new NodeId(o2, tid);
-                    }
-                    break;
-                case 1:
-                    if (int.TryParse(part, out var mi)) maxIter = mi;
-                    break;
-                case 2:
-                    if (double.TryParse(part,
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out var d))
-                        damping = d;
-                    break;
-                case 3:
-                    weightProp = string.IsNullOrWhiteSpace(part) ? null : part;
-                    break;
-                case 4:
-                    direction = part.ToUpperInvariant() switch
-                    {
-                        "IN"   => "IN",
-                        "BOTH" => "BOTH",
-                        _      => "OUT",
-                    };
-                    break;
-            }
-        }
-
-        return new GdsCallOptions
-        {
-            SourceNode     = sourceNode,
-            MaxIterations  = maxIter,
-            DampingFactor  = damping,
-            WeightProperty = weightProp,
-            Direction      = direction,
-        };
-    }
-
     // ── LOAD FROM helper ─────────────────────────────────────────────────────────
     private static readonly System.Text.RegularExpressions.Regex _loadFromRegex =
         new System.Text.RegularExpressions.Regex(
@@ -1272,14 +1158,14 @@ public sealed class BogConnection : IDisposable
         }
     }
 
-    private void EnsureNodeTableWithDefinitions(string tableName, IReadOnlyList<PropertyDefinition> properties)
+    private void EnsureNodeTableWithDefinitions(string tableName, IReadOnlyList<PropertyDefinition> properties, uint primaryKeyIndex = 0)
     {
         var transaction = GetRequiredWriteTransaction();
 
         if (_database.Catalog.ContainsTable(transaction, tableName))
             return;
 
-        var entry = new NodeTableCatalogEntry(tableName, 0); 
+        var entry = new NodeTableCatalogEntry(tableName, primaryKeyIndex);
         foreach (var propDef in properties)
         {
             entry.AddProperty(propDef);

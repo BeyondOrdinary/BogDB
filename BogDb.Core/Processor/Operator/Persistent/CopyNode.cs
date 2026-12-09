@@ -86,7 +86,8 @@ public sealed class CopyNode : PhysicalOperator
         int colCount = _propertyNames.Count;
         var primaryKeyIndex = _propertyNames.FindIndex(name =>
             string.Equals(name, _primaryKeyPropertyName, StringComparison.OrdinalIgnoreCase));
-        if (primaryKeyIndex < 0)
+        var entry = _database.Catalog.GetTableEntry(_tableName) as Catalog.NodeTableCatalogEntry;
+        if (primaryKeyIndex < 0 && entry?.HasSerialKey != true)
             throw new InvalidOperationException($"COPY source for '{_tableName}' is missing primary key column '{_primaryKeyPropertyName}'.");
 
         IEnumerable<string[]> rows;
@@ -108,18 +109,22 @@ public sealed class CopyNode : PhysicalOperator
 
             foreach (var cells in rows)
             {
-                var idRaw = primaryKeyIndex < cells.Length ? cells[primaryKeyIndex] : null;
-                if (string.IsNullOrEmpty(idRaw)) continue;
+                if (primaryKeyIndex >= 0 && (primaryKeyIndex >= cells.Length || string.IsNullOrEmpty(cells[primaryKeyIndex])))
+                {
+                    if (entry?.HasSerialKey == true) throw new InvalidOperationException("SERIAL primary key cannot be null.");
+                    continue;
+                }
 
-                object id = ParseCell(idRaw, _propertyTypes[primaryKeyIndex]);
-
-                var props = new Dictionary<string, object>();
+                var props = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
                 for (int c = 0; c < colCount; c++)
                 {
                     var cell = c < cells.Length ? cells[c] : null;
                     var type = c < _propertyTypes.Count ? _propertyTypes[c] : LogicalTypeID.STRING;
                     props[_propertyNames[c]] = cell != null ? ParseCell(cell, type) : string.Empty;
                 }
+
+                var id = primaryKeyIndex < 0 ? table.AllocateSerial(context.Transaction) : props[_primaryKeyPropertyName];
+                props[_primaryKeyPropertyName] = id;
 
                 // A key may appear once, in the file and in the table (as Kùzu requires). Upsert
                 // used to keep the last row silently. Earlier rows of this COPY are visible to the
@@ -151,6 +156,7 @@ public sealed class CopyNode : PhysicalOperator
         var trimmed = raw.Trim();
         return type switch
         {
+            LogicalTypeID.SERIAL => long.Parse(trimmed, System.Globalization.CultureInfo.InvariantCulture),
             LogicalTypeID.INT64 when long.TryParse(trimmed, out var l64) => l64,
             LogicalTypeID.INT32 when int.TryParse(trimmed, out var i32) => i32,
             LogicalTypeID.DOUBLE when double.TryParse(trimmed,
