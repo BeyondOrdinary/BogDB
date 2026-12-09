@@ -58,8 +58,20 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
                     throw new InvalidOperationException($"Current value of {definition.Name} is outside the declared bounds.");
                 definition = definition with { Current = current };
             }
-            catalog.CreateSequenceEntry(tx, new SequenceCatalogEntry(definition));
-            _implicit.Remove(definition.Name);
+            tx.PublishSequenceDefinition = () =>
+            {
+                lock (_lock)
+                {
+                    if (_implicit.TryGetValue(definition.Name, out var latest))
+                    {
+                        if (!ifNotExists || latest < definition.Min || latest > definition.Max)
+                            throw new InvalidOperationException($"Implicit counter {definition.Name} changed during sequence creation.");
+                        definition = definition with { Current = latest };
+                    }
+                    catalog.CreateSequenceEntry(tx, new SequenceCatalogEntry(definition));
+                    _implicit.Remove(definition.Name);
+                }
+            };
         }
     }
 
@@ -68,8 +80,13 @@ internal sealed class SequenceStore(Catalog.Catalog catalog, bool readOnly)
         lock (_lock)
         {
             if (catalog.GetSequenceEntry(name) != null)
-                catalog.DropSequenceEntry(tx, name);
-            else if (!_implicit.Remove(name) && !ifExists)
+                tx.PublishSequenceDefinition = () =>
+                {
+                    lock (_lock) catalog.DropSequenceEntry(tx, name);
+                };
+            else if (_implicit.ContainsKey(name))
+                tx.PublishSequenceDefinition = () => { lock (_lock) _implicit.Remove(name); };
+            else if (!ifExists)
                 throw new InvalidOperationException($"Sequence {name} does not exist.");
         }
     }

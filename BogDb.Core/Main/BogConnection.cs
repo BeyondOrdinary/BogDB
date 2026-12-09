@@ -57,6 +57,7 @@ public sealed class BogConnection : IDisposable
 
     public void BeginWriteTransaction()
     {
+        _database.TransactionManager.ThrowIfFaulted();
         if (ClientContext.ActiveTransaction != null)
             throw new InvalidOperationException("Transaction already active.");
 
@@ -66,6 +67,7 @@ public sealed class BogConnection : IDisposable
 
     public void Commit()
     {
+        _database.TransactionManager.ThrowIfFaulted();
         if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
@@ -93,6 +95,7 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public void ExecuteWriteTransaction(Action action)
     {
+        _database.TransactionManager.ThrowIfFaulted();
         ArgumentNullException.ThrowIfNull(action);
 
         var startedLocalTransaction = false;
@@ -134,6 +137,7 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public void CommitSchemaOnly()
     {
+        _database.TransactionManager.ThrowIfFaulted();
         if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
@@ -196,6 +200,7 @@ public sealed class BogConnection : IDisposable
     {
         try
         {
+            _database.TransactionManager.ThrowIfFaulted();
             var preparedMetadata = DescribePreparedStatement(query);
             return new BogDbPreparedStatement(
                 this,
@@ -267,6 +272,7 @@ public sealed class BogConnection : IDisposable
         IReadOnlyDictionary<string, object?>? parameters,
         BogDbQueryMetricsOptions? metricsOptions)
     {
+        if (_database.TransactionManager.MustReopen) return QueryResult.QueryResult.FromError(Transaction.TransactionManager.ReopenMessage);
         var startedAt = Stopwatch.StartNew();
         var queryMetrics = new QueryMetricsContext(metricsOptions);
         queryMetrics.Start();
@@ -1221,8 +1227,9 @@ public sealed class BogConnection : IDisposable
         RunStandaloneSchemaChange(() => EnsureNodeTableWithDefinitions(tableName, propertyDefinitions));
     }
 
-    private void RunStandaloneSchemaChange(Action action)
+    internal void RunStandaloneSchemaChange(Action action)
     {
+        _database.TransactionManager.ThrowIfFaulted();
         ClientContext.ActiveTransaction?.GuardCatalogMutation();
         if (ClientContext.ActiveTransaction != null)
         {
@@ -1474,7 +1481,7 @@ public sealed class BogConnection : IDisposable
     
     public Dictionary<string, object>? ReadNode(string tableName, object id)
     {
-        var tx = ClientContext.ActiveTransaction;
+        var tx = GetCurrentTransactionOrNull();
         if (_database.NodeTables.TryGetValue(tableName, out var table))
         {
             Dictionary<string, object>? props;
@@ -1502,7 +1509,7 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public Dictionary<string, object>? GetNodeById(string id, out string? tableName)
     {
-        var tx = ClientContext.ActiveTransaction;
+        var tx = GetCurrentTransactionOrNull();
         foreach (var (name, table) in _database.NodeTables)
         {
             Dictionary<string, object>? props;
@@ -1541,7 +1548,7 @@ public sealed class BogConnection : IDisposable
     private IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
         GetEdges(string endpoint, string? label, bool outgoing)
     {
-        bool ownsTransaction = ClientContext.ActiveTransaction == null;
+        bool ownsTransaction = GetCurrentTransactionOrNull() == null;
         if (ownsTransaction)
             ClientContext.StartTransaction();
         try
@@ -1637,7 +1644,10 @@ public sealed class BogConnection : IDisposable
     }
 
     internal Transaction.Transaction? GetCurrentTransactionOrNull()
-        => ClientContext.ActiveTransaction;
+    {
+        _database.TransactionManager.ThrowIfFaulted();
+        return ClientContext.ActiveTransaction;
+    }
 
     private void ExecuteDirectWrite(Action action)
     {

@@ -42,12 +42,21 @@ namespace BogDb.Core.Transaction
                 _checkpointStatus = new(true, null, null);
         }
 
+        internal const string ReopenMessage = "A schema change failed to commit. The database must be reopened before further use.";
+        private volatile Exception? _schemaFailure;
+        internal bool MustReopen => _schemaFailure != null;
+        internal void ThrowIfFaulted()
+        {
+            if (_schemaFailure is { } failure) throw new InvalidOperationException(ReopenMessage, failure);
+        }
+
         public Transaction BeginTransaction(ClientContext clientContext, TransactionType type)
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
                 lock (_mtxForStartingNewTransactions)
                 {
+                    ThrowIfFaulted();
                     switch (type)
                     {
                         case TransactionType.READ_ONLY:
@@ -87,59 +96,63 @@ namespace BogDb.Core.Transaction
         }
 
         public void Commit(ClientContext clientContext, Transaction transaction)
-            => Commit(clientContext, transaction, null);
+        {
+            if (clientContext?.ActiveTransaction == transaction && clientContext.HasSchemaChanges(transaction))
+                clientContext.CommitAndCheckpoint();
+            else
+                Commit(clientContext, transaction, null);
+        }
 
         internal void Commit(ClientContext clientContext, Transaction transaction, Action? afterCommit)
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
                 EnsureActive(transaction);
+                ThrowIfFaulted();
                 transaction.ThrowIfRollbackOnly();
 
-                // In BogDb, clientContext.cleanUp() is called here
-                switch (transaction.Type)
+                try
                 {
-                    case TransactionType.READ_ONLY:
-                    {
-                        ClearTransactionNoLock(transaction.ID);
-                        break;
-                    }
-                    case TransactionType.RECOVERY:
-                    case TransactionType.WRITE:
-                    {
-                        try
-                        {
-                            _storageManager.EnsureDirectoryOwnership();
-                            _storageManager.GetWAL().LogAndFlushCommit(transaction, _storageManager.GetGraphLogFileSize());
-                        }
-                        catch
-                        {
-                            transaction.RollbackOnly = true;
-                            // Remove a marker whose write completed but whose flush failed.
-                            _discardRecoveryArtifacts?.Invoke(transaction);
-                            throw;
-                        }
-
-                        if (!_storageManager.IsInMemory && !_checkpointStatus.IsPending)
-                            _checkpointStatus = _checkpointStatus with { IsPending = true };
-                        transaction.Commit(++_lastTimestamp);
-                        transaction.CommitVersionedChanges();
-                        var shouldCheckpoint = transaction.ForceCheckpoint; // Emulate Checkpointer::canAutoCheckpoint
-                        
-                        ClearTransactionNoLock(transaction.ID);
-                        
-                        if (shouldCheckpoint)
-                        {
-                            CheckpointNoLock(clientContext);
-                        }
-                        break;
-                    }
-                    default:
-                        throw new TransactionManagerException("Invalid transaction type to commit.");
+                    CommitNoLock(clientContext, transaction);
+                    afterCommit?.Invoke();
                 }
-                // Keep the checkpoint decision and publication serialized with new writers.
-                afterCommit?.Invoke();
+                catch (Exception error) when (transaction.HasSchemaChanges)
+                {
+                    _schemaFailure = error;
+                    throw;
+                }
             }
+        }
+
+        private void CommitNoLock(ClientContext clientContext, Transaction transaction)
+        {
+            if (transaction.IsReadOnly())
+            {
+                ClearTransactionNoLock(transaction.ID);
+                return;
+            }
+            if (!transaction.IsWriteTransaction() && !transaction.IsRecovery())
+                throw new TransactionManagerException("Invalid transaction type to commit.");
+
+            try
+            {
+                _storageManager.EnsureDirectoryOwnership();
+                _storageManager.GetWAL().LogAndFlushCommit(transaction, _storageManager.GetGraphLogFileSize());
+            }
+            catch
+            {
+                transaction.RollbackOnly = true;
+                // Remove a marker whose write completed but whose flush failed.
+                _discardRecoveryArtifacts?.Invoke(transaction);
+                throw;
+            }
+
+            if (!_storageManager.IsInMemory && !_checkpointStatus.IsPending)
+                _checkpointStatus = _checkpointStatus with { IsPending = true };
+            transaction.Commit(++_lastTimestamp);
+            transaction.CommitVersionedChanges();
+            ClearTransactionNoLock(transaction.ID);
+            if (transaction.ForceCheckpoint) CheckpointNoLock(clientContext);
         }
 
         public void Rollback(ClientContext clientContext, Transaction transaction)
@@ -177,6 +190,7 @@ namespace BogDb.Core.Transaction
         {
             lock (_mtxForSerializingPublicFunctionCalls)
             {
+                ThrowIfFaulted();
                 if (HasActiveWriteTransactionNoLock())
                     return false;
                 try
@@ -207,6 +221,7 @@ namespace BogDb.Core.Transaction
 
         private void CheckpointNoLock(ClientContext clientContext)
         {
+            ThrowIfFaulted();
             // Thread safety isolation wait
             StopNewTransactionsAndWaitUntilAllTransactionsLeave();
 
@@ -252,6 +267,11 @@ namespace BogDb.Core.Transaction
         // Carry the statement owner across those calls, including execution-context hops.
         private readonly AsyncLocal<Transaction?> _statementOwner = new();
 
+        // Read under the catalog mutation lock. A captured execution context may
+        // outlive its transaction, in which case a direct catalog API needs a new writer.
+        internal Transaction? ActiveStatementOwner =>
+            _statementOwner.Value is { } owner && _activeTransactions.Contains(owner) ? owner : null;
+
         internal IDisposable EnterStatement(Transaction owner)
         {
             var previous = _statementOwner.Value;
@@ -276,8 +296,9 @@ namespace BogDb.Core.Transaction
             Monitor.Enter(_mtxForSerializingPublicFunctionCalls);
             try
             {
-                var owner = _statementOwner.Value;
-                if (owner != null && _activeTransactions.Contains(owner)) owner.GuardCatalogMutation();
+                ThrowIfFaulted();
+                var owner = ActiveStatementOwner;
+                owner?.GuardCatalogMutation();
                 var writer = _activeTransactions.FirstOrDefault(tx => !tx.IsReadOnly());
                 if (writer != null && writer != owner)
                     throw new InvalidOperationException("Cannot change the catalog while another connection has an active write transaction.");

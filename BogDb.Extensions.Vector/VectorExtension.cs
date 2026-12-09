@@ -412,6 +412,13 @@ namespace BogDb.Extensions.Vector
                 writer.Write(stamp);
                 graph.WriteTo(writer);
             }
+            writer.Flush();
+            if (database.GetExtensionIndexDefinitions("vector") is { } json)
+            {
+                var metadata = GetMetadataPath(database)!;
+                File.WriteAllText(metadata + ".tmp", json);
+                File.Move(metadata + ".tmp", metadata, overwrite: true);
+            }
         }
 
         /// <summary>
@@ -424,6 +431,11 @@ namespace BogDb.Extensions.Vector
             var path = GetGraphDataPath(database);
             if (path == null || !File.Exists(path))
                 return;
+
+            var metadata = GetMetadataPath(database)!;
+            if (database.GetExtensionIndexDefinitions("vector") is { } json &&
+                (!File.Exists(metadata) || File.ReadAllText(metadata) != json))
+                return; // The catalog committed before this derived index was checkpointed.
 
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var reader = new BinaryReader(stream);
@@ -513,21 +525,19 @@ namespace BogDb.Extensions.Vector
             if (path == null)
                 return;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var json = JsonSerializer.Serialize(
                 _definitions.Values.OrderBy(definition => definition.TableName, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(definition => definition.IndexName, StringComparer.OrdinalIgnoreCase)
                     .ToList());
-            File.WriteAllText(path, json);
+            database.SetExtensionIndexDefinitions("vector", json);
         }
 
         public void Load(BogDatabase database)
         {
             var path = GetMetadataPath(database);
-            if (path == null || !File.Exists(path))
-                return;
-
-            var json = File.ReadAllText(path);
+            var json = database.GetExtensionIndexDefinitions("vector") ??
+                (path != null && File.Exists(path) ? File.ReadAllText(path) : null);
+            if (json == null) return;
             var definitions = JsonSerializer.Deserialize<List<VectorIndexDefinition>>(json);
             if (definitions == null)
                 return;

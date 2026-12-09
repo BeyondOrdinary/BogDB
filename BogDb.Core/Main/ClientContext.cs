@@ -48,6 +48,9 @@ public sealed class ClientContext : IDisposable
         }
     }
 
+    internal bool HasSchemaChanges(Transaction.Transaction tx) => !tx.IsReadOnly() &&
+        (_connection.Database.Catalog.SchemaVersion != _catalogVersionAtStart || tx.PublishSequenceDefinition != null);
+
     internal void CommitAndCheckpoint()
     {
         var db = _connection.Database;
@@ -56,9 +59,11 @@ public sealed class ClientContext : IDisposable
         if (ActiveTransaction is not { } tx) return;
         bool requiresCatalogSnapshot = !tx.IsReadOnly() &&
             db.Catalog.SchemaVersion - _catalogVersionAtStart != tx.LoggedSchemaChanges;
+        tx.HasSchemaChanges = HasSchemaChanges(tx);
         db.TransactionManager.Commit(this, tx, () =>
         {
             ActiveTransaction = null;
+            tx.PublishSequenceDefinition?.Invoke();
             db.CheckpointAfterCommit(requiresCatalogSnapshot);
         });
     }
@@ -67,7 +72,8 @@ public sealed class ClientContext : IDisposable
     {
         if (ActiveTransaction != null)
         {
-            _connection.Database.TransactionManager.Rollback(this, ActiveTransaction);
+            if (ActiveTransaction.CommitTS == 0 || !_connection.Database.TransactionManager.MustReopen)
+                _connection.Database.TransactionManager.Rollback(this, ActiveTransaction);
             ActiveTransaction = null;
         }
     }

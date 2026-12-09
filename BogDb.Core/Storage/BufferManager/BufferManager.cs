@@ -315,9 +315,11 @@ public class BufferManager : IDisposable
     }
 
 
-    public void Dispose()
+    public void Dispose() => Close(flushDirtyPages: true);
+
+    internal void Close(bool flushDirtyPages)
     {
-        FlushAllDirtyPages();
+        if (flushDirtyPages) FlushAllDirtyPages();
         
         foreach (var handle in _fileHandles.Values)
         {
