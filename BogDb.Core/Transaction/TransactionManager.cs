@@ -27,14 +27,16 @@ namespace BogDb.Core.Transaction
         private readonly Action<Transaction>? _discardRecoveryArtifacts;
 
         private readonly Action? _prepareNextWriter;
+        private readonly Func<long> _getDurableGraphOffset;
 
         public TransactionManager(StorageManager storageManager) : this(storageManager, null) { }
 
-        internal TransactionManager(StorageManager storageManager, Action<Transaction>? discardRecoveryArtifacts, Action? prepareNextWriter = null)
+        internal TransactionManager(StorageManager storageManager, Action<Transaction>? discardRecoveryArtifacts, Action? prepareNextWriter = null, Func<long>? getDurableGraphOffset = null)
         {
             _storageManager = storageManager;
             _discardRecoveryArtifacts = discardRecoveryArtifacts;
             _prepareNextWriter = prepareNextWriter;
+            _getDurableGraphOffset = getDurableGraphOffset ?? storageManager.GetGraphLogFileSize;
             _lastTransactionID = Transaction.START_TRANSACTION_ID;
             _lastTimestamp = 1;
             // Writable recovery retains committed WAL until the next checkpoint.
@@ -153,7 +155,7 @@ namespace BogDb.Core.Transaction
             try
             {
                 _storageManager.EnsureDirectoryOwnership();
-                _storageManager.GetWAL().LogAndFlushCommit(transaction, _storageManager.GetGraphLogFileSize());
+                _storageManager.GetWAL().LogAndFlushCommit(transaction, _getDurableGraphOffset());
             }
             catch (Exception error)
             {
