@@ -12,9 +12,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Procedure calls accept `YIELD *` in a query pipeline and `WHERE` after a yield list, including aliased columns.
 - `CREATE SEQUENCE` supports ascending and descending increments, bounds, cycling and `IF NOT EXISTS`. Declared sequences retain their definitions and current values on reopen and can be removed with `DROP SEQUENCE`.
 
+### Added
+
+- `BogDatabase.CheckpointStatus` reports whether a checkpoint is pending, the message from the last failed checkpoint and the time of the last successful one on this handle. A database reopened with committed WAL still to checkpoint starts as pending.
+
 ### Changed
 
 - DDL inside an explicit transaction now raises an error. Run table, sequence and index DDL as its own statement outside the transaction. Other work in the open transaction can still commit or roll back.
+- A commit succeeds once its WAL record is flushed. If the checkpoint that follows fails, the commit still reports success and the checkpoint stays pending; later commits, `Checkpoint()` and close retry it. An explicit `Checkpoint()` still throws the storage error. Read `CheckpointStatus` to detect a checkpoint that keeps failing.
+- Database-level catalog calls such as `BogDatabase.CreateIndex` no longer fail while another connection has a read transaction open. While another connection has a write in progress, including a short auto-commit write, they fail immediately with an error naming that cause. Retry once the write finishes.
+
+### Fixed
+
+- `ALTER TABLE` changes are written to the WAL and recovered after a crash: table rename, property add, drop and rename, and relationship endpoint add and drop. Recovery keeps the declared type, such as `FLOAT[][]`, and the `DEFAULT` value, which is backfilled into existing rows. Previously an ALTER whose checkpoint failed was lost on restart.
+- If the WAL flush fails at commit, the caller gets the error and the transaction's rows stay invisible to other connections. Previously other connections could see changes that would not survive a restart.
+- A read transaction that started before an indexed row was deleted or changed now finds that row through the index, as it does by scan. This also holds when the index is created after the change.
+
+### Upgrade notes
+
+- This version can write a new WAL record type for `ALTER TABLE`, and its catalog and graph snapshots carry extra WAL positions. Versions up to 1.5.x ignore the snapshot additions but cannot replay the new WAL record. Before opening a database with an older version, call `Checkpoint()` with no transaction open, confirm it succeeds, and close the database. A successful checkpoint empties the WAL.
 
 ## [1.5.0] - 2026-12-06
 
