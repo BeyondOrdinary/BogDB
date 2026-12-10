@@ -217,37 +217,35 @@ public sealed class RecursiveExtend : PhysicalOperator
         ExecutionContext context)
     {
         var tx = context.Transaction;
-        IEnumerable<KeyValuePair<Main.EdgeKey, Dictionary<string, object>>> edges = _queryRel.Direction switch
+        // Each listing says which way the edge is crossed: outgoing rows forward, incoming rows backward.
+        // With a key shared across tables, one edge can appear in both listings of a node.
+        IEnumerable<(KeyValuePair<Main.EdgeKey, Dictionary<string, object>> Row, bool Forward)> edges = _queryRel.Direction switch
         {
-            ArrowDirection.RIGHT => relTable.EnumerateOutgoingRows(currentId, tx),
-            ArrowDirection.LEFT => relTable.EnumerateIncomingRows(currentId, tx),
+            ArrowDirection.LEFT => relTable.EnumerateIncomingRows(currentId, tx).Select(row => (row, false)),
             ArrowDirection.BOTH => EnumerateBothDirections(relTable, currentId, tx),
-            _ => relTable.EnumerateOutgoingRows(currentId, tx)
+            _ => relTable.EnumerateOutgoingRows(currentId, tx).Select(row => (row, true))
         };
 
-        foreach (var kvp in edges)
+        foreach (var (kvp, crossesForward) in edges)
         {
             var edge = kvp.Key;
-            if (!TryResolveEndpoints(edge, currentId, out var nextId))
-            {
+            if (!Equals(crossesForward ? edge.From : edge.To, currentId))
                 continue;
-            }
+            var nextId = crossesForward ? edge.To : edge.From;
 
             if ((_queryRel.InlineProperties.Count > 0 || _queryRel.InlinePropertyBag != null) &&
                 !InlinePropertyMatcher.Matches(_queryRel.InlineProperties, _queryRel.InlinePropertyBag,
                     _database.NormalizeRelPropertiesForRead(relTableName, kvp.Value), context))
                 continue;
 
-            foreach (var nextTableName in ResolveNextTableNames(relTableName, currentTableName, nextId, tx))
+            foreach (var nextTableName in ResolveNextTableNames(relTableName, currentTableName, crossesForward, nextId, tx))
             {
                 if (edge.FromTableId.HasValue)
                 {
                     var current = _database.Catalog.GetTableEntry(currentTableName)?.TableID;
                     var next = _database.Catalog.GetTableEntry(nextTableName)?.TableID;
-                    bool forward = _queryRel.Direction != ArrowDirection.LEFT && Equals(edge.From, currentId) &&
-                        edge.FromTableId == current && edge.ToTableId == next;
-                    bool backward = _queryRel.Direction != ArrowDirection.RIGHT && Equals(edge.To, currentId) &&
-                        edge.ToTableId == current && edge.FromTableId == next;
+                    bool forward = crossesForward && edge.FromTableId == current && edge.ToTableId == next;
+                    bool backward = !crossesForward && edge.ToTableId == current && edge.FromTableId == next;
                     if (!forward && !backward) continue;
                 }
                 if (_queryRel.PerHopPredicate != null &&
@@ -312,58 +310,16 @@ public sealed class RecursiveExtend : PhysicalOperator
         }
     }
 
-    private static IEnumerable<KeyValuePair<Main.EdgeKey, Dictionary<string, object>>> EnumerateBothDirections(
+    private static IEnumerable<(KeyValuePair<Main.EdgeKey, Dictionary<string, object>> Row, bool Forward)> EnumerateBothDirections(
         Main.RelTableData relTable,
         object nodeId,
         BogDb.Core.Transaction.Transaction tx)
     {
         foreach (var edge in relTable.EnumerateOutgoingRows(nodeId, tx))
-            yield return edge;
+            yield return (edge, true);
         foreach (var edge in relTable.EnumerateIncomingRows(nodeId, tx))
             if (!edge.Key.FromTableId.HasValue || !Equals(edge.Key.From, edge.Key.To))
-                yield return edge; // An equal-key qualified row was already visited in the outgoing list.
-    }
-
-    private bool TryResolveEndpoints(Main.EdgeKey edge, object activeSrcId, out object nextId)
-    {
-        nextId = activeSrcId; // Default initialization
-
-        switch (_queryRel.Direction)
-        {
-            case ArrowDirection.RIGHT:
-                if (Equals(edge.From, activeSrcId))
-                {
-                    nextId = edge.To;
-                    return true;
-                }
-                return false;
-            case ArrowDirection.LEFT:
-                if (Equals(edge.To, activeSrcId))
-                {
-                    nextId = edge.From;
-                    return true;
-                }
-                return false;
-            case ArrowDirection.BOTH:
-                if (Equals(edge.From, activeSrcId))
-                {
-                    nextId = edge.To;
-                    return true;
-                }
-                else if (Equals(edge.To, activeSrcId))
-                {
-                    nextId = edge.From;
-                    return true;
-                }
-                return false;
-            default:
-                if (Equals(edge.From, activeSrcId))
-                {
-                    nextId = edge.To;
-                    return true;
-                }
-                return false;
-        }
+                yield return (edge, false); // An equal-key qualified row was already visited in the outgoing list.
     }
 
     private bool TryResolveNode(
@@ -408,28 +364,36 @@ public sealed class RecursiveExtend : PhysicalOperator
     private IEnumerable<string> ResolveNextTableNames(
         string relTableName,
         string currentTableName,
+        bool crossesForward,
         object nextId,
         BogDb.Core.Transaction.Transaction tx)
     {
+        // Connections are oriented in the direction of travel. Another node table may hold the
+        // current key, so this edge can belong to a different node: follow it only through a
+        // connection that leaves the current node's table.
         var candidateTableNames = new List<string>();
-
+        var declared = false;
         foreach (var connection in _queryRel.AllowedConnections)
         {
             if (!string.Equals(connection.TableName, relTableName, System.StringComparison.OrdinalIgnoreCase))
                 continue;
+            declared = true;
             if (!string.Equals(connection.SrcTableName, currentTableName, System.StringComparison.OrdinalIgnoreCase))
                 continue;
             if (!candidateTableNames.Contains(connection.DstTableName, System.StringComparer.OrdinalIgnoreCase))
                 candidateTableNames.Add(connection.DstTableName);
         }
 
-        var tableNamesToProbe = candidateTableNames.Count > 0
+        var tableNamesToProbe = declared
             ? candidateTableNames
             : new List<string>(_database.NodeTables.Keys);
+        var schema = (_database.Catalog.GetTableEntry(relTableName) as Catalog.RelGroupCatalogEntry)?.GetConnections();
 
         var yielded = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
         foreach (var tableName in tableNamesToProbe)
         {
+            if (schema != null && !Crosses(schema, crossesForward, currentTableName, tableName))
+                continue;
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
                 continue;
             if (!table.TryGetProperties(tx, nextId, out var props) || props is null)
@@ -437,6 +401,19 @@ public sealed class RecursiveExtend : PhysicalOperator
             if (yielded.Add(tableName))
                 yield return tableName;
         }
+    }
+
+    // Connections admitted for an undirected hop run both ways, so check that the schema connects
+    // these tables in the direction this edge is crossed.
+    private static bool Crosses(IReadOnlyList<Catalog.RelConnection> schema, bool crossesForward,
+        string currentTableName, string nextTableName)
+    {
+        var (from, to) = crossesForward ? (currentTableName, nextTableName) : (nextTableName, currentTableName);
+        foreach (var connection in schema)
+            if (string.Equals(connection.SrcTableName, from, System.StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(connection.DstTableName, to, System.StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     private Dictionary<string, object?> BuildPathValue(ExecutionContext context, List<Main.EdgeKey> edges)

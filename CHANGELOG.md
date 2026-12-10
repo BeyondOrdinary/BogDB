@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Relationship patterns resolve each endpoint to a node table the relationship's schema connects. When two node tables held the same primary key, an endpoint without a label could resolve to the wrong table: `MATCH ()-[r:AB]->() RETURN count(r)` missed edges, and variable-length paths followed edges that belong to the other node. An undirected pattern such as `(b:B)-[:AB]-(x)` now finds neighbors on the source side of the schema. `label()` and `labels()` return a node's table name instead of null.
 - Rolling back inserts invalidates graph algorithm node IDs only for the rows it released. IDs for other rows in the table keep resolving, and cached results such as `pagerank_score` stay readable through them. `node_degree` and `k_hop_count` return null for an ID that names no visible node, instead of 0, including a `k_hop_count` cached before the node was deleted.
 - HNSW keeps up to 2M diverse links per node on the bottom layer and prunes a list once it grows 25% past that. This restores recall on data without cluster structure, which fell when the bottom layer kept M links, and keeps the clustered-data improvement.
 - HNSW selects diverse neighbors on the bottom layer to improve routing between vector clusters. Previously saved vector graphs rebuild from table rows on reopen.
