@@ -55,6 +55,7 @@ public sealed class PhysicalGdsCall
         _algorithmName = algorithmName;
         _options       = options ?? GdsCallOptions.Defaults;
         _tx            = tx ?? database.GetReadSnapshot();
+
     }
 
     // ── Streaming interface ────────────────────────────────────────────────────
@@ -96,14 +97,21 @@ public sealed class PhysicalGdsCall
     {
         _executed = true;
         var graph = BuildGraph();
-        var algo  = GdsRegistry.Create(_algorithmName, graph, _options);
+        var options = _options;
+        if (options.SourceNode is { } input)
+        {
+            var id = graph.Resolve(input) ?? throw new InvalidOperationException(
+                "The source node ID is stale or invisible. Resolve the table and primary key again.");
+            options = options.WithResolvedSource(id);
+        }
+        var algo = GdsRegistry.Create(_algorithmName, graph, options);
 
         if (algo == null)
             throw new InvalidOperationException(
                 $"Unknown GDS algorithm: '{_algorithmName}'. " +
                 $"Known: {string.Join(", ", GdsRegistry.RegisteredNames)}");
 
-        algo.Execute(_options);
+        algo.Execute(options);
 
         // Cache scalar results for GdsFunctions.cs lookups
         var scalarCache = new Dictionary<NodeId, object?>();
@@ -111,10 +119,10 @@ public sealed class PhysicalGdsCall
         {
             // k-hop emits one row per reachable target and uses synthetic result row IDs.
             // Its scalar accessor is indexed by the source and returns a count.
-            var seeds = _options.SourceNode is { } source ? new[] { source } : graph.AllNodes();
+            var seeds = options.SourceNode is { } source ? new[] { source } : graph.AllNodes();
             foreach (var seed in seeds) scalarCache[seed] = 0L;
             foreach (var row in algo.GetResults())
-                if (Function.Gds.GdsFunctions.ParseNodeId(row.Values["source"]) is { } seed)
+                if (NodeId.TryParse(row.Values["source"] as string, out var seed))
                     scalarCache[seed] = (long)scalarCache[seed]! + 1;
         }
         else
@@ -134,7 +142,7 @@ public sealed class PhysicalGdsCall
         _cursor = algo.GetResults().GetEnumerator();
     }
 
-    private IGraph BuildGraph()
+    private GraphAdapter BuildGraph()
         => new GraphAdapter(_database.NodeTables, _database.RelTables, _tx, _options.WeightProperty, _database.Catalog);
 
     // ── Static scalar look-up (for GdsFunctions.cs) ──────────────────────────
@@ -148,7 +156,9 @@ public sealed class PhysicalGdsCall
         => Function.Gds.GdsFunctions.CurrentResults?.Get(algorithmName, nodeId);
 
     /// <summary>Read a standalone operator's result after execution.</summary>
-    public object? GetScalar(NodeId nodeId) => _resultName == null ? null : _results.Get(_resultName, nodeId);
+    public object? GetScalar(NodeId nodeId) =>
+        _resultName != null && GdsNodeKeys.ResolveInput(_database, _tx, nodeId) is { } id
+            ? _results.Get(_resultName, id) : null;
 
     /// <summary>Clear results for the connection executing the current query.</summary>
     public static void ClearCache() => Function.Gds.GdsFunctions.CurrentResults?.Clear();

@@ -61,6 +61,16 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     }
     private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this, _rowLock);
 
+    internal System.Threading.Lock GdsRowLock => _rowLock;
+    internal Guid GdsLayout { get; private set; }
+    internal bool AcceptLegacyGdsOffsets { get; private set; } = true;
+
+    internal void ScopeGdsOffsets(bool allowLegacy)
+    {
+        GdsLayout = Guid.NewGuid();
+        AcceptLegacyGdsOffsets = allowLegacy;
+    }
+
     public NodeTableData()
     {
         _columnMirror = new CompatibilityColumnMirror(_columns, _columnStores);
@@ -322,6 +332,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         using var guard = _rowLock.EnterScope();
         if (!_rowKeyIndex.TryGetIndex(id, out var rowIndex))
             return false;
+        ScopeGdsOffsets(allowLegacy: false);
         var (lastIndex, _, _) = _rowKeyIndex.RemoveSwap(id, rowIndex);
         _data.Remove(id);
         RebuildPrimaryKeyOffsets();
@@ -588,6 +599,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
 
     private void RebuildFromCompatibilityView()
     {
+        ScopeGdsOffsets(allowLegacy: false);
         DisablePrimaryKeyLookup();
         _rowKeyIndex.Clear();
         _columns.Clear();
@@ -723,6 +735,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (newCount == _rowVersions.Count)
             return;
 
+        ScopeGdsOffsets(allowLegacy: false);
         _compatibilityRows.TrimTail(newCount, (id, offset) =>
         {
             _rowKeyIndex.Remove(id);
@@ -1877,6 +1890,7 @@ public partial class BogDatabase : IDisposable
     public Extension.ExtensionManager ExtensionManager { get; }
 
     private readonly bool _isInMemory;
+    private readonly bool _openedExistingLayout;
     private readonly ColumnFactory _columnFactory;
     private const string CatalogFileName = "catalog.bin";
     private const string GraphDataFileName = "graph-data.bin";
@@ -1919,6 +1933,9 @@ public partial class BogDatabase : IDisposable
     // registry. The single writer publishes a new dictionary, preserving table order.
     internal void RegisterTable(string name, NodeTableData table)
     {
+        var catalogId = Catalog.GetTableEntry(name)?.TableID;
+        if (!_isInMemory || catalogId != (ulong)_nodeTables.Count || Catalog.NodeOrdinalsChanged)
+            table.ScopeGdsOffsets(allowLegacy: !_openedExistingLayout && !Catalog.NodeOrdinalsChanged);
         BindTablePersistenceSurface(name, table);
         _nodeTables = new Dictionary<string, NodeTableData>(_nodeTables, _nodeTables.Comparer) { [name] = table };
     }
@@ -2783,9 +2800,11 @@ public partial class BogDatabase : IDisposable
         CatalogModel? catalog = null,
         Dictionary<string, NodeTableData>? nodeTables = null,
         Dictionary<string, RelTableData>? relTables = null,
-        Storage.DatabaseLockManager? preAcquiredLockManager = null)
+        Storage.DatabaseLockManager? preAcquiredLockManager = null,
+        bool openedExistingLayout = false)
     {
         DatabasePath = path;
+        _openedExistingLayout = openedExistingLayout;
         Options = (options ?? new BogDatabaseOptions()).Clone();
         _isInMemory = string.Equals(path, ":memory:", StringComparison.OrdinalIgnoreCase);
         IsReadOnly = Options.ReadOnly;
@@ -2929,7 +2948,8 @@ public partial class BogDatabase : IDisposable
             bool replayedGraph = ReplayCommittedChanges(path, catalog, nodeTables, relTables, replayedWalRecords,
                 catalogStart, graphWalStart, replayStart);
             BackfillRelTableMetadata(catalog, relTables);
-            var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables, lockManager);
+            var database = new BogDatabase(path, effectiveOptions, catalog, nodeTables, relTables, lockManager,
+                openedExistingLayout: version != null || catalogStart > 0 || replayedWalRecords.Count > 0);
             lockManager = null;
             database.GraphSnapshotVersion = replayedGraph ? null : version;
             database.NormalizeLoadedValuesFromCatalog();
@@ -3358,7 +3378,7 @@ public partial class BogDatabase : IDisposable
 
         Catalog.CreateTableEntry(Transaction.Transaction.DUMMY_TRANSACTION, tableEntry);
         if (entry is BogDb.Core.Catalog.NodeTableCatalogEntry)
-            NodeTables[entry.Name] = new NodeTableData();
+            RegisterTable(entry.Name, new NodeTableData());
         else if (entry is BogDb.Core.Catalog.RelGroupCatalogEntry relGroup)
             RelTables[entry.Name] = new RelTableData(relGroup.SrcTableName, relGroup.DstTableName);
     }
@@ -3517,7 +3537,11 @@ public partial class BogDatabase : IDisposable
     private void BindTablePersistenceSurfaces()
     {
         foreach (var (tableName, table) in NodeTables)
+        {
+            // Snapshots omit deleted rows; replay may also swap-remove them.
+            table.ScopeGdsOffsets(allowLegacy: false);
             BindTablePersistenceSurface(tableName, table);
+        }
 
         foreach (var (tableName, table) in RelTables)
             BindTablePersistenceSurface(tableName, table);

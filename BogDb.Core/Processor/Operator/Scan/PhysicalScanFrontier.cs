@@ -24,8 +24,7 @@ public sealed class PhysicalScanFrontier : PhysicalOperator
     private readonly string _variableName;
     private readonly GdsFrontier _frontier;
 
-    private IEnumerator<ulong>? _offsetIterator;
-    private int _currentTableIndex;
+    private IEnumerator<NodeId>? _nodes;
 
     public PhysicalScanFrontier(
         Main.BogDatabase database,
@@ -48,25 +47,18 @@ public sealed class PhysicalScanFrontier : PhysicalOperator
 
     public override bool GetNextTuple(ExecutionContext context)
     {
-        if (_offsetIterator == null)
+        _nodes ??= _frontier.ActiveNodes().GetEnumerator();
+        while (_nodes.MoveNext())
         {
-            _offsetIterator = _frontier.ActiveOffsets().GetEnumerator();
-        }
-
-        while (_offsetIterator.MoveNext())
-        {
-            var offset = _offsetIterator.Current;
-
-            // Try to resolve the node from each table name until found.
-            foreach (var tableName in _tableNames)
+            var input = _nodes.Current;
+            if (input.Offset > int.MaxValue) continue;
+            foreach (var (id, ordinal, tableName, table) in GdsNodeKeys.Tables(_database.NodeTables, _database.Catalog, context.Transaction))
             {
-                if (!_database.NodeTables.TryGetValue(tableName, out var table))
-                    continue;
-
-                if (!table.TryGetByOffset((long)offset, out var nodeId, out var props))
-                    continue;
-
-                if (props == null)
+                if (!_tableNames.Contains(tableName, StringComparer.OrdinalIgnoreCase)) continue;
+                using var guard = table.GdsRowLock.EnterScope();
+                if (!GdsNodeKeys.Matches(_database, table, id, ordinal, input) ||
+                    !table.TryGetByOffset(context.Transaction, (long)input.Offset, out var nodeId, out var props) ||
+                    props == null || !GdsNodeKeys.Matches(_database, table, id, ordinal, input))
                     continue;
 
                 var normalizedProps = _database.NormalizeNodePropertiesForRead(tableName, props);
