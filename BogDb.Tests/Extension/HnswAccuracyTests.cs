@@ -45,9 +45,10 @@ public class HnswAccuracyTests
             Assert.True(normal >= typical.Length * 10 * 0.90, $"Seed {seed}: {normal} typical hits");
             int narrow = Enumerable.Range(typical.Length, boundaries.Length).Sum(i => Hits(i, 200));
             int wide = Enumerable.Range(typical.Length, boundaries.Length).Sum(i => Hits(i, 800));
-            // A graph that traps the search scores the same below 100% at both beams.
+            // A graph that traps the search scores the same below 100% at both beams. A narrow beam
+            // that already finds every neighbor leaves nothing to gain, but the wide beam must match it.
             int all = boundaries.Length * 10;
-            Assert.True(wide > narrow || narrow == all, $"Seed {seed}: {narrow} of {all} hits at 200, {wide} at 800");
+            Assert.True(wide > narrow || (narrow == all && wide == all), $"Seed {seed}: {narrow} of {all} hits at 200, {wide} at 800");
         }
     }
 
