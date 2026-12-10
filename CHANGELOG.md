@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Node deletion visits incident relationship rows through the adjacency indexes and resolves relationship table directions once per statement.
+
 - Vector queries in a read transaction search an immutable spatial index plus the embedding changes visible to that snapshot.
 
 - Full-text search uses versioned postings and BM25 corpus statistics during ingest. Older readers can query the maintained index while newer writes commit.
