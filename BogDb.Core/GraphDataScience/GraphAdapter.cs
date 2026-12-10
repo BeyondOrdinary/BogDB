@@ -13,6 +13,9 @@ internal sealed class GraphAdapter : IGraph
     private readonly Dictionary<NodeId, List<GdsEdge>> _outAdj = new();
     private readonly Dictionary<NodeId, List<GdsEdge>> _inAdj = new();
 
+    private readonly HashSet<(uint Table, Guid Layout)> _layouts = new();
+    private readonly Dictionary<uint, (uint Table, Guid Layout)> _legacyTables = new();
+
     public string? WeightProperty { get; }
     public long NodeCount => _properties.Count;
 
@@ -22,16 +25,20 @@ internal sealed class GraphAdapter : IGraph
     {
         WeightProperty = weightProperty;
         var keys = new Dictionary<string, Dictionary<object, NodeId>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (tableId, name, table) in GdsNodeKeys.Tables(nodeTables))
+        foreach (var (tableId, ordinal, name, table) in GdsNodeKeys.Tables(nodeTables, catalog, tx))
         {
             var visible = new Dictionary<object, NodeId>();
             keys.Add(name, visible);
+            using var guard = table.GdsRowLock.EnterScope();
             foreach (var row in table.EnumerateRowsWithOffsets(tx))
             {
-                var node = new NodeId((ulong)row.Offset, tableId);
+                var node = NodeId.InLayout((ulong)row.Offset, tableId, table.GdsLayout);
                 visible.Add(row.Id, node);
                 _properties.Add(node, row.Properties);
             }
+            _layouts.Add((tableId, table.GdsLayout));
+            if (table.AcceptLegacyGdsOffsets && catalog?.NodeOrdinalsChanged != true)
+                _legacyTables[ordinal] = (tableId, table.GdsLayout);
         }
 
         foreach (var (name, table) in relTables)
@@ -69,6 +76,14 @@ internal sealed class GraphAdapter : IGraph
     public GraphAdapter(Dictionary<string, NodeTableData> nodeTables,
         Dictionary<string, RelTableData> relTables, string? weightProperty)
         : this(nodeTables, relTables, null, weightProperty) { }
+
+    internal NodeId? Resolve(NodeId input)
+    {
+        if (_layouts.Contains((input.TableId, input.Layout))) return input;
+        if (input.Layout == Guid.Empty && _legacyTables.TryGetValue(input.TableId, out var table))
+            return NodeId.InLayout(input.Offset, table.Table, table.Layout);
+        return null;
+    }
 
     public IEnumerable<NodeId> AllNodes() => _properties.Keys;
     public IReadOnlyDictionary<string, object?>? GetNodeProperties(NodeId id) => _properties.GetValueOrDefault(id);

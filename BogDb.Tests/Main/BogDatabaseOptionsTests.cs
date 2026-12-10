@@ -818,7 +818,7 @@ public sealed class BogDatabaseOptionsTests
             Assert.Equal(edges, db.RelTables["L"].EnumerateRows(c.GetReadSnapshot()).Count());
             Assert.Equal(edges, c.Query("MATCH ()-[r:L]->() RETURN count(r)").ThrowIfFailed().Single().GetInt64(0));
             Assert.Equal(connected ? 1 : 0, c.RunGds("k_hop", new GdsCallOptions
-                { SourceNode = new NodeId(0), MaxHops = 1 }).Count());
+                { SourceNode = c.GetGdsNodeId("D", 0L)!.Value, MaxHops = 1 }).Count());
             Assert.Equal(connected ? 1 : 2, c.RunGds("wcc").Select(r => r["component_id"]).Distinct().Count());
         }
         try
@@ -891,9 +891,9 @@ public sealed class BogDatabaseOptionsTests
             Assert.Equal(1, Count("()-[:G]->()"));
             Assert.Equal(1, Count(severalTargets ? "(:T)-[:G]->(:U)" : "(:U)-[:G]->(:T)"));
             Assert.Equal(0, Count(severalTargets ? "(:T)-[:G]->(:W)" : "(:W)-[:G]->(:T)"));
-            var names = reopened.NodeTables.Keys.ToList();
-            var from = new NodeId(0, (uint)names.IndexOf(severalTargets ? "T" : "U"));
-            var to = new NodeId(0, (uint)names.IndexOf(severalTargets ? "U" : "T"));
+            var from = severalTargets ? reader.GetGdsNodeId("T", "t") : reader.GetGdsNodeId("U", "k");
+            var to = severalTargets ? reader.GetGdsNodeId("U", "k") : reader.GetGdsNodeId("T", "t");
+            Assert.True(from.HasValue && to.HasValue);
             var row = Assert.Single(reader.RunGds("k_hop", new GdsCallOptions { SourceNode = from, MaxHops = 1 }));
             Assert.Equal(to.ToString(), row["node"]);
             reader.Query("MATCH (w:W) DETACH DELETE w").ThrowIfFailed();

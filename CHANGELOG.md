@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Graph algorithm IDs use catalog table IDs and detect stale row layouts. File-backed IDs include a layout token. Resolve the table and primary key again after reopening.
+
 - Node deletion visits incident relationship rows through the adjacency indexes and resolves relationship table directions once per statement.
 
 - HNSW construction and search reuse their beam and visited-node storage. L2 and dot-product indexes use SIMD distance calculations during graph traversal. Updated indexes compact tombstoned vectors in the background while continuing to serve reads and writes.

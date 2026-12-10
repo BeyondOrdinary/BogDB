@@ -40,7 +40,7 @@ public sealed class SsspPathsAlgorithm : GdsAlgorithm
         var idx = new Dictionary<NodeId, int>(n);
         for (int i = 0; i < n; i++) idx[nodes[i]] = i;
 
-        var source = options.SourceNode ?? nodes[0];
+        var source = ResolveSource(options.SourceNode) ?? nodes[0];
         if (!idx.TryGetValue(source, out int srcIdx)) srcIdx = 0;
 
         bool weighted = Graph.WeightProperty != null;

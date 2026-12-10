@@ -73,6 +73,7 @@ public sealed class Catalog : IDisposable
     {
         get { using var read = _readSchema?.Invoke(); return _version; }
     }
+    internal bool NodeOrdinalsChanged { get; private set; }
     internal ulong SchemaVersion { get; private set; }
     internal void InvalidateQueryCache() => _version++;
     internal Action? OnSchemaChanged { get; set; }
@@ -339,6 +340,7 @@ public sealed class Catalog : IDisposable
     {
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
         using var mutation = _enterMutation?.Invoke();
+        bool changesNodeOrder = GetTableCatalogEntry(transaction, name) is NodeTableCatalogEntry;
         if (_tables.ContainsEntry(transaction, name))
         {
             _tables.DropEntry(transaction, name);
@@ -352,6 +354,7 @@ public sealed class Catalog : IDisposable
             throw new KeyNotFoundException($"Table {name} not found.");
         }
         
+        NodeOrdinalsChanged |= changesNodeOrder;
         IncrementVersion();
     }
 
@@ -359,6 +362,7 @@ public sealed class Catalog : IDisposable
     {
         if (_enterMutation != null) transaction?.GuardCatalogMutation();
         using var mutation = _enterMutation?.Invoke();
+        bool changesNodeOrder = GetTableCatalogEntry(transaction, name) is NodeTableCatalogEntry;
         if (_tables.ContainsEntry(transaction, name))
         {
             _tables.RenameEntry(transaction, name, newName);
@@ -372,6 +376,7 @@ public sealed class Catalog : IDisposable
             throw new KeyNotFoundException($"Table {name} not found.");
         }
 
+        NodeOrdinalsChanged |= changesNodeOrder;
         IncrementVersion();
     }
 

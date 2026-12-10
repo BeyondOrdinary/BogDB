@@ -9,30 +9,51 @@ public sealed record GdsNodeKey(string TableName, object PrimaryKey);
 
 internal static class GdsNodeKeys
 {
-    // GraphAdapter uses these same ordinals for its public table:offset identifiers.
-    internal static IEnumerable<(uint Id, string Name, NodeTableData Table)> Tables(
-        Dictionary<string, NodeTableData> tables)
+    internal static IEnumerable<(uint Id, uint Ordinal, string Name, NodeTableData Table)> Tables(
+        Dictionary<string, NodeTableData> tables, Catalog.Catalog? catalog, Transaction.Transaction? tx)
     {
-        uint id = 0;
-        foreach (var (name, table) in tables) yield return (id++, name, table);
+        uint ordinal = 0;
+        foreach (var (name, table) in tables)
+        {
+            var oid = catalog?.GetTableCatalogEntry(tx, name)?.TableID;
+            uint id = catalog == null ? ordinal : oid is <= uint.MaxValue ? (uint)oid.Value : uint.MaxValue;
+            yield return (id, ordinal++, name, table);
+        }
+    }
+
+    internal static bool Matches(BogDatabase db, NodeTableData table, uint id, uint ordinal, NodeId input)
+        => (input.TableId == id && input.Layout == table.GdsLayout) ||
+           (input.Layout == Guid.Empty && input.TableId == ordinal &&
+            table.AcceptLegacyGdsOffsets && !db.Catalog.NodeOrdinalsChanged);
+
+    internal static NodeId? ResolveInput(BogDatabase db, Transaction.Transaction? tx, NodeId input)
+    {
+        foreach (var (id, ordinal, _, table) in Tables(db.NodeTables, db.Catalog, tx))
+        {
+            using var guard = table.GdsRowLock.EnterScope();
+            if (Matches(db, table, id, ordinal, input))
+                return NodeId.InLayout(input.Offset, id, table.GdsLayout);
+        }
+        return null;
     }
 
     internal static NodeId? Lookup(BogDatabase db, Transaction.Transaction tx, GdsNodeKey key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key.TableName);
         ArgumentNullException.ThrowIfNull(key.PrimaryKey);
-        foreach (var (tableId, name, table) in Tables(db.NodeTables))
+        foreach (var (tableId, ordinal, name, table) in Tables(db.NodeTables, db.Catalog, tx))
         {
             if (!string.Equals(name, key.TableName, StringComparison.OrdinalIgnoreCase)) continue;
             if (db.Catalog.GetTableCatalogEntry(tx, name) is not NodeTableCatalogEntry entry ||
                 entry.GetPrimaryKeyName() is not { } property) return null;
+            using var guard = table.GdsRowLock.EnterScope();
             NodeId? result = null;
             foreach (long offset in table.LookupPrimaryKey(property, key.PrimaryKey, tx))
             {
                 if (!table.TryGetByOffset(tx, offset, out _, out var props) || props == null ||
                     !props.TryGetValue(property, out var value) || !StructuralValueComparer.AreEqual(value, key.PrimaryKey)) continue;
                 if (result.HasValue) throw new InvalidOperationException($"Ambiguous primary key in table '{name}'.");
-                result = new NodeId((ulong)offset, tableId);
+                result = NodeId.InLayout((ulong)offset, tableId, table.GdsLayout);
             }
             return result;
         }
@@ -41,12 +62,13 @@ internal static class GdsNodeKeys
 
     internal static GdsNodeKey? Lookup(BogDatabase db, Transaction.Transaction tx, NodeId id)
     {
-        foreach (var (tableId, name, table) in Tables(db.NodeTables))
+        foreach (var (tableId, ordinal, name, table) in Tables(db.NodeTables, db.Catalog, tx))
         {
-            if (id.TableId != tableId) continue;
+            using var guard = table.GdsRowLock.EnterScope();
+            if (!Matches(db, table, tableId, ordinal, id)) continue;
             if (id.Offset <= int.MaxValue && db.Catalog.GetTableCatalogEntry(tx, name) is NodeTableCatalogEntry entry &&
                 entry.GetPrimaryKeyName() is { } property && table.TryGetByOffset(tx, (long)id.Offset, out _, out var props) &&
-                props != null && props.TryGetValue(property, out var value) && value != null)
+                Matches(db, table, tableId, ordinal, id) && props != null && props.TryGetValue(property, out var value) && value != null)
                 return new(name, value);
             break;
         }
