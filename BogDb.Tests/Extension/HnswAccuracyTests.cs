@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using BogDb.Core.Main;
 using BogDb.Core.Storage;
 using BogDb.Extensions.Vector;
@@ -14,6 +15,57 @@ public class HnswAccuracyTests
         for (int i = 0; i < 8; i++) graph.Insert([(float)i], i);
         Assert.Equal(new[] { 7, 6, 5 }, graph.SearchLayer([7f], 0, 3, 0)
             .OrderBy(c => c.Distance).Select(c => c.NodeId));
+    }
+
+    [Fact]
+    public async Task CompactionReplaysChangesMadeDuringTheBuildBeforeSwapping()
+    {
+        var original = new HnswGraph(seed: 7);
+        var rows = ImmutableDictionary<object, IndexedVector>.Empty;
+        for (int i = 0; i < 512; i++)
+        {
+            var row = new IndexedVector(i, i, [(float)i]);
+            rows = rows.Add(i, row);
+            original.Insert(row.Values, row.Id);
+        }
+
+        using var started = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        var graph = new CompactableHnswGraph(original, () =>
+        {
+            started.Set();
+            resume.Wait();
+            return new HnswGraph(seed: 13);
+        });
+        var gate = new object();
+        void Write(int key, float? value)
+        {
+            lock (gate)
+            {
+                var previous = rows.GetValueOrDefault(key);
+                var next = value.HasValue ? new IndexedVector(key, key, [value.Value]) : null;
+                rows = next == null ? rows.Remove(key) : rows.SetItem(key, next);
+                graph.Apply(previous?.Id, next, rows, gate);
+            }
+        }
+
+        for (int i = 0; i < 256; i++) Write(i, -i);
+        try
+        {
+            Assert.True(started.Wait(TimeSpan.FromSeconds(30)));
+            Write(0, null);
+            Write(1, 15);
+            Write(1, 21);
+            Write(700, 700);
+            Assert.Same(original, graph.Current);
+            Assert.True(original.TryShareRestoredVectors(rows.Values.ToList()));
+        }
+        finally { resume.Set(); }
+        await graph.Compaction!;
+        Assert.NotSame(original, graph.Current);
+        Assert.Equal(515, graph.Current.Count);
+        Assert.Equal(rows.Count, graph.Current.LiveCount);
+        Assert.True(graph.Current.TryShareRestoredVectors(rows.Values.ToList()));
     }
 
     [Theory]

@@ -24,6 +24,7 @@ internal sealed class VectorSnapshotIndex
     private sealed record Revision(ulong Timestamp, Dictionary<object, IndexedVector?> Before);
     internal ulong BuiltAt { get; }
     internal bool PrimaryKeysMatch { get; private set; }
+    internal ImmutableDictionary<object, IndexedVector> Current => _current;
     internal int Count => _current.Count;
     internal object? GetExternalId(object key) => _current.GetValueOrDefault(key)?.Id;
     internal int RetainedRevisions => _history.Count;

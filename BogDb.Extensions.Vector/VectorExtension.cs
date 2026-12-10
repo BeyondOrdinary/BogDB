@@ -214,10 +214,7 @@ namespace BogDb.Extensions.Vector
         public static (HnswGraph Graph, VectorSnapshotIndex Versions) Build(
             BogDatabase database, VectorIndexDefinition definition, BogDb.Core.Transaction.Transaction snapshot)
         {
-            var graph = new HnswGraph(
-                m: definition.Mu,
-                efConstruction: definition.Efc,
-                distanceFunc: ResolveDistance(definition.Metric), cosine: definition.Metric == "cosine");
+            var graph = CreateGraph(definition);
 
             var rows = VectorSnapshotIndex.Read(database, definition, snapshot, out _);
             foreach (var row in rows)
@@ -225,6 +222,12 @@ namespace BogDb.Extensions.Vector
 
             return (graph, new VectorSnapshotIndex(rows, snapshot.StartTS));
         }
+
+        internal static HnswGraph CreateGraph(VectorIndexDefinition definition)
+            => new(
+                m: definition.Mu,
+                efConstruction: definition.Efc,
+                distanceFunc: ResolveDistance(definition.Metric), cosine: definition.Metric == "cosine");
 
         internal static Func<float[], float[], double> ResolveDistance(string metric) => metric switch
         {
@@ -252,15 +255,21 @@ namespace BogDb.Extensions.Vector
         private readonly Dictionary<string, VectorIndexDefinition> _definitions =
             new(StringComparer.OrdinalIgnoreCase);
 
-        private sealed class LiveIndex(HnswGraph graph, VectorSnapshotIndex versions, long fingerprint)
+        private sealed class LiveIndex(CompactableHnswGraph graph, VectorSnapshotIndex versions, long fingerprint)
         {
-            internal HnswGraph Graph { get; } = graph;
+            internal CompactableHnswGraph Graph { get; } = graph;
             internal VectorSnapshotIndex Versions { get; } = versions;
             internal long Fingerprint = fingerprint;
         }
 
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LiveIndex> _indexes =
             new(StringComparer.OrdinalIgnoreCase);
+
+        internal Task? GetCompaction(string table, string index)
+        {
+            var live = _indexes[BuildKey(table, index)];
+            lock (live) return live.Graph.Compaction;
+        }
 
         internal int RetainedRevisions(string table, string index)
         {
@@ -301,7 +310,11 @@ namespace BogDb.Extensions.Vector
         }
 
         private void SetGraph(string tableName, string indexName, HnswGraph graph, VectorSnapshotIndex versions, long fingerprint)
-            => _indexes[BuildKey(tableName, indexName)] = new LiveIndex(graph, versions, fingerprint);
+        {
+            var definition = GetRequired(tableName, indexName);
+            var maintained = new CompactableHnswGraph(graph, () => HnswIndexBuilder.CreateGraph(definition));
+            _indexes[BuildKey(tableName, indexName)] = new LiveIndex(maintained, versions, fingerprint);
+        }
 
         /// <summary>
         /// (Re)builds the HNSW graph for a single index from the table's current rows and records the
@@ -360,7 +373,7 @@ namespace BogDb.Extensions.Vector
                 if (!live.Versions.PrimaryKeysMatch || live.Fingerprint != database.GetNodeWriteFingerprint(definition.TableName))
                     continue; // stale — rebuilt on open
 
-                fresh.Add((definition, live.Graph, database.EnumerateNodeRows(definition.TableName).Count()));
+                fresh.Add((definition, live.Graph.Current, database.EnumerateNodeRows(definition.TableName).Count()));
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -460,9 +473,9 @@ namespace BogDb.Extensions.Vector
             if (!_indexes.TryGetValue(BuildKey(definition.TableName, definition.IndexName), out var live)) return;
             lock (live)
             {
-                if (live.Versions.GetExternalId(key) is { } previousId) live.Graph.Remove(previousId);
+                var previousId = live.Versions.GetExternalId(key);
                 live.Versions.Change(database, writer, key, next, live);
-                if (next != null) live.Graph.Insert(next.Values, next.Id);
+                live.Graph.Apply(previousId, next, live.Versions.Current, live);
                 live.Fingerprint = database.GetNodeWriteFingerprint(definition.TableName);
             }
         }
@@ -489,7 +502,7 @@ namespace BogDb.Extensions.Vector
                     if (snapshot.IsAutoCommit && versions.PrimaryKeysMatch && metric == definition.Metric &&
                         database.CanReadLatestIndex(snapshot) && live.Fingerprint == database.GetNodeWriteFingerprint(definition.TableName))
                     {
-                        var results = live.Graph.Search(query, limit, efSearch);
+                        var results = live.Graph.Current.Search(query, limit, efSearch);
                         if (results.Count == Math.Min(limit, versions.Count))
                             return metric == "l2" ? results.Select(r => r with { Distance = Math.Sqrt(r.Distance) }).ToList() : results;
                     }

@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- HNSW construction and search reuse their beam and visited-node storage. L2 and dot-product indexes use SIMD distance calculations during graph traversal.
+- HNSW construction and search reuse their beam and visited-node storage. L2 and dot-product indexes use SIMD distance calculations during graph traversal. Updated indexes compact tombstoned vectors in the background while continuing to serve reads and writes.
 
 - Vector queries in a read transaction search an immutable spatial index plus the embedding changes visible to that snapshot.
 
