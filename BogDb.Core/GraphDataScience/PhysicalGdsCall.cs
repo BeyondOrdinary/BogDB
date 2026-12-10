@@ -178,7 +178,37 @@ public static class GdsConnectionExtensions
         string algorithmName,
         GdsCallOptions? options = null)
     {
-        var op   = new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetReadSnapshot(), conn.GdsResults);
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        return Collect(new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetReadSnapshot(), conn.GdsResults));
+    }
+
+    /// <summary>Run with a declared primary key resolved in the algorithm's own snapshot.</summary>
+    public static List<Dictionary<string, object?>> RunGds(this BogConnection conn, string algorithmName,
+        string sourceTable, object sourceKey, GdsCallOptions? options = null)
+    {
+        var source = new GdsNodeKey(sourceTable, sourceKey);
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        var tx = conn.GetReadSnapshot();
+        var resolved = (options ?? GdsCallOptions.Defaults).WithSource(GdsNodeKeys.Require(conn.Database, tx, source));
+        return Collect(new PhysicalGdsCall(conn.Database, algorithmName, resolved, tx, conn.GdsResults));
+    }
+
+    /// <summary>Resolve a primary key in the current snapshot. Returns null for a missing node.</summary>
+    public static NodeId? GetGdsNodeId(this BogConnection conn, string table, object primaryKey)
+    {
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        return GdsNodeKeys.Lookup(conn.Database, conn.GetReadSnapshot(), new GdsNodeKey(table, primaryKey));
+    }
+
+    /// <summary>Resolve an algorithm node ID in the current snapshot. Returns null for an invisible row.</summary>
+    public static GdsNodeKey? GetGdsNodeKey(this BogConnection conn, NodeId nodeId)
+    {
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        return GdsNodeKeys.Lookup(conn.Database, conn.GetReadSnapshot(), nodeId);
+    }
+
+    private static List<Dictionary<string, object?>> Collect(PhysicalGdsCall op)
+    {
         var rows = new List<Dictionary<string, object?>>();
         while (op.Next(out var row)) rows.Add(row);
         return rows;
