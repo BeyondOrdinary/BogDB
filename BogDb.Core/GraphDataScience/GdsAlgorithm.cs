@@ -63,7 +63,16 @@ public sealed class GdsCallOptions
     public double Tolerance { get; init; } = 1e-6;
 
     /// <summary>Source node for SSSP and k-hop; null = all nodes (for WCC).</summary>
-    public NodeId? SourceNode { get; init; }
+    public NodeId? SourceNode { get => _sourceNode; init => _sourceNode = value; }
+    private NodeId? _sourceNode;
+
+    internal GdsCallOptions WithSource(NodeId source)
+    {
+        if (SourceNode.HasValue) throw new ArgumentException("Supply either a source key or a source offset.");
+        var copy = (GdsCallOptions)MemberwiseClone();
+        copy._sourceNode = source;
+        return copy;
+    }
 
     /// <summary>Optional edge weight property used by weighted algorithms.</summary>
     public string? WeightProperty { get; init; }

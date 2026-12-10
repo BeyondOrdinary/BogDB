@@ -22,8 +22,7 @@ internal sealed class GraphAdapter : IGraph
     {
         WeightProperty = weightProperty;
         var keys = new Dictionary<string, Dictionary<object, NodeId>>(StringComparer.OrdinalIgnoreCase);
-        uint tableId = 0;
-        foreach (var (name, table) in nodeTables)
+        foreach (var (tableId, name, table) in GdsNodeKeys.Tables(nodeTables))
         {
             var visible = new Dictionary<object, NodeId>();
             keys.Add(name, visible);
@@ -33,7 +32,6 @@ internal sealed class GraphAdapter : IGraph
                 visible.Add(row.Id, node);
                 _properties.Add(node, row.Properties);
             }
-            tableId++;
         }
 
         foreach (var (name, table) in relTables)

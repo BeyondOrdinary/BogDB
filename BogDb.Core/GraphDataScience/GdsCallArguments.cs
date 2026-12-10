@@ -13,7 +13,8 @@ namespace BogDb.Core.GraphDataScience;
 /// </summary>
 internal static class GdsCallArguments
 {
-    internal static GdsCallOptions Parse(string algorithm, IReadOnlyList<object?> arguments)
+    internal static GdsCallOptions Parse(string algorithm, IReadOnlyList<object?> arguments,
+        Func<GdsNodeKey, NodeId> resolveKey)
     {
         string[] positions = algorithm.ToLowerInvariant() switch
         {
@@ -28,6 +29,8 @@ internal static class GdsCallArguments
             _ => throw new InvalidOperationException($"Unknown graph algorithm '{algorithm}'."),
         };
         NodeId? source = null;
+        string? sourceTable = null;
+        object? sourceKey = null;
         var maxIterations = 20;
         var damping = 0.85;
         var tolerance = 1e-6;
@@ -57,6 +60,19 @@ internal static class GdsCallArguments
             }
 
             value = TypeCoercionHelper.Normalize(value);
+            if (name == "sourcetable")
+            {
+                if (sourceTable != null || value is not string table || string.IsNullOrWhiteSpace(table))
+                    throw new InvalidOperationException("source_table requires one table name.");
+                sourceTable = table;
+                continue;
+            }
+            if (name == "sourcekey")
+            {
+                if (sourceKey != null || value == null) throw new InvalidOperationException("source_key requires one non-null primary key.");
+                sourceKey = value;
+                continue;
+            }
             if (value == null)
                 continue;
 
@@ -97,6 +113,12 @@ internal static class GdsCallArguments
             }
         }
 
+        if (sourceTable != null || sourceKey != null)
+        {
+            if (sourceTable == null || sourceKey == null || source.HasValue)
+                throw new InvalidOperationException("Supply source_table and source_key together, without a source offset.");
+            source = resolveKey(new(sourceTable, sourceKey));
+        }
         return new GdsCallOptions
         {
             SourceNode = source,

@@ -207,6 +207,14 @@ conn.Query("CALL sssp('0') YIELD *");  // columns: node, distance
 | Weakly Connected Components | `wcc` | — | `node`, `component_id` |
 | Single-Source Shortest Paths | `sssp` | source node offset | `node`, `distance` |
 
+Use a declared primary key to select a GDS source. The named arguments accept Cypher parameters and can appear in either order.
+
+```cypher
+CALL sssp(source_table := 'D', source_key := $key) YIELD *
+```
+
+In C#, `conn.RunGds("sssp", "D", 42L)` resolves the source in the algorithm's read snapshot. Use `conn.GetGdsNodeId("D", 42L)` and `conn.GetGdsNodeKey(nodeId)` to translate IDs in either direction. Both return null for an absent node. Use an explicit read transaction when a lookup and an algorithm call must share a snapshot. Store the table and primary key across transactions.
+
 ### Sequences
 
 ```csharp
