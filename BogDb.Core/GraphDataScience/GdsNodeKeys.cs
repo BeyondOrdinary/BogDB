@@ -37,6 +37,31 @@ internal static class GdsNodeKeys
         return null;
     }
 
+    /// <summary>True when the node's row is visible in <paramref name="tx"/>.</summary>
+    internal static bool IsVisible(BogDatabase db, Transaction.Transaction tx, NodeId node)
+    {
+        foreach (var (id, ordinal, _, table) in Tables(db.NodeTables, db.Catalog, tx))
+        {
+            using var guard = table.GdsRowLock.EnterScope();
+            if (Matches(db, table, id, ordinal, node))
+                return node.Offset <= int.MaxValue && table.TryGetByOffset(tx, (long)node.Offset, out _, out _);
+        }
+        return false;
+    }
+
+    /// <summary>True when the node's offset in an <paramref name="earlier"/> layout of its table names the same row.</summary>
+    internal static bool SameRowIn(BogDatabase db, Transaction.Transaction? tx, NodeId node, Guid earlier)
+    {
+        foreach (var (id, _, _, table) in Tables(db.NodeTables, db.Catalog, tx))
+        {
+            if (id != node.TableId) continue;
+            using var guard = table.GdsRowLock.EnterScope();
+            if (table.GdsLayouts.Owns(earlier))
+                return table.IsLiveGdsLayout(earlier, node.Offset) && table.IsLiveGdsLayout(node.Layout, node.Offset);
+        }
+        return false;
+    }
+
     internal static NodeId? Lookup(BogDatabase db, Transaction.Transaction tx, GdsNodeKey key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key.TableName);

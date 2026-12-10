@@ -47,6 +47,7 @@ public static class GdsFunctions
 
     [ThreadStatic] private static GdsResultCache? _results;
     internal static GdsResultCache? CurrentResults => _results;
+    internal static BogDatabase? CurrentDatabase => _db;
 
     internal static IDisposable EnterDatabaseContext(BogConnection connection)
     {
@@ -171,6 +172,7 @@ public static class GdsFunctions
             if (args.Length < 1 || args[0] == null) return 0L;
             var srcId = ParseNodeId(args[0]);
             if (srcId == null) return IsNodeIdText(args[0]) ? null : 0L;
+            if (_db != null && !GdsNodeKeys.IsVisible(_db, _db.GetReadSnapshot(), srcId.Value)) return null;
 
             // Try scalar cache (populated if CALL k_hop() was run beforehand)
             var cached = PhysicalGdsCall.GetLastScalar("k_hop", srcId.Value);
@@ -182,9 +184,7 @@ public static class GdsFunctions
             var maxHops = args.Length > 1 && args[1] != null
                 ? (int)Common.TypeCoercionHelper.ToInt64(args[1])
                 : 1;
-            var countGraph = BuildGraph();
-            if (countGraph.GetNodeProperties(srcId.Value) == null) return null;
-            return LiveBfsCount(countGraph, srcId.Value, maxHops);
+            return LiveBfsCount(BuildGraph(), srcId.Value, maxHops);
         };
 
         // ── clear_gds_cache() ──────────────────────────────────────────────────
