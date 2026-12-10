@@ -8,6 +8,75 @@ namespace BogDb.Tests.Extension;
 
 public class HnswAccuracyTests
 {
+    [Theory]
+    [InlineData(384)]
+    [InlineData(1536)]
+    public void LayerZeroRoutesBetweenClustersAcrossConstructionSeeds(int dimensions)
+    {
+        var random = new Random(991);
+        float[] Noise() => Enumerable.Range(0, dimensions).Select(_ => 2 * random.NextSingle() - 1).ToArray();
+        var centers = Enumerable.Range(0, 1000).Select(_ => Noise()).ToArray();
+        float[] Sample()
+        {
+            var center = centers[random.Next(centers.Length)];
+            return Noise().Select((v, i) => center[i] + 0.85f * v).ToArray();
+        }
+
+        var rows = Enumerable.Range(0, 6000).Select(_ => Sample()).ToArray();
+        var typical = Enumerable.Range(0, 32).Select(_ => Sample()).ToArray();
+        // Queries between clusters exercise routing even when a narrow beam already
+        // retrieves every true neighbor for a query near a cluster center.
+        var boundaries = Enumerable.Range(0, 32).Select(_ =>
+        {
+            var a = Sample();
+            var b = Sample();
+            var noise = Noise();
+            return a.Select((v, i) => (v + b[i]) / 2 + 12 * noise[i]).ToArray();
+        }).ToArray();
+        var queries = typical.Concat(boundaries).ToArray();
+        var truth = queries.Select(q => rows.Select((v, i) => (i, score: SimilaritySearch.CosineSimilarity(q, v)))
+            .OrderByDescending(x => x.score).Take(10).Select(x => x.i).ToHashSet()).ToArray();
+        foreach (int seed in new[] { 17, 83, 822 })
+        {
+            var graph = new HnswGraph(30, 200, cosine: true, seed: seed);
+            for (int i = 0; i < rows.Length; i++) graph.Insert(rows[i], i);
+            int Hits(int i, int beam) => graph.Search(queries[i], 10, beam).Count(r => truth[i].Contains(r.NodeId));
+            int normal = Enumerable.Range(0, typical.Length).Sum(i => Hits(i, 200));
+            Assert.True(normal >= typical.Length * 10 * 0.90, $"Seed {seed}: {normal} typical hits");
+            int narrow = Enumerable.Range(typical.Length, boundaries.Length).Sum(i => Hits(i, 200));
+            int wide = Enumerable.Range(typical.Length, boundaries.Length).Sum(i => Hits(i, 800));
+            Assert.True(wide > narrow, $"Seed {seed}: {narrow} hits at 200, {wide} at 800");
+        }
+    }
+
+    [Fact]
+    public void DefaultBeamRetainsRoutesBetweenTightClusters()
+    {
+        const int dimensions = 384;
+        static float[] Uniform(Random random) =>
+            Enumerable.Range(0, dimensions).Select(_ => (float)(2 * random.NextDouble() - 1)).ToArray();
+        var centerRandom = new Random(1234);
+        var centers = Enumerable.Range(0, 200).Select(_ => Uniform(centerRandom)).ToArray();
+        float[] Sample(Random random)
+        {
+            var center = centers[random.Next(centers.Length)];
+            return Uniform(random).Select((v, i) => center[i] + 0.15f * v).ToArray();
+        }
+        var dataRandom = new Random(7);
+        var queryRandom = new Random(99);
+        var rows = Enumerable.Range(0, 20000).Select(_ => Sample(dataRandom)).ToArray();
+        var queries = Enumerable.Range(0, 64).Select(_ => Sample(queryRandom)).ToArray();
+        var expected = queries.Select(q => rows.Select((v, i) => (i, score: SimilaritySearch.CosineSimilarity(q, v)))
+            .OrderByDescending(x => x.score).Take(10).Select(x => x.i).ToHashSet()).ToArray();
+        foreach (int seed in new[] { 17, 83, 822 })
+        {
+            var graph = new HnswGraph(30, 200, cosine: true, seed: seed);
+            for (int i = 0; i < rows.Length; i++) graph.Insert(rows[i], i);
+            int hits = queries.Select((q, i) => graph.Search(q, 10, 200).Count(r => expected[i].Contains(r.NodeId))).Sum();
+            Assert.True(hits >= queries.Length * 10 * 0.95, $"Seed {seed}: {hits} default-beam hits");
+        }
+    }
+
     [Fact]
     public void LayerKeepsClosestCandidatesWhenTheBeamIsFull()
     {
