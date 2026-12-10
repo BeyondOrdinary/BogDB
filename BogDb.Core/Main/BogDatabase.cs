@@ -1226,7 +1226,7 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
 
         void RemoveDirection(IReadOnlyList<AdjacencyEntry> rows, bool source)
         {
-            // Once earlier parallel edges have been deleted, each WAL record addresses ordinal zero.
+            // Once earlier parallel edges have been deleted, each graph-log deletion addresses ordinal zero.
             // Normal inserts append in physical order. A legacy swap-remove can disturb that order.
             if (_graphLog?.IsEnabled == true)
                 for (int i = 1; i < rows.Count; i++)
