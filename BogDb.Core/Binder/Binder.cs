@@ -1016,46 +1016,25 @@ public class Binder
             {
                 var orientedSrc = direction == ArrowDirection.LEFT ? connection.DstTableName : connection.SrcTableName;
                 var orientedDst = direction == ArrowDirection.LEFT ? connection.SrcTableName : connection.DstTableName;
+                AddIfLabelsAllow(new QueryRelConnection(tableName, orientedSrc, orientedDst));
 
-                if (!isRecursive &&
-                    srcNode.TableNames.Count > 0 &&
-                    !srcNode.TableNames.Contains(orientedSrc, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (!isRecursive &&
-                    dstNode.TableNames.Count > 0 &&
-                    !dstNode.TableNames.Contains(orientedDst, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var candidate = new QueryRelConnection(tableName, orientedSrc, orientedDst);
-                if (seen.Add(candidate))
-                    allowed.Add(candidate);
-
-                if (direction != ArrowDirection.BOTH)
-                    continue;
-
-                var reverseCandidate = new QueryRelConnection(tableName, connection.DstTableName, connection.SrcTableName);
-                if (!isRecursive &&
-                    srcNode.TableNames.Count > 0 &&
-                    !srcNode.TableNames.Contains(reverseCandidate.SrcTableName, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (!isRecursive &&
-                    dstNode.TableNames.Count > 0 &&
-                    !dstNode.TableNames.Contains(reverseCandidate.DstTableName, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (seen.Add(reverseCandidate))
-                    allowed.Add(reverseCandidate);
+                // An undirected pattern also crosses the connection backwards. Check that orientation
+                // on its own: the node labels may admit it when they rule out the forward one.
+                if (direction == ArrowDirection.BOTH)
+                    AddIfLabelsAllow(new QueryRelConnection(tableName, connection.DstTableName, connection.SrcTableName));
             }
+        }
+
+        void AddIfLabelsAllow(QueryRelConnection candidate)
+        {
+            if (!isRecursive && srcNode.TableNames.Count > 0 &&
+                !srcNode.TableNames.Contains(candidate.SrcTableName, StringComparer.OrdinalIgnoreCase))
+                return;
+            if (!isRecursive && dstNode.TableNames.Count > 0 &&
+                !dstNode.TableNames.Contains(candidate.DstTableName, StringComparer.OrdinalIgnoreCase))
+                return;
+            if (seen.Add(candidate))
+                allowed.Add(candidate);
         }
 
         return allowed;
