@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- HNSW selects diverse neighbors on the bottom layer to improve routing between vector clusters. Previously saved vector graphs rebuild from table rows on reopen.
+
 - Missing fields in map and struct expressions now raise an error. A present field with a null value still returns null.
 - In a `UNION` branch or correlated `CALL { ... }`, functions with undeclared columns require an explicit yield list such as `YIELD id, name`. Functions that declare their columns still support `YIELD *` there.
 - Procedure calls accept `YIELD *` in a query pipeline and `WHERE` after a yield list, including aliased columns.

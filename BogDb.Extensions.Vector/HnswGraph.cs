@@ -102,7 +102,7 @@ internal sealed class HnswGraph
         {
             var candidates = SearchLayer(vector, ep, _efConstruction, lc);
             var capacity = lc == 0 ? _Mmax0 : _M;
-            var neighbors = SelectLinks(candidates, capacity, lc);
+            var neighbors = SelectLinks(candidates, _M, keepPruned: lc > 0);
             node.SetNeighbors(lc, neighbors);
             foreach (var neighbor in neighbors)
             {
@@ -111,11 +111,11 @@ internal sealed class HnswGraph
                 var links = _nodes[neighbor.NodeId].GetNeighbors(lc);
                 var link = new SearchCandidate(id, neighbor.Distance);
                 int position = ~links.BinarySearch(link, SearchCandidate.ByDistance);
-                if (lc == 0 && position >= capacity) continue;
                 links.Insert(position, link);
                 if (links.Count <= capacity) continue;
-                if (lc == 0) links.RemoveAt(capacity);
-                else _nodes[neighbor.NodeId].SetNeighbors(lc, SelectLinks(links, capacity, lc));
+                // Layer zero admits reciprocal links up to 2M. Shrinking to M leaves
+                // room for later insertions without rerunning the heuristic on each one.
+                _nodes[neighbor.NodeId].SetNeighbors(lc, SelectLinks(links, _M, keepPruned: lc > 0));
             }
             ep = neighbors[0].NodeId;
         }
@@ -391,14 +391,14 @@ internal sealed class HnswGraph
         return retained.UnorderedItems.Select(item => item.Priority).ToList();
     }
 
-    // Upper layers navigate between regions. Keep a farther link when a nearer selected
+    // Keep a farther link when a nearer selected
     // neighbor cannot reach its candidate more cheaply (SELECT-NEIGHBORS-HEURISTIC).
-    private List<SearchCandidate> SelectLinks(List<SearchCandidate> candidates, int capacity, int layer)
+    private List<SearchCandidate> SelectLinks(List<SearchCandidate> candidates, int capacity, bool keepPruned)
     {
         candidates.Sort(SearchCandidate.ByDistance);
-        if (layer == 0 || candidates.Count <= capacity) return candidates.Take(capacity).ToList();
+        if (keepPruned && candidates.Count <= capacity) return candidates;
         var selected = new List<SearchCandidate>(capacity);
-        var skipped = new List<SearchCandidate>();
+        var skipped = keepPruned ? new List<SearchCandidate>() : null;
         foreach (var candidate in candidates)
         {
             var node = _nodes[candidate.NodeId];
@@ -412,11 +412,11 @@ internal sealed class HnswGraph
                 }
             }
             if (covered)
-                skipped.Add(candidate);
+                skipped?.Add(candidate);
             else selected.Add(candidate);
             if (selected.Count == capacity) break;
         }
-        selected.AddRange(skipped.Take(capacity - selected.Count));
+        if (skipped != null) selected.AddRange(skipped.Take(capacity - selected.Count));
         selected.Sort(SearchCandidate.ByDistance);
         return selected;
     }

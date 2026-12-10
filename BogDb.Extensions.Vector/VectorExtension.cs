@@ -352,7 +352,7 @@ namespace BogDb.Extensions.Vector
             }
         }
 
-        private const int GraphFileVersion = 3;
+        private const int GraphFileVersion = 4;
 
         /// <summary>
         /// Persists every fresh (fingerprint-current) HNSW graph to disk at checkpoint, each stamped with the
