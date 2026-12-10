@@ -143,9 +143,10 @@ public class UtilityGdsExportFunctionTests
         using var connection = new BogConnection(outer);
         using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
         var scalar = new P1010FunctionCategoryTests();
+        // The outer database has no tables, so node 1 names no node and its degree is null.
         Action[] cases = [GraphDensity_IsolatedGraph_ReturnsZeroOrPositive, NodeDegree_ValidNode_ReturnsNonNegative,
             HasPath_SameNode_ReturnsTrue, HasPath_UnreachableNode_ReturnsFalse, KHopCount_NoNeighbors_ReturnsZero,
-            scalar.NodeDegree_ReturnsNonNegativeLong, scalar.HasPath_StubReturnsBool, scalar.GraphDensity_ReturnsDouble];
+            () => Assert.Null(Invoke("node_degree", 1L)), scalar.HasPath_StubReturnsBool, scalar.GraphDensity_ReturnsDouble];
         var random = new Random(seed);
         for (int i = 0; i < 4; i++)
         {

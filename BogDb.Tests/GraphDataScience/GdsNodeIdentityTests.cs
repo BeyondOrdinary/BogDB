@@ -107,6 +107,81 @@ public class GdsNodeIdentityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void RollbackInvalidatesOnlyTheOffsetsItReleases(bool fileBacked)
+    {
+        var path = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            using (var db = fileBacked ? BogDatabase.Open(path) : BogDatabase.CreateInMemory())
+            using (var c = new BogConnection(db))
+            {
+                c.Query("CREATE NODE TABLE D(id INT64 PRIMARY KEY)").ThrowIfFailed();
+                c.Query("CREATE REL TABLE L(FROM D TO D)").ThrowIfFailed();
+                c.Query("CREATE (:D {id:1}), (:D {id:2})").ThrowIfFailed();
+                c.Query("MATCH (a:D {id:1}), (b:D {id:2}) CREATE (a)-[:L]->(b)").ThrowIfFailed();
+                var kept = c.GetGdsNodeId("D", 1L)!.Value;
+
+                // No ID was issued for the rolled-back row, so the layout is unchanged.
+                c.BeginWriteTransaction();
+                c.Query("CREATE (:D {id:9})").ThrowIfFailed();
+                c.Rollback();
+                Assert.Equal(kept, c.GetGdsNodeId("D", 1L));
+
+                // An ID issued inside the transaction is invalidated; earlier rows keep theirs.
+                c.BeginWriteTransaction();
+                c.Query("CREATE (:D {id:3})").ThrowIfFailed();
+                var abandoned = c.GetGdsNodeId("D", 3L)!.Value;
+                c.Rollback();
+                c.Query("CREATE (:D {id:4})").ThrowIfFailed();
+                var reused = c.GetGdsNodeId("D", 4L)!.Value;
+                Assert.Equal(abandoned.Offset, reused.Offset);
+                Assert.NotEqual(abandoned, reused);
+                Assert.Null(c.GetGdsNodeKey(abandoned));
+                Assert.Equal(new GdsNodeKey("D", 1L), c.GetGdsNodeKey(kept));
+                Assert.Equal(new GdsNodeKey("D", 4L), c.GetGdsNodeKey(reused));
+                Assert.Equal(1L, c.Query($"RETURN node_degree('{kept}')").ThrowIfFailed().Single().GetInt64(0));
+                Assert.Single(c.Query($"CALL k_hop('{kept}', 1) RETURN *").ThrowIfFailed());
+                var current = c.GetGdsNodeId("D", 1L)!.Value;
+                Assert.Equal(new GdsNodeKey("D", 1L), c.GetGdsNodeKey(current));
+                Assert.False(c.Query($"CALL k_hop('{abandoned}', 1) RETURN *").IsSuccess);
+            }
+        }
+        finally
+        {
+            Directory.Delete(path, true);
+        }
+    }
+
+    [Fact]
+    public void CountFunctionsReturnNullForIdsThatNameNoNode()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        c.Query("CREATE NODE TABLE D(id INT64 PRIMARY KEY)").ThrowIfFailed();
+        c.Query("CREATE REL TABLE L(FROM D TO D)").ThrowIfFailed();
+        c.Query("CREATE (:D {id:1}), (:D {id:2}), (:D {id:3})").ThrowIfFailed();
+        c.Query("MATCH (a:D {id:1}), (b:D {id:2}) CREATE (a)-[:L]->(b)").ThrowIfFailed();
+        var one = c.GetGdsNodeId("D", 1L)!.Value;
+        var lone = c.GetGdsNodeId("D", 3L)!.Value;
+        c.BeginWriteTransaction();
+        c.Query("CREATE (:D {id:4})").ThrowIfFailed();
+        var stale = c.GetGdsNodeId("D", 4L)!.Value;
+        c.Rollback();
+        c.Query("MATCH (d:D {id:2}) DETACH DELETE d").ThrowIfFailed();
+        object? Value(string query) => c.Query(query).ThrowIfFailed().Single().GetValue(0) is var v && v is not DBNull ? v : null;
+
+        Assert.Equal(0L, Convert.ToInt64(Value($"RETURN node_degree('{lone}')")));
+        Assert.Equal(0L, Convert.ToInt64(Value($"RETURN k_hop_count('{lone}', 1)")));
+        Assert.Equal(false, Value($"RETURN has_path('{one}', '{lone}')"));
+        Assert.Null(Value($"RETURN node_degree('{stale}')"));
+        Assert.Null(Value($"RETURN k_hop_count('{stale}', 1)"));
+        Assert.Null(Value($"RETURN node_degree('{new NodeId(1)}')"));
+        Assert.Null(Value($"RETURN k_hop_count('{new NodeId(1)}', 1)"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ReopenAfterCheckpointOrWalReplayRejectsPriorOffsets(bool replay)
     {
         var path = Directory.CreateTempSubdirectory().FullName;

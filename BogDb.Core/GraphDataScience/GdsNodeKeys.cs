@@ -22,7 +22,7 @@ internal static class GdsNodeKeys
     }
 
     internal static bool Matches(BogDatabase db, NodeTableData table, uint id, uint ordinal, NodeId input)
-        => (input.TableId == id && input.Layout == table.GdsLayout) ||
+        => (input.TableId == id && table.IsLiveGdsLayout(input.Layout, input.Offset)) ||
            (input.Layout == Guid.Empty && input.TableId == ordinal &&
             table.AcceptLegacyGdsOffsets && !db.Catalog.NodeOrdinalsChanged);
 
@@ -32,7 +32,7 @@ internal static class GdsNodeKeys
         {
             using var guard = table.GdsRowLock.EnterScope();
             if (Matches(db, table, id, ordinal, input))
-                return NodeId.InLayout(input.Offset, id, table.GdsLayout);
+                return input.Offset <= int.MaxValue ? table.IssueGdsId((long)input.Offset, id) : null;
         }
         return null;
     }
@@ -53,7 +53,7 @@ internal static class GdsNodeKeys
                 if (!table.TryGetByOffset(tx, offset, out _, out var props) || props == null ||
                     !props.TryGetValue(property, out var value) || !StructuralValueComparer.AreEqual(value, key.PrimaryKey)) continue;
                 if (result.HasValue) throw new InvalidOperationException($"Ambiguous primary key in table '{name}'.");
-                result = NodeId.InLayout((ulong)offset, tableId, table.GdsLayout);
+                result = table.IssueGdsId(offset, tableId);
             }
             return result;
         }

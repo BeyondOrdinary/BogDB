@@ -65,10 +65,60 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     internal Guid GdsLayout { get; private set; }
     internal bool AcceptLegacyGdsOffsets { get; private set; } = true;
 
+    // A rollback releases only the offsets at the tail it trims. Layouts it retires stay valid
+    // below the first released offset, so IDs for untouched rows keep resolving.
+    private const int MaxRetiredGdsLayouts = 16;
+    private readonly List<(Guid Layout, int ValidBelow)> _retiredGdsLayouts = new();
+    private int _gdsIssuedEnd;
+
     internal void ScopeGdsOffsets(bool allowLegacy)
     {
         GdsLayout = Guid.NewGuid();
         AcceptLegacyGdsOffsets = allowLegacy;
+        _retiredGdsLayouts.Clear();
+        _gdsIssuedEnd = 0;
+    }
+
+    /// <summary>Issues the ID for a row in the current layout. Call under <see cref="GdsRowLock"/>.</summary>
+    internal GraphDataScience.NodeId IssueGdsId(long offset, uint tableId)
+    {
+        _gdsIssuedEnd = (int)Math.Max(_gdsIssuedEnd, offset + 1);
+        return GraphDataScience.NodeId.InLayout((ulong)offset, tableId, GdsLayout);
+    }
+
+    /// <summary>
+    /// True when an ID in <paramref name="layout"/> still names the row it was issued for.
+    /// Call under <see cref="GdsRowLock"/>.
+    /// </summary>
+    internal bool IsLiveGdsLayout(Guid layout, ulong offset)
+    {
+        if (layout == GdsLayout) return true;
+        foreach (var (retired, validBelow) in _retiredGdsLayouts)
+            if (retired == layout) return offset < (ulong)validBelow;
+        return false;
+    }
+
+    internal IReadOnlyList<(Guid Layout, int ValidBelow)> RetiredGdsLayouts => _retiredGdsLayouts;
+
+    private void ReleaseGdsOffsetsFrom(int firstReleased)
+    {
+        // Hand-written table:offset strings are not tracked, so stop accepting them.
+        AcceptLegacyGdsOffsets = false;
+        for (int i = _retiredGdsLayouts.Count - 1; i >= 0; i--)
+        {
+            var (layout, validBelow) = _retiredGdsLayouts[i];
+            if (firstReleased >= validBelow) continue;
+            if (firstReleased == 0) _retiredGdsLayouts.RemoveAt(i);
+            else _retiredGdsLayouts[i] = (layout, firstReleased);
+        }
+        if (firstReleased >= _gdsIssuedEnd) return;
+        if (firstReleased > 0)
+        {
+            if (_retiredGdsLayouts.Count == MaxRetiredGdsLayouts) _retiredGdsLayouts.RemoveAt(0);
+            _retiredGdsLayouts.Add((GdsLayout, firstReleased));
+        }
+        GdsLayout = Guid.NewGuid();
+        _gdsIssuedEnd = 0;
     }
 
     public NodeTableData()
@@ -735,7 +785,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (newCount == _rowVersions.Count)
             return;
 
-        ScopeGdsOffsets(allowLegacy: false);
+        ReleaseGdsOffsetsFrom(newCount);
         _compatibilityRows.TrimTail(newCount, (id, offset) =>
         {
             _rowKeyIndex.Remove(id);
