@@ -139,15 +139,8 @@ internal static class GdsCallArguments
             return new NodeId((ulong)offset);
 
         var text = TypeCoercionHelper.ToBogDbString(value) ?? string.Empty;
-        if (ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var plain))
-            return new NodeId(plain);
+        if (NodeId.TryParse(text, out var id)) return id;
 
-        var parts = text.Split(':');
-        if (parts.Length == 2 &&
-            uint.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var table) &&
-            ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var tableOffset))
-            return new NodeId(tableOffset, table);
-
-        throw new InvalidOperationException($"Invalid source node '{text}': expected an offset or 'table:offset'.");
+        throw new InvalidOperationException($"Invalid source node '{text}': expected a node ID or offset.");
     }
 }

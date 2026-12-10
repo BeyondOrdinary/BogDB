@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- HNSW selects diverse neighbors on the bottom layer to improve routing between vector clusters. Previously saved vector graphs rebuild from table rows on reopen.
 - Single-row writes avoid clearing populated columns before replacing them and avoid materializing every embedding in a chunk to refresh its statistics.
 
 - Missing fields in map and struct expressions now raise an error. A present field with a null value still returns null.
@@ -21,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BogDatabase.CheckpointStatus` reports whether a checkpoint is pending, the message from the last failed checkpoint and the time of the last successful one on this handle. A database reopened with committed WAL still to checkpoint starts as pending.
 
 ### Changed
+
+- Graph algorithm IDs use catalog table IDs and detect stale row layouts. File-backed IDs include a layout token. Resolve the table and primary key again after reopening.
 
 - Node deletion visits incident relationship rows through the adjacency indexes and resolves relationship table directions once per statement.
 

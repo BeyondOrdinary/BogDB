@@ -55,7 +55,7 @@ public sealed class DeltaSteppingSsspAlgorithm : GdsAlgorithm
         var idx = new Dictionary<NodeId, int>(n);
         for (int i = 0; i < n; i++) idx[nl[i]] = i;
 
-        var src = options.SourceNode ?? nl[0];
+        var src = ResolveSource(options.SourceNode) ?? nl[0];
         if (!idx.TryGetValue(src, out int si)) si = 0;
 
         // ── Choose Δ ──────────────────────────────────────────────────────────
@@ -230,8 +230,8 @@ public sealed class ParallelKHopAlgorithm : GdsAlgorithm
     public override void Execute(GdsCallOptions options)
     {
         int maxHops = options.MaxHops == int.MaxValue ? 3 : options.MaxHops;
-        var seeds   = options.SourceNode.HasValue
-            ? (IReadOnlyList<NodeId>)new[] { options.SourceNode.Value }
+        var seeds   = ResolveSource(options.SourceNode) is { } seed
+            ? (IReadOnlyList<NodeId>)new[] { seed }
             : Graph.AllNodes().ToArray();
         string dir  = options.Direction;
 
@@ -318,8 +318,8 @@ public sealed class ParallelVariableLengthPathAlgorithm : GdsAlgorithm
     public override void Execute(GdsCallOptions options)
     {
         int maxHops = options.MaxHops == int.MaxValue ? 3 : options.MaxHops;
-        var seeds   = options.SourceNode.HasValue
-            ? (IReadOnlyList<NodeId>)new[] { options.SourceNode.Value }
+        var seeds   = ResolveSource(options.SourceNode) is { } seed
+            ? (IReadOnlyList<NodeId>)new[] { seed }
             : Graph.AllNodes().ToArray();
         string dir  = options.Direction;
 

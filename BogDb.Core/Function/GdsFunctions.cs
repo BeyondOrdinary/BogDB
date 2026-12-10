@@ -77,7 +77,7 @@ public static class GdsFunctions
         {
             if (args.Length == 0 || args[0] == null) return null;
             var nid = ParseNodeId(args[0]);
-            if (nid == null) return null;
+            if (nid == null) return NodeId.TryParse(args[0]?.ToString(), out _) ? 0L : null;
             var dir = args.Length > 1 ? (args[1]?.ToString() ?? "out").ToLowerInvariant() : "out";
             if (_db == null) return 0L;
 
@@ -233,20 +233,9 @@ public static class GdsFunctions
 
     internal static NodeId? ParseNodeId(object? value)
     {
-        if (value == null) return null;
-        if (value is long l)  return new NodeId((ulong)l, 0);
-        if (value is int i)   return new NodeId((ulong)i, 0);
-        if (value is NodeId n) return n;
-        if (value is string s)
-        {
-            var colon = s.IndexOf(':');
-            if (colon > 0 &&
-                uint.TryParse(s[..colon], out var tid) &&
-                ulong.TryParse(s[(colon+1)..], out var off))
-                return new NodeId(off, tid);
-            if (ulong.TryParse(s, out var off2))
-                return new NodeId(off2, 0);
-        }
-        return null;
+        NodeId id;
+        if (value is NodeId typed) id = typed;
+        else if (!NodeId.TryParse(value?.ToString(), out id)) return null;
+        return _db == null ? id : GdsNodeKeys.ResolveInput(_db, _db.GetReadSnapshot(), id);
     }
 }

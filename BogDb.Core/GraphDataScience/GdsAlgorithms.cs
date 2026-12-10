@@ -169,7 +169,7 @@ public sealed class SsspAlgorithm : GdsAlgorithm
         var nodes = Graph.AllNodes().ToList();
         if (nodes.Count == 0) return;
 
-        var source = options.SourceNode ?? nodes[0];
+        var source = ResolveSource(options.SourceNode) ?? nodes[0];
         if (!nodes.Contains(source)) return;
         bool weighted = Graph.WeightProperty != null;
 
@@ -219,22 +219,24 @@ public sealed class SsspAlgorithm : GdsAlgorithm
     private void RunDijkstra(NodeId source, Dictionary<NodeId, double> dist, GdsCallOptions opts)
     {
         // Simple priority queue via SortedSet
-        var pq = new SortedSet<(double d, ulong off, uint tid)>(
-            Comparer<(double, ulong, uint)>.Create((a, b) =>
+        var pq = new SortedSet<(double d, NodeId node)>(
+            Comparer<(double, NodeId)>.Create((a, b) =>
             {
                 int c = a.Item1.CompareTo(b.Item1);
                 if (c != 0) return c;
-                c = a.Item2.CompareTo(b.Item2);
-                return c != 0 ? c : a.Item3.CompareTo(b.Item3);
+                c = a.Item2.Offset.CompareTo(b.Item2.Offset);
+                if (c != 0) return c;
+                c = a.Item2.TableId.CompareTo(b.Item2.TableId);
+                return c != 0 ? c : a.Item2.Layout.CompareTo(b.Item2.Layout);
             }));
-        pq.Add((0.0, source.Offset, source.TableId));
+        pq.Add((0.0, source));
         int maxHops = opts.MaxHops == int.MaxValue ? int.MaxValue : opts.MaxHops;
 
         while (pq.Count > 0)
         {
-            var (curD, off, tid) = pq.Min;
+            var (curD, cur) = pq.Min;
             pq.Remove(pq.Min);
-            var cur = new NodeId(off, tid);
+
 
             if (curD > dist[cur]) continue;
             if ((int)curD >= maxHops) continue;
@@ -246,7 +248,7 @@ public sealed class SsspAlgorithm : GdsAlgorithm
                 if (newDist < dist[nbr])
                 {
                     dist[nbr] = newDist;
-                    pq.Add((newDist, nbr.Offset, nbr.TableId));
+                    pq.Add((newDist, nbr));
                 }
             }
         }
@@ -281,8 +283,8 @@ public sealed class KHopAlgorithm : GdsAlgorithm
     public override void Execute(GdsCallOptions options)
     {
         int maxHops = options.MaxHops == int.MaxValue ? 3 : options.MaxHops;
-        var seeds   = options.SourceNode.HasValue
-            ? (IEnumerable<NodeId>)new[] { options.SourceNode.Value }
+        var seeds   = ResolveSource(options.SourceNode) is { } seed
+            ? (IEnumerable<NodeId>)new[] { seed }
             : Graph.AllNodes();
 
         uint resultOffset = 0;
@@ -355,8 +357,8 @@ public sealed class VariableLengthPathAlgorithm : GdsAlgorithm
     public override void Execute(GdsCallOptions options)
     {
         int maxHops = options.MaxHops == int.MaxValue ? 3 : options.MaxHops;
-        var seeds   = options.SourceNode.HasValue
-            ? new[] { options.SourceNode.Value }
+        var seeds   = ResolveSource(options.SourceNode) is { } seed
+            ? new[] { seed }
             : Graph.AllNodes().ToArray();
 
         uint resultOffset = 0;
