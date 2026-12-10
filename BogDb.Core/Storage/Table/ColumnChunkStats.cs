@@ -34,6 +34,13 @@ public sealed class ColumnChunkStats
             Update(value);
     }
 
+    internal void SetSummary(long nulls, object? min, object? max)
+    {
+        NullCount = nulls;
+        MinValue = min;
+        MaxValue = max;
+    }
+
     private static int Compare(object left, object right)
     {
         if (left is IComparable cmp)

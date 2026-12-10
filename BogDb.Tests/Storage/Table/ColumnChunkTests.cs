@@ -8,6 +8,51 @@ namespace BogDb.Tests.Storage.Table;
 public class ColumnChunkTests
 {
     [Fact]
+    public void UpdatingOneListKeepsSummaryWithoutMaterializingEveryNeighbor()
+    {
+        var chunk = new ColumnChunk(0, 512);
+        var values = Enumerable.Range(0, 128).Cast<object?>().ToArray();
+        for (int i = 0; i < 512; i++) chunk.Append(values);
+        var metadata = chunk.Metadata;
+        var stats = chunk.Stats;
+        chunk.Update(0, null);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        chunk.Update(1, null);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 32 * 1024, $"A one-row update allocated {allocated} bytes");
+        Assert.Equal(512, metadata.NumValues);
+        Assert.Equal(2, metadata.NullCount);
+        Assert.Equal(2, stats.NullCount);
+        foreach (var extreme in new[] { stats.MinValue, stats.MaxValue, metadata.MinValue, metadata.MaxValue })
+            Assert.Equal(values, Assert.IsType<List<object?>>(extreme).ToArray());
+        chunk.Update(0, Array.Empty<object?>());
+        Assert.Empty(Assert.IsType<List<object?>>(stats.MinValue));
+        Assert.Equal(1, stats.NullCount);
+        chunk.Truncate(2);
+        chunk.Update(0, null);
+        Assert.Null(stats.MinValue);
+        Assert.Null(metadata.MaxValue);
+        Assert.Equal(2, metadata.NullCount);
+        chunk.Truncate(0);
+        Assert.Equal(0, metadata.NumValues);
+        Assert.Equal(0, stats.NullCount);
+    }
+
+    [Fact]
+    public void OverwritingARowClearsOmittedPropertiesInBothMirrors()
+    {
+        var columns = new Dictionary<string, List<object?>>(StringComparer.OrdinalIgnoreCase);
+        var stores = new Dictionary<string, Column>(StringComparer.OrdinalIgnoreCase);
+        var mirror = new CompatibilityColumnMirror(columns, stores);
+        mirror.AppendRow(1, new() { ["name"] = "old", ["rank"] = 3L });
+        mirror.OverwriteRow(0, 1, new() { ["NAME"] = "new" });
+        Assert.Equal("new", columns["name"][0]);
+        Assert.Equal("new", stores["name"].Lookup(0));
+        Assert.Null(columns["rank"][0]);
+        Assert.Null(stores["rank"].Lookup(0));
+    }
+
+    [Fact]
     public void Column_AppendsAcrossChunks_AndUpdatesMetadata()
     {
         var col = new Column("age", chunkCapacity: 2);

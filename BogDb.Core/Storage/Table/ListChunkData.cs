@@ -84,6 +84,12 @@ public sealed class ListChunkData
         return result;
     }
 
+    internal (int Nulls, List<object?>? First) GetListSummary()
+    {
+        var first = _isNull.IndexOf(false);
+        return (_isNull.Count(value => value), first < 0 ? null : Lookup(first));
+    }
+
     public IEnumerable<List<object?>?> Scan(int offsetInChunk, int numValues)
     {
         var end = Math.Min(offsetInChunk + numValues, _entries.Count);

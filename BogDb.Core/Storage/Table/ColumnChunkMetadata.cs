@@ -57,6 +57,14 @@ public sealed class ColumnChunkMetadata
         }
     }
 
+    internal void SetSummary(long numValues, long nulls, object? min, object? max)
+    {
+        NumValues = numValues;
+        NullCount = nulls;
+        MinValue = min;
+        MaxValue = max;
+    }
+
     private static int Compare(object left, object right)
     {
         if (left is IComparable cmp)
