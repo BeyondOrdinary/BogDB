@@ -63,10 +63,10 @@ internal sealed class CompatibilityColumnMirror
 
     public void OverwriteRow(int rowIndex, int rowCount, Dictionary<string, object> properties)
     {
-        foreach (var column in _columns.Values)
-            column[rowIndex] = null;
-        foreach (var columnStore in _columnStores.Values)
-            columnStore.Update(rowIndex, null);
+        foreach (var (name, column) in _columns)
+            if (!properties.ContainsKey(name)) column[rowIndex] = null;
+        foreach (var (name, store) in _columnStores)
+            if (!properties.ContainsKey(name)) store.Update(rowIndex, null);
 
         ApplyValues(rowIndex, rowCount, properties);
     }

@@ -242,6 +242,22 @@ public sealed class ColumnChunk
 
     private void RecomputeStats()
     {
+        if (_mode == StorageMode.ListEntries)
+        {
+            // Lookup materializes a List<object?>. All non-null lists compare equally
+            // in chunk statistics, so the first one supplies both extrema.
+            var (nulls, first) = _listData!.GetListSummary();
+            Metadata.SetSummary(Count, nulls, first, first);
+            Stats.SetSummary(nulls, first, first);
+            return;
+        }
+        if (_mode == StorageMode.Generic)
+        {
+            var values = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_values);
+            Metadata.Recompute(values);
+            Stats.Recompute(values);
+            return;
+        }
         var snapshot = new object?[Count];
         for (var i = 0; i < Count; i++)
             snapshot[i] = Lookup(i);

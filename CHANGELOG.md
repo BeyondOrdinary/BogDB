@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Single-row writes avoid clearing populated columns before replacing them and avoid materializing every embedding in a chunk to refresh its statistics.
+
 - Missing fields in map and struct expressions now raise an error. A present field with a null value still returns null.
 - In a `UNION` branch or correlated `CALL { ... }`, functions with undeclared columns require an explicit yield list such as `YIELD id, name`. Functions that declare their columns still support `YIELD *` there.
 - Procedure calls accept `YIELD *` in a query pipeline and `WHERE` after a yield list, including aliased columns.
