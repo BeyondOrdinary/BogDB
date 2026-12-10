@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Rolling back inserts invalidates graph algorithm node IDs only for the rows it released. IDs for other rows in the table keep resolving, and cached results such as `pagerank_score` stay readable through them. `node_degree` and `k_hop_count` return null for an ID that names no visible node, instead of 0, including a `k_hop_count` cached before the node was deleted.
+- HNSW keeps up to 2M diverse links per node on the bottom layer and prunes a list once it grows 25% past that. This restores recall on data without cluster structure, which fell when the bottom layer kept M links, and keeps the clustered-data improvement.
 - HNSW selects diverse neighbors on the bottom layer to improve routing between vector clusters. Previously saved vector graphs rebuild from table rows on reopen.
 - Single-row writes avoid clearing populated columns before replacing them and avoid materializing every embedding in a chunk to refresh its statistics.
 
