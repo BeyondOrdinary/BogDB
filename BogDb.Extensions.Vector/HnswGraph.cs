@@ -23,6 +23,9 @@ internal sealed class HnswGraph
 {
     private readonly int _M;           // max connections per layer > 0
     private readonly int _Mmax0;       // max connections at layer 0
+    // Kùzu lets a list grow 25% past its degree before shrinking it (DEFAULT_DEGREE_THRESHOLD_RATIO).
+    private const double LayerZeroShrinkRatio = 1.25;
+    private readonly int _layerZeroShrinkThreshold;
     private readonly int _efConstruction;
     private readonly double _mL;       // level multiplier = 1/ln(M)
     private readonly Func<float[], float[], double> _distanceFunc;
@@ -53,6 +56,7 @@ internal sealed class HnswGraph
         _cosine = cosine;
         _M = m;
         _Mmax0 = 2 * m;
+        _layerZeroShrinkThreshold = (int)Math.Ceiling(_Mmax0 * LayerZeroShrinkRatio);
         _efConstruction = efConstruction;
         _mL = 1.0 / Math.Log(m);
         _distanceFunc = distanceFunc ?? SimilaritySearch.SquaredDistance;
@@ -102,7 +106,7 @@ internal sealed class HnswGraph
         {
             var candidates = SearchLayer(vector, ep, _efConstruction, lc);
             var capacity = lc == 0 ? _Mmax0 : _M;
-            var neighbors = SelectLinks(candidates, _M, keepPruned: lc > 0);
+            var neighbors = SelectLinks(candidates, capacity, keepPruned: true);
             node.SetNeighbors(lc, neighbors);
             foreach (var neighbor in neighbors)
             {
@@ -112,10 +116,10 @@ internal sealed class HnswGraph
                 var link = new SearchCandidate(id, neighbor.Distance);
                 int position = ~links.BinarySearch(link, SearchCandidate.ByDistance);
                 links.Insert(position, link);
-                if (links.Count <= capacity) continue;
-                // Layer zero admits reciprocal links up to 2M. Shrinking to M leaves
-                // room for later insertions without rerunning the heuristic on each one.
-                _nodes[neighbor.NodeId].SetNeighbors(lc, SelectLinks(links, _M, keepPruned: lc > 0));
+                // A bottom-layer list may run past capacity before it is pruned back, so the
+                // heuristic runs once per several insertions rather than on every one.
+                if (links.Count <= (lc == 0 ? _layerZeroShrinkThreshold : capacity)) continue;
+                _nodes[neighbor.NodeId].SetNeighbors(lc, SelectLinks(links, capacity, keepPruned: true));
             }
             ep = neighbors[0].NodeId;
         }

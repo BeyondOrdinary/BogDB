@@ -45,7 +45,33 @@ public class HnswAccuracyTests
             Assert.True(normal >= typical.Length * 10 * 0.90, $"Seed {seed}: {normal} typical hits");
             int narrow = Enumerable.Range(typical.Length, boundaries.Length).Sum(i => Hits(i, 200));
             int wide = Enumerable.Range(typical.Length, boundaries.Length).Sum(i => Hits(i, 800));
-            Assert.True(wide > narrow, $"Seed {seed}: {narrow} hits at 200, {wide} at 800");
+            // A graph that traps the search scores the same below 100% at both beams. A narrow beam
+            // that already finds every neighbor leaves nothing to gain, but the wide beam must match it.
+            int all = boundaries.Length * 10;
+            Assert.True(wide > narrow || (narrow == all && wide == all), $"Seed {seed}: {narrow} of {all} hits at 200, {wide} at 800");
+        }
+    }
+
+    [Fact]
+    public void UniformDataKeepsADenseBottomLayer()
+    {
+        // Without structure to route through, recall depends on bottom-layer degree. Thirty
+        // links per node scored 84-86% at this beam; 2M links with diverse selection score 94%.
+        const int dimensions = 128;
+        static float[] Uniform(Random random) =>
+            Enumerable.Range(0, dimensions).Select(_ => (float)(2 * random.NextDouble() - 1)).ToArray();
+        var dataRandom = new Random(7);
+        var queryRandom = new Random(99);
+        var rows = Enumerable.Range(0, 5000).Select(_ => Uniform(dataRandom)).ToArray();
+        var queries = Enumerable.Range(0, 64).Select(_ => Uniform(queryRandom)).ToArray();
+        var expected = queries.Select(q => rows.Select((v, i) => (i, score: SimilaritySearch.CosineSimilarity(q, v)))
+            .OrderByDescending(x => x.score).Take(10).Select(x => x.i).ToHashSet()).ToArray();
+        foreach (int seed in new[] { 17, 83, 822 })
+        {
+            var graph = new HnswGraph(30, 200, cosine: true, seed: seed);
+            for (int i = 0; i < rows.Length; i++) graph.Insert(rows[i], i);
+            int hits = queries.Select((q, i) => graph.Search(q, 10, 50).Count(r => expected[i].Contains(r.NodeId))).Sum();
+            Assert.True(hits >= queries.Length * 10 * 0.90, $"Seed {seed}: {hits} hits at beam 50");
         }
     }
 
