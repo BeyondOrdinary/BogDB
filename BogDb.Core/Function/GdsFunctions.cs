@@ -47,6 +47,7 @@ public static class GdsFunctions
 
     [ThreadStatic] private static GdsResultCache? _results;
     internal static GdsResultCache? CurrentResults => _results;
+    internal static BogDatabase? CurrentDatabase => _db;
 
     internal static IDisposable EnterDatabaseContext(BogConnection connection)
     {
@@ -77,11 +78,12 @@ public static class GdsFunctions
         {
             if (args.Length == 0 || args[0] == null) return null;
             var nid = ParseNodeId(args[0]);
-            if (nid == null) return NodeId.TryParse(args[0]?.ToString(), out _) ? 0L : null;
+            if (nid == null) return null;
             var dir = args.Length > 1 ? (args[1]?.ToString() ?? "out").ToLowerInvariant() : "out";
             if (_db == null) return 0L;
 
             var graph = BuildGraph();
+            if (graph.GetNodeProperties(nid.Value) == null) return null;
             return dir switch
             {
                 "in"   => graph.InDegree(nid.Value),
@@ -169,7 +171,8 @@ public static class GdsFunctions
         {
             if (args.Length < 1 || args[0] == null) return 0L;
             var srcId = ParseNodeId(args[0]);
-            if (srcId == null) return 0L;
+            if (srcId == null) return IsNodeIdText(args[0]) ? null : 0L;
+            if (_db != null && !GdsNodeKeys.IsVisible(_db, _db.GetReadSnapshot(), srcId.Value)) return null;
 
             // Try scalar cache (populated if CALL k_hop() was run beforehand)
             var cached = PhysicalGdsCall.GetLastScalar("k_hop", srcId.Value);
@@ -230,6 +233,10 @@ public static class GdsFunctions
     }
 
     // ── Node ID parsing ───────────────────────────────────────────────────────
+
+    // An ID that parses but names no visible node (deleted, or stale after a reopen or rollback)
+    // makes the counting functions return null rather than a count of 0.
+    private static bool IsNodeIdText(object? value) => value is NodeId || NodeId.TryParse(value?.ToString(), out _);
 
     internal static NodeId? ParseNodeId(object? value)
     {

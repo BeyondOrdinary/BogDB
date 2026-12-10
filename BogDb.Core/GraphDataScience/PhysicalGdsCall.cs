@@ -153,12 +153,12 @@ public sealed class PhysicalGdsCall
     /// Returns null if the algorithm has not been run or the node has no result.
     /// </summary>
     public static object? GetLastScalar(string algorithmName, NodeId nodeId)
-        => Function.Gds.GdsFunctions.CurrentResults?.Get(algorithmName, nodeId);
+        => Function.Gds.GdsFunctions.CurrentResults?.Get(algorithmName, nodeId, Function.Gds.GdsFunctions.CurrentDatabase);
 
     /// <summary>Read a standalone operator's result after execution.</summary>
     public object? GetScalar(NodeId nodeId) =>
         _resultName != null && GdsNodeKeys.ResolveInput(_database, _tx, nodeId) is { } id
-            ? _results.Get(_resultName, id) : null;
+            ? _results.Get(_resultName, id, _database, _tx) : null;
 
     /// <summary>Clear results for the connection executing the current query.</summary>
     public static void ClearCache() => Function.Gds.GdsFunctions.CurrentResults?.Clear();
@@ -166,12 +166,29 @@ public sealed class PhysicalGdsCall
 
 internal sealed class GdsResultCache
 {
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<NodeId, object?>> _results =
+    // Results are keyed in the layouts current when they were computed. Layouts records, for each
+    // table, which one that was: a rollback since then may have moved the table to a newer layout.
+    private sealed record Run(Dictionary<NodeId, object?> Values, Dictionary<(uint Table, Guid Base), Guid> Layouts);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Run> _results =
         new(StringComparer.OrdinalIgnoreCase);
 
-    internal void Publish(string algorithm, Dictionary<NodeId, object?> values) => _results[algorithm] = values;
-    internal object? Get(string algorithm, NodeId node) => _results.TryGetValue(algorithm, out var values)
-        ? values.GetValueOrDefault(node) : null;
+    internal void Publish(string algorithm, Dictionary<NodeId, object?> values)
+    {
+        var layouts = new Dictionary<(uint, Guid), Guid>();
+        foreach (var node in values.Keys) layouts[(node.TableId, GdsLayoutState.BaseOf(node.Layout))] = node.Layout;
+        _results[algorithm] = new Run(values, layouts);
+    }
+
+    /// <summary>Reads a result for a node resolved to its table's current layout.</summary>
+    internal object? Get(string algorithm, NodeId node, BogDatabase? db = null, Transaction.Transaction? tx = null)
+    {
+        if (!_results.TryGetValue(algorithm, out var run)) return null;
+        if (run.Values.TryGetValue(node, out var value)) return value;
+        if (db == null || !run.Layouts.TryGetValue((node.TableId, GdsLayoutState.BaseOf(node.Layout)), out var computed) ||
+            computed == node.Layout || !GdsNodeKeys.SameRowIn(db, tx ?? db.GetReadSnapshot(), node, computed)) return null;
+        return run.Values.GetValueOrDefault(NodeId.InLayout(node.Offset, node.TableId, computed));
+    }
     internal void Clear() => _results.Clear();
 }
 

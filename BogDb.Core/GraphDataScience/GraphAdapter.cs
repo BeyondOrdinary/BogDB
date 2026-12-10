@@ -13,7 +13,8 @@ internal sealed class GraphAdapter : IGraph
     private readonly Dictionary<NodeId, List<GdsEdge>> _outAdj = new();
     private readonly Dictionary<NodeId, List<GdsEdge>> _inAdj = new();
 
-    private readonly HashSet<(uint Table, Guid Layout)> _layouts = new();
+    // Schemaless tables share a table ID, so a table's layouts are found by ID and base together.
+    private readonly Dictionary<uint, List<GdsLayoutState>> _layouts = new();
     private readonly Dictionary<uint, (uint Table, Guid Layout)> _legacyTables = new();
 
     public string? WeightProperty { get; }
@@ -30,15 +31,17 @@ internal sealed class GraphAdapter : IGraph
             var visible = new Dictionary<object, NodeId>();
             keys.Add(name, visible);
             using var guard = table.GdsRowLock.EnterScope();
+            var layouts = table.GdsLayouts;
             foreach (var row in table.EnumerateRowsWithOffsets(tx))
             {
-                var node = NodeId.InLayout((ulong)row.Offset, tableId, table.GdsLayout);
+                var node = table.IssueGdsId(row.Offset, tableId);
                 visible.Add(row.Id, node);
                 _properties.Add(node, row.Properties);
             }
-            _layouts.Add((tableId, table.GdsLayout));
+            if (!_layouts.TryGetValue(tableId, out var shared)) _layouts[tableId] = shared = new();
+            shared.Add(layouts);
             if (table.AcceptLegacyGdsOffsets && catalog?.NodeOrdinalsChanged != true)
-                _legacyTables[ordinal] = (tableId, table.GdsLayout);
+                _legacyTables[ordinal] = (tableId, layouts.Current);
         }
 
         foreach (var (name, table) in relTables)
@@ -79,7 +82,10 @@ internal sealed class GraphAdapter : IGraph
 
     internal NodeId? Resolve(NodeId input)
     {
-        if (_layouts.Contains((input.TableId, input.Layout))) return input;
+        if (_layouts.TryGetValue(input.TableId, out var tables))
+            foreach (var layouts in tables)
+                if (layouts.IsLive(input.Layout, input.Offset))
+                    return NodeId.InLayout(input.Offset, input.TableId, layouts.Current);
         if (input.Layout == Guid.Empty && _legacyTables.TryGetValue(input.TableId, out var table))
             return NodeId.InLayout(input.Offset, table.Table, table.Layout);
         return null;

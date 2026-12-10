@@ -62,13 +62,44 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
     private RowUndoReplayHandler UndoReplayHandler => _undoReplayHandler ??= new RowUndoReplayHandler(_rowVersions, _columnStores, this, _rowLock);
 
     internal System.Threading.Lock GdsRowLock => _rowLock;
-    internal Guid GdsLayout { get; private set; }
+    internal GraphDataScience.GdsLayoutState GdsLayouts { get; private set; } = GraphDataScience.GdsLayoutState.Plain;
+    internal Guid GdsLayout => GdsLayouts.Current;
     internal bool AcceptLegacyGdsOffsets { get; private set; } = true;
+
+    // A rollback releases only the offsets at the tail it trims, and it moves to a new layout only
+    // when an ID may name one of them. This is the end of the offsets any live ID may name; anyone
+    // can write a plain ID, so a table still on plain IDs counts every offset.
+    private long _gdsIssuedEnd = long.MaxValue;
 
     internal void ScopeGdsOffsets(bool allowLegacy)
     {
-        GdsLayout = Guid.NewGuid();
+        GdsLayouts = GraphDataScience.GdsLayoutState.Fresh();
         AcceptLegacyGdsOffsets = allowLegacy;
+        _gdsIssuedEnd = 0;
+    }
+
+    /// <summary>Issues the ID for a row in the current layout. Call under <see cref="GdsRowLock"/>.</summary>
+    internal GraphDataScience.NodeId IssueGdsId(long offset, uint tableId)
+    {
+        // Only an offset with a row slot can be released, so record no further than the slots.
+        _gdsIssuedEnd = Math.Max(_gdsIssuedEnd, Math.Min(offset + 1, (long)_rowVersions.Count));
+        return GraphDataScience.NodeId.InLayout((ulong)offset, tableId, GdsLayout);
+    }
+
+    /// <summary>
+    /// True when an ID in <paramref name="layout"/> still names the row it was issued for.
+    /// Call under <see cref="GdsRowLock"/>.
+    /// </summary>
+    internal bool IsLiveGdsLayout(Guid layout, ulong offset) => GdsLayouts.IsLive(layout, offset);
+
+    private void ReleaseGdsOffsetsFrom(int firstReleased)
+    {
+        // Hand-written table:offset strings are not tracked, so stop accepting them.
+        AcceptLegacyGdsOffsets = false;
+        if (firstReleased >= _gdsIssuedEnd) return;
+        GdsLayouts = GdsLayouts.Release(firstReleased);
+        // IDs from earlier layouts stay live below the released offsets.
+        _gdsIssuedEnd = firstReleased;
     }
 
     public NodeTableData()
@@ -735,7 +766,7 @@ internal class NodeTableData : IVersionedTransactionParticipant, IRowUndoReplayH
         if (newCount == _rowVersions.Count)
             return;
 
-        ScopeGdsOffsets(allowLegacy: false);
+        ReleaseGdsOffsetsFrom(newCount);
         _compatibilityRows.TrimTail(newCount, (id, offset) =>
         {
             _rowKeyIndex.Remove(id);
