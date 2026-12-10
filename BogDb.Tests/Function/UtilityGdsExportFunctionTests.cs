@@ -133,6 +133,32 @@ public class UtilityGdsExportFunctionTests
         return db;
     }
 
+    [Theory]
+    [InlineData(17)]
+    [InlineData(31)]
+    [InlineData(83)]
+    public void ScalarTestsRestoreTheCallingThreadsContext(int seed)
+    {
+        using var outer = BogDatabase.CreateInMemory();
+        using var connection = new BogConnection(outer);
+        using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
+        var scalar = new P1010FunctionCategoryTests();
+        Action[] cases = [GraphDensity_IsolatedGraph_ReturnsZeroOrPositive, NodeDegree_ValidNode_ReturnsNonNegative,
+            HasPath_SameNode_ReturnsTrue, HasPath_UnreachableNode_ReturnsFalse, KHopCount_NoNeighbors_ReturnsZero,
+            scalar.NodeDegree_ReturnsNonNegativeLong, scalar.HasPath_StubReturnsBool, scalar.GraphDensity_ReturnsDouble];
+        var random = new Random(seed);
+        for (int i = 0; i < 4; i++)
+        {
+            random.Shuffle(cases);
+            foreach (var test in cases)
+            {
+                test();
+                Assert.Same(connection.GdsResults, Core.Function.Gds.GdsFunctions.CurrentResults);
+                Assert.Equal(0d, Invoke("graph_density"));
+            }
+        }
+    }
+
     [Fact]
     public void GdsVersion_ReturnsNonEmpty()
     {
@@ -145,7 +171,8 @@ public class UtilityGdsExportFunctionTests
     public void GraphDensity_IsolatedGraph_ReturnsZeroOrPositive()
     {
         using var db = MakeGraphDb();
-        Core.Function.Gds.GdsFunctions.SetDatabaseContext(db);
+        using var connection = new BogConnection(db);
+        using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
         var density = Invoke("graph_density");
         Assert.IsType<double>(density);
         Assert.True((double)density! >= 0.0);
@@ -155,7 +182,8 @@ public class UtilityGdsExportFunctionTests
     public void NodeDegree_ValidNode_ReturnsNonNegative()
     {
         using var db = MakeGraphDb();
-        Core.Function.Gds.GdsFunctions.SetDatabaseContext(db);
+        using var connection = new BogConnection(db);
+        using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
         // Node at offset 0 in table 0
         var deg = Invoke("node_degree", "0:0");
         Assert.NotNull(deg);
@@ -166,7 +194,8 @@ public class UtilityGdsExportFunctionTests
     public void HasPath_SameNode_ReturnsTrue()
     {
         using var db = MakeGraphDb();
-        Core.Function.Gds.GdsFunctions.SetDatabaseContext(db);
+        using var connection = new BogConnection(db);
+        using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
         var result = Invoke("has_path", "0:0", "0:0");
         Assert.Equal(true, result);
     }
@@ -175,7 +204,8 @@ public class UtilityGdsExportFunctionTests
     public void HasPath_UnreachableNode_ReturnsFalse()
     {
         using var db = MakeGraphDb();
-        Core.Function.Gds.GdsFunctions.SetDatabaseContext(db);
+        using var connection = new BogConnection(db);
+        using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
         // maxHops=1, no KNOWS edge exists — isolated nodes
         var result = Invoke("has_path", "0:0", "0:1", 1L);
         Assert.Equal(false, result);
@@ -185,7 +215,8 @@ public class UtilityGdsExportFunctionTests
     public void KHopCount_NoNeighbors_ReturnsZero()
     {
         using var db = MakeGraphDb();
-        Core.Function.Gds.GdsFunctions.SetDatabaseContext(db);
+        using var connection = new BogConnection(db);
+        using var scope = Core.Function.Gds.GdsFunctions.EnterDatabaseContext(connection);
         var count = Invoke("k_hop_count", "0:0", 1L);
         Assert.Equal(0L, count);
     }
