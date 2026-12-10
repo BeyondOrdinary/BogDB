@@ -370,10 +370,15 @@ namespace BogDb.Extensions.Vector
             {
                 if (!_definitions.TryGetValue(key, out var definition))
                     continue;
-                if (!live.Versions.PrimaryKeysMatch || live.Fingerprint != database.GetNodeWriteFingerprint(definition.TableName))
-                    continue; // stale — rebuilt on open
+                HnswGraph graph;
+                lock (live)
+                {
+                    if (!live.Versions.PrimaryKeysMatch || live.Fingerprint != database.GetNodeWriteFingerprint(definition.TableName))
+                        continue; // stale — rebuilt on open
+                    graph = live.Graph.Current;
+                }
 
-                fresh.Add((definition, live.Graph.Current, database.EnumerateNodeRows(definition.TableName).Count()));
+                fresh.Add((definition, graph, database.EnumerateNodeRows(definition.TableName).Count()));
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
