@@ -8,6 +8,43 @@ namespace BogDb.Tests.Extension;
 
 public class VectorSnapshotTests
 {
+    [Fact]
+    public async Task CompactedIndexKeepsReaderSnapshotAndReopensWithLatestVectors()
+    {
+        string path = Directory.CreateTempSubdirectory().FullName;
+        static double DistanceToKeyZero(BogConnection c) => c.Query(
+            "CALL query_vector_index('D','v',[0.0,0.0],320) RETURN *").ThrowIfFailed()
+            .Single(row => row.GetInt64(1) == 0).GetDouble(2);
+        try
+        {
+            using (var db = BogDatabase.Open(path))
+            using (var reader = new BogConnection(db))
+            using (var writer = new BogConnection(db))
+            {
+                new VectorExtension().Load(db);
+                writer.Query("CREATE NODE TABLE D(id INT64 PRIMARY KEY, emb FLOAT[])").ThrowIfFailed();
+                writer.Query("UNWIND range(0,319) AS i CREATE (:D {id:i,emb:[i,0]})").ThrowIfFailed();
+                writer.Query("CALL create_vector_index('D','v','emb','l2') RETURN *").ThrowIfFailed();
+                reader.Query("BEGIN TRANSACTION READ ONLY").ThrowIfFailed();
+                Assert.Equal(0d, DistanceToKeyZero(reader));
+                writer.Query("MATCH (d:D) WHERE d.id < 256 SET d.emb=[d.id+500,0]").ThrowIfFailed();
+                var participant = (VectorPersistenceParticipant)db.RegisteredExtensionServices["vector.persistence"];
+                var compaction = participant.Registry.GetCompaction("D", "v");
+                Assert.NotNull(compaction);
+                await compaction;
+                Assert.Equal(0d, DistanceToKeyZero(reader));
+                Assert.Equal(500d, DistanceToKeyZero(writer));
+                reader.Commit();
+                db.Checkpoint();
+            }
+            using var reopened = BogDatabase.Open(path);
+            new VectorExtension().Load(reopened);
+            using var connection = new BogConnection(reopened);
+            Assert.Equal(500d, DistanceToKeyZero(connection));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
     [Theory]
     [InlineData("CREATE (:D {id:3, emb:[0.0,0.0]})")]
     [InlineData("MATCH (d:D {id:2}) SET d.emb=[0.0,0.0]")]
