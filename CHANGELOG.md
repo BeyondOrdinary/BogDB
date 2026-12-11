@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-10
+
+Cypher fixes and behavior that now matches Kùzu: `=~`, `uuid()`, column defaults, joins over shared primary keys and COPY of list columns. Three behavior changes affect `DELETE`, NULL ordering and write queries without `RETURN`. Review **Changed** before upgrading.
+
 ### Changed
 
 Behavior changes that match Kùzu. Review them before upgrading:
@@ -403,7 +407,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...v2.0.0
 [1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0
