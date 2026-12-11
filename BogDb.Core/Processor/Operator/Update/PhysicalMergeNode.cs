@@ -73,6 +73,7 @@ public sealed class PhysicalMergeNode : PhysicalOperator
         else
         {
             created = true;
+            CatalogDefaults.Apply(tableEntry, properties);
             nodeId = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties, table, context.Transaction);
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);

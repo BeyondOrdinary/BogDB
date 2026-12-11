@@ -94,7 +94,7 @@ public sealed class CopyRel : PhysicalOperator
                     continue;
 
                 var candidates = pairs.Select(p => (p.SrcTableName, p.DstTableName,
-                    From: CopyNode.ParseCell(fromRaw, p.FromType), To: CopyNode.ParseCell(toRaw, p.ToType)))
+                    From: CopyNode.ParseCopyCell(fromRaw, p.FromType), To: CopyNode.ParseCopyCell(toRaw, p.ToType)))
                     .Where(p => _database.NodeTables[p.SrcTableName].TryGetProperties(context.Transaction, p.From, out _) &&
                         _database.NodeTables[p.DstTableName].TryGetProperties(context.Transaction, p.To, out _)).Take(2).ToArray();
                 if (candidates.Length == 0)
@@ -117,7 +117,7 @@ public sealed class CopyRel : PhysicalOperator
                     var type = propertyTypes.TryGetValue(columnName, out var resolvedType)
                         ? resolvedType
                         : LogicalTypeID.STRING;
-                    props[columnName] = cell != null ? CopyNode.ParseCell(cell, type) : string.Empty;
+                    props[columnName] = cell != null ? CopyNode.ParseCopyCell(cell, type) : string.Empty;
                 }
                 CopyNode.CoerceListColumns(relEntry, props);
 

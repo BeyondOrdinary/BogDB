@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A node bound by an earlier clause keeps its table when a later pattern reaches it. When two node tables held the same key, `MATCH (z:A) WITH z MATCH (a)-[r]->(z)` also matched an edge ending at B's node with that key, so `DELETE r` could remove the wrong relationship.
+- Undirected and incoming variable-length paths cross an edge between equal keys in different tables, such as A(1)→B(1), from either end. Previously only a same-table self-loop was meant to be skipped, but every equal-key edge was.
+- Column defaults apply to rows created later by Cypher `CREATE`, by the create branch of `MERGE` and by the C# write API. Previously `CREATE` ignored defaults added with `ALTER TABLE`, and list defaults such as `DEFAULT [7, 8]` reached only the rows that existed at the time.
+- `COPY` checks each list element against the declared element type and rejects invalid text, such as `invalid` in a `BOOL[]` or `nonsense` in a `DATE[]`. Previously `FALSE` was read as true and invalid dates were stored as text.
+- `COPY` keeps whitespace inside quoted CSV strings, so `" abc "` and `abc` are different keys.
+- In an unquoted CSV list cell, a quoted element may contain brackets and commas, such as `[']','x']`.
+- `CSVReader.ReadAllRows(int)` is available again, so code compiled against 2.0 runs against 2.1 and later.
+- `DeclaredTypeDescriptor` compares by value again, including its array dimensions.
+- `version()` reports a prerelease package version, such as `2.1.0-rc.1`, when the build sets one with `/p:PackageVersion`.
+
 ## [2.1.0] - 2026-12-10
 
 Fixed-size array types, and COPY support for quoted CSV fields and list columns.
