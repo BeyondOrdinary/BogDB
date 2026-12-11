@@ -68,7 +68,7 @@ RETURN k ORDER BY k;
 RETURN list_sum(map_values(map(['x', 'y', 'z'], [10, 20, 30]))) AS total;
 
 -- QUERY: map_size
-RETURN map_len(map(['a', 'b', 'c'], [1, 2, 3])) AS sz;
+RETURN cardinality(map(['a', 'b', 'c'], [1, 2, 3])) AS sz;
 
 -- ── Null within nested positions ──────────────────────────────────────────────
 

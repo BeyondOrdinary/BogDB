@@ -1,6 +1,6 @@
 ﻿{
   "corpus": "corpus-path-endpoints.cypher",
-  "blessedAt": "2026-03-22T13:44:23.8408980Z",
+  "blessedAt": "2026-12-11T12:34:00.2254390Z",
   "queries": [
     {
       "name": "single_hop_start_end_ids",
@@ -98,7 +98,7 @@
       ],
       "rows": [
         [
-          "EdgeKey { From = 1, To = 2 }"
+          "{\u0022_label\u0022:\u0022ROUTE\u0022,\u0022_type\u0022:\u0022ROUTE\u0022,\u0022dist\u0022:10,\u0022mode\u0022:\u0022rail\u0022}"
         ]
       ]
     },
