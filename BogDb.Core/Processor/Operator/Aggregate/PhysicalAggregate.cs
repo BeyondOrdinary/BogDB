@@ -315,12 +315,16 @@ public sealed class PhysicalAggregate : PhysicalOperator
                                 StructuralValueOrderComparer.CompareValues(norm, state.MaxVals[i]) > 0)
                                 state.MaxVals[i] = norm;
                         }
-                        else // sum / avg — numeric only
+                        else // sum / avg / stddev / variance — numeric only
                         {
                             if (!TryToNumeric(norm, out var dval))
                                 throw new InvalidOperationException(
                                     $"{nLower}() requires numeric values but received '{norm}' of type {norm.GetType().Name}.");
                             state.Sums[i] += dval;
+                            // Welford's update: a running mean and sum of squared deviations.
+                            var delta = dval - state.Means[i];
+                            state.Means[i] += delta / (state.Rows[i] + 1);
+                            state.SquaredDeviations[i] += delta * (dval - state.Means[i]);
                         }
                         state.Rows[i]++;
                         state.LastVals[i] = norm;
@@ -352,6 +356,10 @@ public sealed class PhysicalAggregate : PhysicalOperator
                     "min"  => state.MinVals[i],
                     "max"  => state.MaxVals[i],
                     "collect" => (object?)(state.CollectedLists[i] ?? new List<object?>()),
+                    "var_pop" => state.Rows[i] > 0 ? (object?)(state.SquaredDeviations[i] / state.Rows[i]) : null,
+                    "var_samp" => state.Rows[i] > 1 ? (object?)(state.SquaredDeviations[i] / (state.Rows[i] - 1)) : null,
+                    "stddev_pop" => state.Rows[i] > 0 ? (object?)Math.Sqrt(state.SquaredDeviations[i] / state.Rows[i]) : null,
+                    "stddev_samp" => state.Rows[i] > 1 ? (object?)Math.Sqrt(state.SquaredDeviations[i] / (state.Rows[i] - 1)) : null,
                     _      => (object?)state.Counts[i]
                 };
                 // Promote double count to long for type consistency
@@ -424,6 +432,8 @@ public sealed class PhysicalAggregate : PhysicalOperator
     {
         public long[]    Counts;
         public double[]  Sums;
+        public double[]  Means;
+        public double[]  SquaredDeviations;
         // MIN/MAX hold the winning VALUE (any orderable type), not a running double, so they work for
         // strings and temporals and preserve the original type on output.
         public object?[] MinVals;
@@ -441,6 +451,8 @@ public sealed class PhysicalAggregate : PhysicalOperator
         {
             Counts   = new long[n];
             Sums     = new double[n];
+            Means    = new double[n];
+            SquaredDeviations = new double[n];
             MinVals  = new object?[n];
             MaxVals  = new object?[n];
             Rows     = new long[n];

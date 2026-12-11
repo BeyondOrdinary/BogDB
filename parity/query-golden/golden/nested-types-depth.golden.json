@@ -1,6 +1,6 @@
 ﻿{
   "corpus": "corpus-nested-types-depth.cypher",
-  "blessedAt": "2026-04-04T02:18:37.1504570Z",
+  "blessedAt": "2026-12-11T12:34:00.2254390Z",
   "queries": [
     {
       "name": "list_of_struct_unwind_sort",
@@ -150,7 +150,7 @@
     },
     {
       "name": "map_size",
-      "cypher": "RETURN map_len(map([\u0027a\u0027, \u0027b\u0027, \u0027c\u0027], [1, 2, 3])) AS sz",
+      "cypher": "RETURN cardinality(map([\u0027a\u0027, \u0027b\u0027, \u0027c\u0027], [1, 2, 3])) AS sz",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -158,7 +158,7 @@
       ],
       "rows": [
         [
-          "\u003Cnull\u003E"
+          "3"
         ]
       ]
     },

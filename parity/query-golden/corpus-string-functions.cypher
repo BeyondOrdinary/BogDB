@@ -41,4 +41,4 @@ RETURN list_element(string_split('a,b,c,d', ','), 2) AS second_token,
 RETURN regexp_extract('abc_123_def', '[0-9]+') AS digits;
 
 -- QUERY: position_and_instr
-RETURN strpos('hello world', 'world') AS pos;
+RETURN instr('hello world', 'world') AS pos;

@@ -1,20 +1,14 @@
 ﻿{
   "corpus": "corpus-errors-extended.cypher",
-  "blessedAt": "2026-04-04T15:39:36.9661040Z",
+  "blessedAt": "2026-12-11T12:34:00.2254390Z",
   "queries": [
     {
       "name": "unknown_function",
       "cypher": "RETURN does_not_exist(42)",
-      "isSuccess": true,
-      "errorMessage": null,
-      "columnNames": [
-        "does_not_exist(42)"
-      ],
-      "rows": [
-        [
-          "\u003Cnull\u003E"
-        ]
-      ]
+      "isSuccess": false,
+      "errorMessage": "Function DOES_NOT_EXIST does not exist.",
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "invalid_regex",
@@ -27,22 +21,16 @@
     {
       "name": "divide_by_zero_int",
       "cypher": "RETURN 10 / 0",
-      "isSuccess": true,
-      "errorMessage": null,
-      "columnNames": [
-        "10 / 0"
-      ],
-      "rows": [
-        [
-          "0"
-        ]
-      ]
+      "isSuccess": false,
+      "errorMessage": "Divide by zero.",
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "modulo_by_zero",
       "cypher": "RETURN 10 % 0",
       "isSuccess": false,
-      "errorMessage": "Attempted to divide by zero.",
+      "errorMessage": "Modulo by zero.",
       "columnNames": [],
       "rows": []
     },
@@ -56,7 +44,7 @@
       ],
       "rows": [
         [
-          "-\u221E"
+          "-Infinity"
         ]
       ]
     },

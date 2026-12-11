@@ -1009,8 +1009,29 @@ public class Transformer
                       : ctx.oC_RightArrowHead() != null ? ArrowDirection.RIGHT
                       : ArrowDirection.BOTH;
 
+        var pathType = RecursivePathType.Default;
+        string? weightProperty = null;
+        if (detail?.kU_RecursiveDetail()?.kU_RecursiveType() is { } recursiveType)
+        {
+            if (recursiveType.WSHORTEST() != null)
+            {
+                pathType = recursiveType.ALL() != null ? RecursivePathType.AllWeightedShortest : RecursivePathType.WeightedShortest;
+                weightProperty = TransformSchemaName(recursiveType.oC_PropertyKeyName().oC_SchemaName());
+            }
+            else if (recursiveType.SHORTEST() != null)
+                pathType = recursiveType.ALL() != null ? RecursivePathType.AllShortest : RecursivePathType.Shortest;
+            else if (recursiveType.TRAIL() != null)
+                pathType = RecursivePathType.Trail;
+            else if (recursiveType.ACYCLIC() != null)
+                pathType = RecursivePathType.Acyclic;
+        }
+
         return new RelPattern(variable, relTypes, direction, properties, propertyBag, lowerBound, upperBound,
-            recRelVar, recNodeVar, recFilter);
+            recRelVar, recNodeVar, recFilter)
+        {
+            PathType = pathType,
+            WeightProperty = weightProperty
+        };
     }
 
     private List<(string, ParsedExpression)> TransformPropertyEntriesIfPresent(CypherParser.KU_PropertiesContext? ctx)
@@ -1466,9 +1487,10 @@ public class Transformer
     {
         var alternatives = ctx.oC_CaseAlternative();
         var hasElse = ctx.ELSE() != null;
+        // The WHEN/THEN expressions belong to the alternatives; the direct expressions are the
+        // simple form's subject, if any, and the ELSE value.
         var rootExpressions = ctx.oC_Expression();
-        var searchedCaseExpressionCount = alternatives.Length * 2 + (hasElse ? 1 : 0);
-        var isSimpleCase = rootExpressions.Length == searchedCaseExpressionCount + 1;
+        var isSimpleCase = rootExpressions.Length == (hasElse ? 2 : 1);
 
         var expr = new ParsedFunctionExpression(isSimpleCase ? "CASE_SIMPLE" : "CASE", ctx.GetText());
         if (isSimpleCase)

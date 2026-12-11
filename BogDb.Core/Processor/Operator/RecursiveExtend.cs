@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using BogDb.Core.Binder;
+using BogDb.Core.Common;
 using BogDb.Core.Parser;
 
 namespace BogDb.Core.Processor.Operator;
@@ -13,7 +14,16 @@ public sealed class RecursiveExtend : PhysicalOperator
     private readonly int _upperBound;
     private readonly long _earlyStopLimit;
     private ExecutionState? _inputState;
-    private IEnumerator<(object dstId, string dstTableName, List<Main.EdgeKey> edges)>? _iterator;
+    private IEnumerator<FoundPath>? _iterator;
+
+    // One hop of a path: the relationship crossed and the node it reached.
+    private readonly record struct PathStep(
+        Main.EdgeKey Edge, string RelTableName, Dictionary<string, object> RelProperties, object NodeId, string NodeTableName);
+
+    private sealed record FoundPath(object DstId, string DstTableName, List<PathStep> Steps, double? Cost)
+    {
+        public List<Main.EdgeKey> Edges { get; } = Steps.Select(step => step.Edge).ToList();
+    }
     private long _emittedCount;
 
     public long EarlyStopLimit => _earlyStopLimit;
@@ -75,10 +85,10 @@ public sealed class RecursiveExtend : PhysicalOperator
             context.RestoreState(_inputState);
             while (_iterator!.MoveNext())
             {
-                var tuple = _iterator.Current;
-                var dstId = tuple.dstId;
-                var dstTableName = tuple.dstTableName;
-                var edges = tuple.edges;
+                var found = _iterator.Current;
+                var dstId = found.DstId;
+                var dstTableName = found.DstTableName;
+                var edges = found.Edges;
 
                 if (IsFilteredBySemiMask(context, dstTableName, dstId))
                 {
@@ -117,7 +127,7 @@ public sealed class RecursiveExtend : PhysicalOperator
 
                 if (!string.IsNullOrEmpty(_queryRel.VariableName) || !string.IsNullOrEmpty(_queryRel.PathVariableName))
                 {
-                    var pathDict = BuildPathValue(context, edges);
+                    var pathDict = BuildPathValue(context, srcProps, found);
                     context.CurrentScalarBindings ??= new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
                     if (!string.IsNullOrEmpty(_queryRel.VariableName))
@@ -158,58 +168,164 @@ public sealed class RecursiveExtend : PhysicalOperator
         return context.SemiMasks.TryGetValue(dstTableId, out var set) && !set.Contains(dstId);
     }
 
-    private IEnumerable<(object dstId, string dstTableName, List<Main.EdgeKey> edges)> GetRecursivePaths(
+    private IEnumerable<FoundPath> GetRecursivePaths(
         object startId,
         string startTableName,
         ExecutionContext context)
-    {
-        var tx = context.Transaction;
-        var relTableNames = _queryRel.TableNames.Count > 0
-            ? _queryRel.TableNames
-            : (IReadOnlyList<string>)new List<string>(_database.RelTables.Keys);
+        => _queryRel.PathType switch
+        {
+            RecursivePathType.Shortest => ShortestPaths(startId, startTableName, context, all: false),
+            RecursivePathType.AllShortest => ShortestPaths(startId, startTableName, context, all: true),
+            RecursivePathType.WeightedShortest => WeightedShortestPaths(startId, startTableName, context, all: false),
+            RecursivePathType.AllWeightedShortest => WeightedShortestPaths(startId, startTableName, context, all: true),
+            RecursivePathType.Trail => DepthFirstPaths(startId, startTableName, context, repeatNodes: true),
+            _ => DepthFirstPaths(startId, startTableName, context, repeatNodes: false)
+        };
 
-        // DFS Stack: (currentId, currentTableName, pathSoFar, visitedNodes)
-        var stack = new Stack<(object id, string tableName, List<Main.EdgeKey> path, HashSet<(string TableName, object NodeId)> visited)>();
-        stack.Push((startId, startTableName, new List<Main.EdgeKey>(), new HashSet<(string TableName, object NodeId)> { (startTableName, startId) }));
+    private IReadOnlyList<string> RelTableNames => _queryRel.TableNames.Count > 0
+        ? _queryRel.TableNames
+        : (IReadOnlyList<string>)new List<string>(_database.RelTables.Keys);
+
+    private IEnumerable<PathStep> NextSteps(object currentId, string currentTableName, ExecutionContext context)
+    {
+        foreach (var relTableName in RelTableNames)
+        {
+            if (!_database.RelTables.TryGetValue(relTableName, out var relTable))
+                continue;
+            foreach (var step in EnumerateNextSteps(relTableName, relTable, currentId, currentTableName, context))
+                yield return new PathStep(step.Edge, relTableName, step.Properties, step.NextId, step.NextTableName);
+        }
+    }
+
+    // Every path within the bounds. ACYCLIC (the default here) repeats no node; TRAIL repeats no
+    // relationship. A relationship row is identified by its property map, so parallel edges differ.
+    private IEnumerable<FoundPath> DepthFirstPaths(object startId, string startTableName, ExecutionContext context, bool repeatNodes)
+    {
+        var stack = new Stack<(object Id, string TableName, List<PathStep> Path, HashSet<(string, object)> Nodes, HashSet<object> Rels)>();
+        stack.Push((startId, startTableName, new List<PathStep>(),
+            new HashSet<(string, object)> { (startTableName, startId) },
+            new HashSet<object>(ReferenceEqualityComparer.Instance)));
 
         while (stack.Count > 0)
         {
-            var (currId, currentTableName, path, visited) = stack.Pop();
+            var (currId, currentTableName, path, nodes, rels) = stack.Pop();
 
             if (path.Count >= _lowerBound && path.Count <= _upperBound)
-            {
-                yield return (currId, currentTableName, path);
-            }
+                yield return new FoundPath(currId, currentTableName, path, null);
 
             if (path.Count >= _upperBound)
-            {
-                continue; // Cannot expand further
-            }
+                continue;
 
-            foreach (var relTableName in relTableNames)
+            foreach (var step in NextSteps(currId, currentTableName, context))
             {
-                if (!_database.RelTables.TryGetValue(relTableName, out var relTable))
-                {
+                var nodeKey = (step.NodeTableName, step.NodeId);
+                if (repeatNodes ? rels.Contains(step.RelProperties) : nodes.Contains(nodeKey))
                     continue;
-                }
-
-                foreach (var step in EnumerateNextSteps(relTableName, relTable, currId, currentTableName, context))
-                {
-                    var visitKey = (step.NextTableName, step.NextId);
-                    if (visited.Contains(visitKey))
-                    {
-                        continue;
-                    }
-
-                    var nextPath = new List<Main.EdgeKey>(path) { step.Edge };
-                    var nextVisited = new HashSet<(string TableName, object NodeId)>(visited) { visitKey };
-                    stack.Push((step.NextId, step.NextTableName, nextPath, nextVisited));
-                }
+                stack.Push((step.NodeId, step.NodeTableName, new List<PathStep>(path) { step },
+                    new HashSet<(string, object)>(nodes) { nodeKey },
+                    new HashSet<object>(rels, ReferenceEqualityComparer.Instance) { step.RelProperties }));
             }
         }
     }
 
-    private IEnumerable<(object NextId, string NextTableName, Main.EdgeKey Edge)> EnumerateNextSteps(
+    // SHORTEST / ALL SHORTEST: breadth-first, so a node's first depth is its distance. SHORTEST keeps the
+    // first path to each node; ALL SHORTEST keeps and expands every path of that length.
+    private IEnumerable<FoundPath> ShortestPaths(object startId, string startTableName, ExecutionContext context, bool all)
+    {
+        var start = (startTableName, startId);
+        var distance = new Dictionary<(string, object), int> { [start] = 0 };
+        var found = new List<((string TableName, object Id) Node, List<PathStep> Path)>();
+        var frontier = new List<((string TableName, object Id) Node, List<PathStep> Path)> { (start, new List<PathStep>()) };
+
+        for (var depth = 1; depth <= _upperBound && frontier.Count > 0; depth++)
+        {
+            var next = new List<((string TableName, object Id) Node, List<PathStep> Path)>();
+            foreach (var (node, path) in frontier)
+            {
+                foreach (var step in NextSteps(node.Id, node.TableName, context))
+                {
+                    var key = (step.NodeTableName, step.NodeId);
+                    if (distance.TryGetValue(key, out var known) && (known < depth || !all))
+                        continue;
+                    distance[key] = depth;
+                    var extended = new List<PathStep>(path) { step };
+                    next.Add((key, extended));
+                    found.Add((key, extended));
+                }
+            }
+            frontier = next;
+        }
+
+        foreach (var (node, path) in found)
+            if (path.Count >= _lowerBound)
+                yield return new FoundPath(node.Id, node.TableName, path, null);
+    }
+
+    // WSHORTEST(prop) / ALL WSHORTEST(prop): Dijkstra over the relationship property, which must be a
+    // non-negative number. Paths longer than the upper bound are not followed.
+    private IEnumerable<FoundPath> WeightedShortestPaths(object startId, string startTableName, ExecutionContext context, bool all)
+    {
+        var property = _queryRel.WeightProperty!;
+        var start = (startTableName, startId);
+        var cost = new Dictionary<(string, object), double> { [start] = 0 };
+        var paths = new Dictionary<(string, object), List<List<PathStep>>> { [start] = [new List<PathStep>()] };
+        var settled = new HashSet<(string, object)>();
+        var order = new List<(string TableName, object Id)>();
+        var queue = new PriorityQueue<(string TableName, object Id), double>();
+        queue.Enqueue(start, 0);
+
+        while (queue.TryDequeue(out var node, out var nodeCost))
+        {
+            if (!settled.Add(node) || nodeCost > cost[node])
+                continue;
+            if (!node.Equals(start))
+                order.Add(node);
+
+            foreach (var path in paths[node].ToList())
+            {
+                if (path.Count >= _upperBound)
+                    continue;
+                foreach (var step in NextSteps(node.Id, node.TableName, context))
+                {
+                    var key = (step.NodeTableName, step.NodeId);
+                    if (key.Equals(start) || settled.Contains(key))
+                        continue;
+                    var weight = Weight(step, property);
+                    var candidate = nodeCost + weight;
+                    var extended = new List<PathStep>(path) { step };
+                    if (!cost.TryGetValue(key, out var known) || candidate < known)
+                    {
+                        cost[key] = candidate;
+                        paths[key] = [extended];
+                        queue.Enqueue(key, candidate);
+                    }
+                    else if (all && candidate == known)
+                        paths[key].Add(extended);
+                }
+                if (!all)
+                    break;
+            }
+        }
+
+        foreach (var node in order)
+            foreach (var path in all ? paths[node] : paths[node].Take(1))
+                if (path.Count >= _lowerBound)
+                    yield return new FoundPath(node.Id, node.TableName, path, cost[node]);
+    }
+
+    private double Weight(PathStep step, string property)
+    {
+        var properties = _database.NormalizeRelPropertiesForRead(step.RelTableName, step.RelProperties);
+        if (!properties.TryGetValue(property, out var raw) || TypeCoercionHelper.Normalize(raw) is not { } value)
+            throw new InvalidOperationException(
+                $"WSHORTEST needs a value of {property} on every {step.RelTableName} relationship it crosses.");
+        var weight = TypeCoercionHelper.ToDouble(value);
+        if (weight < 0)
+            throw new InvalidOperationException($"WSHORTEST needs non-negative weights, but {property} is {weight}.");
+        return weight;
+    }
+
+    private IEnumerable<(object NextId, string NextTableName, Main.EdgeKey Edge, Dictionary<string, object> Properties)> EnumerateNextSteps(
         string relTableName,
         Main.RelTableData relTable,
         object currentId,
@@ -250,7 +366,7 @@ public sealed class RecursiveExtend : PhysicalOperator
                 }
                 if (_queryRel.PerHopPredicate != null &&
                     !PassesPerHopPredicate(context, relTableName, kvp.Value, nextId, nextTableName, tx)) continue;
-                yield return (nextId, nextTableName, edge);
+                yield return (nextId, nextTableName, edge, kvp.Value);
             }
         }
     }
@@ -421,21 +537,40 @@ public sealed class RecursiveExtend : PhysicalOperator
         return false;
     }
 
-    private Dictionary<string, object?> BuildPathValue(ExecutionContext context, List<Main.EdgeKey> edges)
+    // A path carries the ids it crossed (_nodes, _rels) for internal checks, and the nodes and
+    // relationships themselves (nodes, rels) for nodes(p), rels(p) and properties(nodes(p), 'k').
+    private Dictionary<string, object?> BuildPathValue(ExecutionContext context, Dictionary<string, object> srcProps, FoundPath found)
     {
-        var nodeIds = new List<object?>(edges.Count + 1);
+        var nodeIds = new List<object?>(found.Steps.Count + 1);
         nodeIds.Add(context.CurrentVariableIds!.TryGetValue(_queryRel.SrcNode.VariableName, out var sId) ? sId : context.CurrentNodeId);
-        foreach (var edge in edges)
-            nodeIds.Add(Equals(edge.From, nodeIds[nodeIds.Count - 1]) ? (object?)edge.To : (object?)edge.From);
+        var nodes = new List<object?>(found.Steps.Count + 1) { srcProps };
+        var rels = new List<object?>(found.Steps.Count);
+        foreach (var step in found.Steps)
+        {
+            nodeIds.Add(step.NodeId);
+            nodes.Add(TryResolveNode(step.NodeId, new[] { step.NodeTableName }, context.Transaction, out _, out var props)
+                ? props : null);
+            rels.Add(PathRelationship(_database, step.RelTableName, step.RelProperties));
+        }
 
-        var rels = edges.Select(edge => (object?)edge).ToList();
-        return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        var value = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["_nodes"] = nodeIds,
-            ["_rels"] = rels,
-            ["_length"] = (long)edges.Count,
-            ["nodes"] = nodeIds,
+            ["_rels"] = found.Edges.Select(edge => (object?)edge).ToList(),
+            ["_length"] = (long)found.Steps.Count,
+            ["nodes"] = nodes,
             ["rels"] = rels
         };
+        if (found.Cost is { } cost)
+            value["_cost"] = cost;
+        return value;
     }
+
+    /// <summary>A relationship as path functions return it: its properties and its table.</summary>
+    internal static Dictionary<string, object> PathRelationship(Main.BogDatabase database, string tableName, Dictionary<string, object> properties)
+        => new(database.NormalizeRelPropertiesForRead(tableName, properties), StringComparer.OrdinalIgnoreCase)
+        {
+            ["_label"] = tableName,
+            ["_type"] = tableName
+        };
 }
