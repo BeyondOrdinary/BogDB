@@ -114,6 +114,9 @@ public class UtilityGdsExportFunctionTests
         var v = Invoke("version")?.ToString();
         Assert.NotNull(v);
         Assert.Equal(Core.Function.Table.TableFunctions.BogDbNgVersion, v);
+        // The package version from Directory.Build.props, without a "+commit" suffix.
+        Assert.Matches(@"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$", v);
+        Assert.Equal(typeof(Core.Function.Table.TableFunctions).Assembly.GetName().Version!.ToString(3), v!.Split('-')[0]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
