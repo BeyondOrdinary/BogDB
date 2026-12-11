@@ -794,8 +794,9 @@ public sealed class BogDatabaseOptionsTests
         using var c = new BogConnection(db);
         foreach (var q in new[] { "CREATE NODE TABLE D(id INT64 PRIMARY KEY)", "CREATE REL TABLE L(FROM D TO D)",
             "UNWIND [0,1,2,3] AS i CREATE (:D {id:i})", "MATCH (d:D) WHERE d.id < 3 CREATE (d)-[:L]->(d)",
-            "MATCH (d:D {id:3}) DELETE d", "MATCH (d:D) WHERE d.id < 2 DELETE d",
+            "MATCH (d:D {id:3}) DELETE d", "MATCH (d:D) WHERE d.id < 2 DETACH DELETE d",
             "UNWIND [0,1,3] AS i CREATE (:D {id:i})" }) c.Query(q).ThrowIfFailed();
+        Assert.Contains("DETACH DELETE", c.Query("MATCH (d:D {id:2}) DELETE d").ErrorMessage);
         Assert.False(c.Query("DROP TABLE D").IsSuccess);
         Assert.Equal(2, c.Query("MATCH (d:D)-[:L]->() RETURN d.id").ThrowIfFailed().Single().GetInt64(0));
         Assert.Single(db.RelTables["L"].EnumerateRows());

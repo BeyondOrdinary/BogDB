@@ -657,7 +657,7 @@ public class Binder
         {
             exprs.Add(ExpressionBinder.BindExpression(parsed));
         }
-        return new BoundDeleteClause(exprs);
+        return new BoundDeleteClause(exprs, deleteClause.IsDetach);
     }
 
     private BoundSetClause BindSetClause(SetClause setClause)
@@ -1082,12 +1082,18 @@ public class Binder
 
     // ─── RETURN ────────────────────────────────────────────────────────────────
 
+    // Expression source text compared without whitespace or case, so "label( n )" matches "LABEL(n)".
+    private static string SourceKey(string rawName)
+        => new string(rawName.Where(c => !char.IsWhiteSpace(c)).ToArray()).ToUpperInvariant();
+
     private BoundReturnClause BindReturnClause(ReturnClause returnClause)
         => new BoundReturnClause(BindProjectionBody(returnClause.ProjectionBody));
 
     private BoundProjectionBody BindProjectionBody(ProjectionBody body)
     {
         var items = new List<BoundProjectionItem>();
+        // The source text of each explicit RETURN/WITH item, by item position.
+        var itemSources = new Dictionary<int, string>();
 
         foreach (var expr in body.ProjectionExpressions)
         {
@@ -1110,6 +1116,7 @@ public class Binder
             {
                 var boundExpr = ExpressionBinder.BindExpression(expr);
                 var columnName = expr.HasAlias() ? expr.GetAlias() : expr.GetRawName();
+                itemSources[items.Count] = SourceKey(expr.GetRawName());
                 items.Add(new BoundProjectionItem(boundExpr, columnName));
             }
         }
@@ -1120,6 +1127,7 @@ public class Binder
             // Bind sort expressions against the projected columns, including aliases inside
             // arithmetic and function calls. Unprojected input names remain visible.
             var priorBindings = new Dictionary<string, Expression?>(StringComparer.OrdinalIgnoreCase);
+            var projectedItems = new Dictionary<int, ProjectedColumnExpression>();
             try
             {
                 for (int i = 0; i < items.Count; i++)
@@ -1135,6 +1143,7 @@ public class Binder
                         QueryNode = variable?.QueryNode,
                         QueryRel = variable?.QueryRel
                     };
+                    projectedItems[i] = projected;
                     if (Scope.Contains(name))
                     {
                         priorBindings.Add(name, Scope.GetExpression(name));
@@ -1148,8 +1157,17 @@ public class Binder
                 }
 
                 foreach (var element in body.OrderByElements)
-                    orderByElements.Add(new BoundOrderByElement(
-                        ExpressionBinder.BindExpression(element.Expression), element.IsAscending));
+                {
+                    // Kùzu parity: a sort key written like a projected expression, such as
+                    // ORDER BY label(n) after RETURN label(n), count(*), reads that column. Rebinding
+                    // it would refer to n, which aggregation no longer provides.
+                    var key = SourceKey(element.Expression.GetRawName());
+                    var match = itemSources.FirstOrDefault(pair => pair.Value == key && projectedItems.ContainsKey(pair.Key));
+                    var bound = match.Value != null
+                        ? projectedItems[match.Key]
+                        : ExpressionBinder.BindExpression(element.Expression);
+                    orderByElements.Add(new BoundOrderByElement(bound, element.IsAscending));
+                }
             }
             finally
             {

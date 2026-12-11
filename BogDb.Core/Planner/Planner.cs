@@ -1555,7 +1555,7 @@ public sealed class Planner
 
         return targetsRel
             ? new Operator.LogicalDeleteRel(delClause.DeleteExpressions, current)
-            : new Operator.LogicalDeleteNode(delClause.DeleteExpressions, current);
+            : new Operator.LogicalDeleteNode(delClause.DeleteExpressions, current, delClause.IsDetach);
     }
 
     private static HashSet<string> CollectRelVariables(Operator.LogicalOperator root)

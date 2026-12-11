@@ -1,6 +1,6 @@
 ﻿{
   "corpus": "corpus-merge.cypher",
-  "blessedAt": "2026-03-28T00:07:24.1047070Z",
+  "blessedAt": "2026-12-11T03:21:36.0417810Z",
   "queries": [
     {
       "name": "merge_node_create",
@@ -126,7 +126,7 @@
     },
     {
       "name": "merge_rel_parallel_edge_verify",
-      "cypher": "MATCH (:Person {id:1})-[r:WORKS_AT]-\u003E(:Company {id:10}) RETURN r.score ORDER BY r.score",
+      "cypher": "MATCH (p:Person)-[r:WORKS_AT]-\u003E(c:Company) WHERE p.id = 1 AND c.id = 10 RETURN r.score ORDER BY r.score",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -143,7 +143,7 @@
     },
     {
       "name": "merge_rel_parallel_edge_set_after_match",
-      "cypher": "MATCH (:Person {id:1})-[r:WORKS_AT]-\u003E(:Company {id:10}) WHERE r.score = 2 SET r.note = \u0027parallel\u0027 RETURN r.score, r.note",
+      "cypher": "MATCH (p:Person)-[r:WORKS_AT]-\u003E(c:Company) WHERE p.id = 1 AND c.id = 10 AND r.score = 2 SET r.note = \u0027parallel\u0027 RETURN r.score, r.note",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -159,7 +159,7 @@
     },
     {
       "name": "merge_rel_parallel_edge_set_verify",
-      "cypher": "MATCH (:Person {id:1})-[r:WORKS_AT]-\u003E(:Company {id:10}) RETURN r.score, coalesce(r.note, \u0027\u003Cnull\u003E\u0027) ORDER BY r.score",
+      "cypher": "MATCH (p:Person)-[r:WORKS_AT]-\u003E(c:Company) WHERE p.id = 1 AND c.id = 10 RETURN r.score, coalesce(r.note, \u0027\u003Cnull\u003E\u0027) ORDER BY r.score",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [
@@ -179,17 +179,15 @@
     },
     {
       "name": "merge_rel_parallel_edge_delete_after_match",
-      "cypher": "MATCH (:Person {id:1})-[r:WORKS_AT]-\u003E(:Company {id:10}) WHERE r.score = 2 DELETE r",
+      "cypher": "MATCH (p:Person)-[r:WORKS_AT]-\u003E(c:Company) WHERE p.id = 1 AND c.id = 10 AND r.score = 2 DELETE r",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [],
-      "rows": [
-        []
-      ]
+      "rows": []
     },
     {
       "name": "merge_rel_parallel_edge_delete_verify",
-      "cypher": "MATCH (:Person {id:1})-[r:WORKS_AT]-\u003E(:Company {id:10}) RETURN r.score, coalesce(r.note, \u0027\u003Cnull\u003E\u0027) ORDER BY r.score",
+      "cypher": "MATCH (p:Person)-[r:WORKS_AT]-\u003E(c:Company) WHERE p.id = 1 AND c.id = 10 RETURN r.score, coalesce(r.note, \u0027\u003Cnull\u003E\u0027) ORDER BY r.score",
       "isSuccess": true,
       "errorMessage": null,
       "columnNames": [

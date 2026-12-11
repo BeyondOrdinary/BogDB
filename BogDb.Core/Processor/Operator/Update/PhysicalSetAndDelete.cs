@@ -82,24 +82,22 @@ public sealed class PhysicalSetNodeProperty : PhysicalOperator
                 }
             }
 
-            var normalizedValue = assignedValue ?? string.Empty;
             if (context.CurrentVariableProperties != null &&
                 context.CurrentVariableProperties.TryGetValue(varName, out var props))
             {
                 var updatedProps = owner != null
                     ? new Main.NodeProperties(owner, props)
                     : new Dictionary<string, object>(props, StringComparer.OrdinalIgnoreCase);
-                updatedProps[propName] = normalizedValue;
+                SetPropertyValues.Assign(updatedProps, propName, assignedValue);
                 context.CurrentVariableProperties[varName] = updatedProps;
                 if (ReferenceEquals(context.CurrentNodeProperties, props))
                     context.CurrentNodeProperties = updatedProps;
             }
             else if (context.CurrentNodeProperties != null)
             {
-                context.CurrentNodeProperties = new Dictionary<string, object>(context.CurrentNodeProperties)
-                {
-                    [propName] = normalizedValue
-                };
+                var updatedProps = new Dictionary<string, object>(context.CurrentNodeProperties);
+                SetPropertyValues.Assign(updatedProps, propName, assignedValue);
+                context.CurrentNodeProperties = updatedProps;
             }
         }
         return true;
@@ -213,14 +211,12 @@ public sealed class PhysicalSetRelProperty : PhysicalOperator
                 }
             }
 
-            var normalizedValue = assignedValue ?? string.Empty;
             if (context.CurrentVariableProperties != null &&
                 context.CurrentVariableProperties.TryGetValue(varName, out var props))
             {
-                context.CurrentVariableProperties[varName] = new Dictionary<string, object>(props)
-                {
-                    [propName] = normalizedValue
-                };
+                var updatedProps = new Dictionary<string, object>(props);
+                SetPropertyValues.Assign(updatedProps, propName, assignedValue);
+                context.CurrentVariableProperties[varName] = updatedProps;
             }
         }
         return true;
@@ -284,16 +280,19 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
     private readonly Main.BogDatabase _database;
     private readonly List<Expression> _deleteNodes;
     private readonly Dictionary<string, List<Main.BogDatabase.IncidentTable>> _incidentTables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly bool _detach;
 
     public PhysicalDeleteNode(
         Main.BogDatabase database,
         List<Expression> deleteNodes,
         PhysicalOperator child,
-        uint id)
+        uint id,
+        bool detach = false)
         : base(PhysicalOperatorType.DELETE_NODE, id)
     {
         _database = database;
         _deleteNodes = deleteNodes;
+        _detach = detach;
         Children.Add(child);
     }
 
@@ -330,6 +329,14 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
                 // Remove index entries BEFORE deleting the row, while properties are still readable
                 if (!_incidentTables.TryGetValue(tableName, out var incident))
                     _incidentTables[tableName] = incident = _database.GetIncidentTables(context.Transaction, tableName);
+                // Kùzu parity: DELETE leaves relationships alone and refuses a node that still has
+                // some. DETACH DELETE removes them with the node.
+                if (!_detach)
+                    foreach (var target in incident)
+                        if (target.Table.HasIncident(context.Transaction, nodeId, target.NodeTableId, target.Outgoing, target.Incoming))
+                            throw new InvalidOperationException(
+                                $"Node {nodeId} in table {tableName} has connected relationships, which cannot be deleted. " +
+                                "Delete the relationships first or use DETACH DELETE.");
                 foreach (var target in incident)
                     target.Table.RemoveIncident(context.Transaction, nodeId, target.NodeTableId, target.Outgoing, target.Incoming);
                 _database.RemoveNodeFromIndexes(tableName, context.Transaction, nodeId, table);
@@ -398,5 +405,18 @@ public sealed class PhysicalDeleteRel : PhysicalOperator
             }
         }
         return true;
+    }
+}
+
+internal static class SetPropertyValues
+{
+    /// <summary>
+    /// Updates a row the statement carries forward. Property maps represent null by leaving the key
+    /// out, so <c>SET n.p = NULL RETURN n.p</c> returns null rather than an empty string.
+    /// </summary>
+    internal static void Assign(Dictionary<string, object> properties, string name, object? value)
+    {
+        if (value is null) properties.Remove(name);
+        else properties[name] = value;
     }
 }

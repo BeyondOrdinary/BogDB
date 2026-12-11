@@ -1,6 +1,6 @@
 ﻿{
   "corpus": "corpus-transactional.cypher",
-  "blessedAt": "2026-04-04T11:48:44.2019890Z",
+  "blessedAt": "2026-12-11T03:21:36.0417810Z",
   "queries": [
     {
       "name": "begin_insert_rollback",
@@ -119,16 +119,8 @@
       "cypher": "MATCH (p:Person) WHERE p.id = 2 DELETE p",
       "isSuccess": true,
       "errorMessage": null,
-      "columnNames": [
-        "id",
-        "name"
-      ],
-      "rows": [
-        [
-          "2",
-          "Bob"
-        ]
-      ]
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "hidden_inside_delete_tx",
@@ -257,16 +249,8 @@
       "cypher": "MATCH (a:Person {id:1}), (b:Person {id:2}) CREATE (a)-[:KNOWS {since:2026}]-\u003E(b)",
       "isSuccess": true,
       "errorMessage": null,
-      "columnNames": [
-        "id",
-        "name"
-      ],
-      "rows": [
-        [
-          "2",
-          "Bob"
-        ]
-      ]
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "visible_rel_inside_tx",
@@ -319,16 +303,8 @@
       "cypher": "MATCH (a:Person {id:1}), (b:Person {id:2}) CREATE (a)-[:KNOWS {since:2026}]-\u003E(b)",
       "isSuccess": true,
       "errorMessage": null,
-      "columnNames": [
-        "id",
-        "name"
-      ],
-      "rows": [
-        [
-          "2",
-          "Bob"
-        ]
-      ]
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "commit_rel_insert",

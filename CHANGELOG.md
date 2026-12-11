@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+Behavior changes that match Kùzu. Review them before upgrading:
+
+- `DELETE` refuses a node that still has relationships, with an error that suggests `DETACH DELETE`. Previously it removed the relationships silently, as `DETACH DELETE` does.
+- `NULL` sorts as the largest value: last in ascending order and first in descending order. Previously it sorted first ascending, which also changed which rows `SKIP` and `LIMIT` kept.
+- A query that ends in a write clause such as `CREATE`, `SET`, `MERGE` or `DELETE`, with no `RETURN`, produces no rows. Previously it returned the matched or written rows.
+
 ### Fixed
 
+- `=~` matches a regular expression against the whole string, as `regexp_full_match` does. Previously it returned its left operand, so `WHERE name =~ 'A.*'` failed with a type error.
+- `uuid('…')` returns the UUID it is given. Previously it ignored its argument and returned a random UUID. `uuid()` with no argument still returns a random one.
+- `SET n.p = NULL RETURN n.p` returns null. Previously that statement's own RETURN showed an empty string, although the stored value was null.
+- `ORDER BY` an expression that is also returned, such as `RETURN label(n), count(*) ORDER BY label(n)`, sorts by that column. Previously the sort key was null after aggregation, so the rows came back unsorted.
 - A node bound by an earlier clause keeps its table when a later pattern reaches it. When two node tables held the same key, `MATCH (z:A) WITH z MATCH (a)-[r]->(z)` also matched an edge ending at B's node with that key, so `DELETE r` could remove the wrong relationship.
 - Undirected and incoming variable-length paths cross an edge between equal keys in different tables, such as A(1)→B(1), from either end. Previously only a same-table self-loop was meant to be skipped, but every equal-key edge was.
 - Column defaults apply to rows created later by Cypher `CREATE`, by the create branch of `MERGE` and by the C# write API. Previously `CREATE` ignored defaults added with `ALTER TABLE`, and list defaults such as `DEFAULT [7, 8]` reached only the rows that existed at the time.

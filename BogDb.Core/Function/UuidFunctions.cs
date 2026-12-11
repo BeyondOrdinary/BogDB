@@ -19,7 +19,8 @@ public static class UuidFunctions
     {
         // gen_random_uuid() — standard RFC 4122 v4
         funcs["gen_random_uuid"] = _ => Guid.NewGuid().ToString();
-        funcs["uuid"]            = _ => Guid.NewGuid().ToString();
+        // uuid('…') parses its argument, as CAST(… AS UUID) does; uuid() with no argument is random.
+        funcs["uuid"]            = args => args.Length == 0 ? Guid.NewGuid().ToString() : ParseUuid(args[0]);
 
         // uuid_to_string(bytes | string) — normalise to lowercase canonical form
         funcs["uuid_to_string"] = args =>
@@ -47,5 +48,12 @@ public static class UuidFunctions
             // In .NET, Guid layout: bytes 6-7 carry version in high nibble of byte 7
             return (long)((bytes[7] >> 4) & 0xF);
         };
+    }
+
+    /// <summary>The canonical form of a UUID string, or null for null or a value that is not a UUID.</summary>
+    internal static object? ParseUuid(object? value)
+    {
+        var text = value?.ToString();
+        return text != null && Guid.TryParse(text, out var guid) ? guid.ToString("D") : null;
     }
 }

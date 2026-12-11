@@ -42,9 +42,11 @@ namespace BogDb.Core.Binder
     public class BoundDeleteClause : BoundUpdatingClause
     {
         public List<Expression> DeleteExpressions { get; }
-        public BoundDeleteClause(List<Expression> deleteExpressions) : base(ClauseType.DELETE)
+        public bool IsDetach { get; }
+        public BoundDeleteClause(List<Expression> deleteExpressions, bool isDetach = false) : base(ClauseType.DELETE)
         {
             DeleteExpressions = deleteExpressions;
+            IsDetach = isDetach;
         }
     }
 

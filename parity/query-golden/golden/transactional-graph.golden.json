@@ -1,6 +1,6 @@
 ﻿{
   "corpus": "corpus-transactional-graph.cypher",
-  "blessedAt": "2026-04-01T19:10:25.2382640Z",
+  "blessedAt": "2026-12-11T03:21:36.0417810Z",
   "queries": [
     {
       "name": "begin_graph_insert_rollback",
@@ -15,16 +15,8 @@
       "cypher": "MATCH (p:Person {id:2}), (c:Company {id:10}) CREATE (p)-[:WORKS_AT {since:2024}]-\u003E(c)",
       "isSuccess": true,
       "errorMessage": null,
-      "columnNames": [
-        "id",
-        "name"
-      ],
-      "rows": [
-        [
-          "10",
-          "Acme"
-        ]
-      ]
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "visible_chain_inside_insert_tx",
@@ -97,16 +89,8 @@
       "cypher": "MATCH (a:Company {id:10})-[r:PARTNERS_WITH]-\u003E(b:Company {id:20}) DELETE r",
       "isSuccess": true,
       "errorMessage": null,
-      "columnNames": [
-        "id",
-        "name"
-      ],
-      "rows": [
-        [
-          "20",
-          "Beta"
-        ]
-      ]
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "visible_updated_worksat_inside_tx",
@@ -195,16 +179,8 @@
       "cypher": "MATCH (p:Person {id:2}), (c:Company {id:10}) CREATE (p)-[:WORKS_AT {since:2024}]-\u003E(c)",
       "isSuccess": true,
       "errorMessage": null,
-      "columnNames": [
-        "id",
-        "name"
-      ],
-      "rows": [
-        [
-          "10",
-          "Acme"
-        ]
-      ]
+      "columnNames": [],
+      "rows": []
     },
     {
       "name": "commit_graph_insert",

@@ -41,14 +41,15 @@ internal sealed class SortKeyComparer
             return 0;
         }
 
+        // Kùzu parity: NULL sorts as the largest value, so it comes last ascending and first descending.
         if (left is null)
         {
-            return -1;
+            return 1;
         }
 
         if (right is null)
         {
-            return 1;
+            return -1;
         }
 
         var kind = _keyKinds[index];
