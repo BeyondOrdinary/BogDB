@@ -77,6 +77,8 @@ internal static class CastFunctions
         {
             if (a.Length < 2) return null;
             var typeName = (TypeCoercionHelper.ToBogDbString(a[1]) ?? "").ToLowerInvariant().Trim();
+            if (typeName.EndsWith(']'))
+                return CastToList(a[0], typeName);
             return typeName switch
             {
                 "int" or "int64" or "bigint"
@@ -202,6 +204,17 @@ internal static class CastFunctions
     {
         try { return fn(); } catch { return null; }
     }
+
+    // CAST(x AS FLOAT[]) or CAST(x AS FLOAT[3]). A string such as '[1,2,3]' is parsed first.
+    // A value of the wrong shape, like a list of the wrong length, gives null.
+    private static object? CastToList(object? value, string typeName) => Safe(() =>
+    {
+        if (value is null) return null;
+        var descriptor = DeclaredTypeDescriptor.Parse(typeName);
+        if (value is string text)
+            value = Processor.Operator.Persistent.CopyNode.ParseListLiteral(text);
+        return Catalog.PropertyValueCoercion.CoerceToDeclaredType("CAST", descriptor, value);
+    });
 
     private static string TypeName(object? v) => v switch
     {
