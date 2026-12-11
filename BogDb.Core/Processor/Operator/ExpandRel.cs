@@ -118,7 +118,7 @@ public sealed class ExpandRel : PhysicalOperator
                 if (!string.IsNullOrEmpty(_queryRel.PathVariableName))
                 {
                     var pathDict = BuildSingleHopPath(actualSrcId, actualDstId, relRef, srcProps, dstProps,
-                        RecursiveExtend.PathRelationship(_database, _currentRelTableName, _iterator.Current.Value));
+                        RecursiveExtend.PathRelationship(relRef, edgeProperties));
                     context.CurrentScalarBindings ??= new Dictionary<string, object?>(System.StringComparer.OrdinalIgnoreCase);
                     context.CurrentScalarBindings[_queryRel.PathVariableName] = pathDict;
                     context.CurrentVariableProperties[_queryRel.PathVariableName] = pathDict
@@ -298,7 +298,7 @@ public sealed class ExpandRel : PhysicalOperator
             if (!table.TryGetProperties(context.Transaction, nodeId, out var props) || props is null)
                 continue;
 
-            var properties = _database.NormalizeNodePropertiesForRead(tableName, props);
+            var properties = _database.NormalizeNodePropertiesForRead(tableName, props, nodeId);
             if (!properties.ContainsKey("id"))
                 properties["id"] = nodeId;
             yield return (tableName, properties);
@@ -306,7 +306,10 @@ public sealed class ExpandRel : PhysicalOperator
 
         // Nodes known only to the graph log have no table rows: take the bound or declared table.
         if (!requiredId.HasValue && candidateTableNames.Count > 0 && !sawConfiguredCandidate)
-            yield return (boundOwner ?? candidateTableNames[0], new Dictionary<string, object> { ["id"] = nodeId });
+        {
+            var table = boundOwner ?? candidateTableNames[0];
+            yield return (table, new Main.NodeProperties(table, 1) { NodeId = nodeId, ["id"] = nodeId });
+        }
     }
 
     private static Dictionary<string, object?> BuildSingleHopPath(

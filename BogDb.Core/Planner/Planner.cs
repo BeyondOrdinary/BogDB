@@ -522,19 +522,7 @@ public sealed class Planner
 
         for (var relIdx = 0; relIdx < part.GetNumRels(); relIdx++)
         {
-            var rel = part.GetRel(relIdx);
-            bool isRecursive = rel.LowerBound != "1" || rel.UpperBound != "1";
-
-            if (isRecursive)
-            {
-                int lb = int.TryParse(rel.LowerBound, out var l) ? l : 1;
-                int ub = string.IsNullOrEmpty(rel.UpperBound) ? int.MaxValue : (int.TryParse(rel.UpperBound, out var u) ? u : 1);
-                current = new Operator.LogicalRecursiveExtend(rel, lb, ub, current);
-            }
-            else
-            {
-                current = new Operator.LogicalTraverseRel(rel, current);
-            }
+            current = AppendRelTraversal(current, part.GetRel(relIdx));
         }
 
         return current;
@@ -564,7 +552,7 @@ public sealed class Planner
         Operator.LogicalOperator current,
         QueryRel rel)
     {
-        bool isRecursive = rel.LowerBound != "1" || rel.UpperBound != "1";
+        bool isRecursive = rel.PathType != Parser.RecursivePathType.Default || rel.LowerBound != "1" || rel.UpperBound != "1";
         if (isRecursive)
         {
             int lb = int.TryParse(rel.LowerBound, out var l) ? l : 1;
@@ -581,7 +569,7 @@ public sealed class Planner
         {
             var rel = graph.GetQueryRel(0);
             var root = CreateRootNodeAccessOperator(rel.SrcNode);
-            return new Operator.LogicalTraverseRel(rel, root);
+            return AppendRelTraversal(root, rel);
         }
 
         Operator.LogicalOperator? current = null;

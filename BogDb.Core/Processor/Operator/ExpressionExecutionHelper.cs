@@ -480,14 +480,13 @@ internal static class ExpressionExecutionHelper
         while (argIndex + 1 < func.Arguments.Count)
         {
             var whenValue = TypeCoercionHelper.Normalize(Evaluate(func.Arguments[argIndex], context));
-            var thenValue = TypeCoercionHelper.Normalize(Evaluate(func.Arguments[argIndex + 1], context));
-            argIndex += 2;
 
             var matches = isSimpleCase
                 ? AreStructurallyEqual(baseValue, whenValue)
                 : whenValue is bool predicate && predicate;
             if (matches)
-                return thenValue;
+                return TypeCoercionHelper.Normalize(Evaluate(func.Arguments[argIndex + 1], context));
+            argIndex += 2;
         }
 
         return argIndex < func.Arguments.Count

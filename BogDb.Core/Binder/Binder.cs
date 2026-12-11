@@ -905,7 +905,11 @@ public class Binder
             ? null
             : ExpressionBinder.BindExpression(relPattern.PropertyBagExpression);
 
-        var isRecursive = relPattern.LowerBound != "1" || relPattern.UpperBound != "1";
+        if (relPattern.PathType is RecursivePathType.Shortest or RecursivePathType.AllShortest &&
+            (!int.TryParse(relPattern.LowerBound, out var minimum) || minimum != 1))
+            throw new InvalidOperationException("Lower bound of SHORTEST and ALL SHORTEST must be 1.");
+
+        var isRecursive = relPattern.PathType != RecursivePathType.Default || relPattern.LowerBound != "1" || relPattern.UpperBound != "1";
         var allowedConnections = BuildAllowedConnections(tableNames, srcNode, dstNode, relPattern.Direction, isRecursive);
         var queryRel = new QueryRel(
             relPattern.VariableName,

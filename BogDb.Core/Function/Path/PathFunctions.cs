@@ -82,19 +82,20 @@ internal static class PathFunctions
         r["is_trail"] = a =>
         {
             if (a.Length < 1) return null;
-            var rels = ExtractPathField(a[0], "_rels", "rels");
+            var rels = ExtractPathField(a[0], "rels", "_rels");
             if (rels == null) return null;
             var seen = new HashSet<object?>();
-            return (object?)rels.All(rel => seen.Add(TypeCoercionHelper.Normalize(rel)));
+            return (object?)rels.All(rel => seen.Add(rel is Main.RelationshipValue r ? r.Row : TypeCoercionHelper.Normalize(rel)));
         };
 
         r["is_acyclic"] = a =>
         {
             if (a.Length < 1) return null;
-            var nodes = ExtractPathField(a[0], "_nodes", "nodes");
+            var nodes = ExtractPathField(a[0], "nodes", "_nodes");
             if (nodes == null) return null;
             var seen = new HashSet<object?>();
-            return (object?)nodes.All(n => seen.Add(TypeCoercionHelper.Normalize(n)));
+            return (object?)nodes.All(n => seen.Add(n is Main.NodeProperties { NodeId: { } id } node
+                ? (node.TableName.ToUpperInvariant(), id) : TypeCoercionHelper.Normalize(n)));
         };
     }
 

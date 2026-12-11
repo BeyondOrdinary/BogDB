@@ -12,6 +12,7 @@ namespace BogDb.Core.Binder;
 public class ExpressionBinder
 {
     private readonly Binder _queryBinder;
+    private bool DeferArithmetic { get; init; }
 
     public ExpressionBinder(Binder queryBinder)
     {
@@ -232,13 +233,16 @@ public class ExpressionBinder
             return BindExpression(expanded);
         }
 
-        // Bind all child arguments first
+        // Arithmetic in a conditional branch can fail. Defer its evaluation until CASE selects it.
+        var argumentBinder = !DeferArithmetic && func.FunctionName is "CASE" or "CASE_SIMPLE"
+            ? new ExpressionBinder(_queryBinder) { DeferArithmetic = true }
+            : this;
         var args = new List<Expression>();
         for (var i = 0; i < func.GetNumChildren(); i++)
-            args.Add(BindExpression(func.GetChild(i)));
+            args.Add(argumentBinder.BindExpression(func.GetChild(i)));
 
         // Constant-fold literal+literal arithmetic at bind time
-        if (args.Count == 2 &&
+        if (!DeferArithmetic && args.Count == 2 &&
             (func.FunctionName == "+" || func.FunctionName == "-" ||
              func.FunctionName == "*" || func.FunctionName == "/"))
         {
