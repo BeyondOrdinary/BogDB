@@ -745,7 +745,7 @@ public class Transformer
         var exprs = new List<ParsedExpression>();
         foreach (var exprCtx in ctx.oC_Expression())
             exprs.Add(TransformExpression(exprCtx));
-        return new DeleteClause(exprs);
+        return new DeleteClause(exprs, ctx.DETACH() != null);
     }
 
     private SetClause TransformSet(CypherParser.OC_SetContext ctx)
@@ -1307,10 +1307,7 @@ public class Transformer
             else if (strCtx.CONTAINS() != null)
                 funcName = "contains";
             else
-            {
-                // Regular expression operator — not yet supported
-                return base_;
-            }
+                funcName = "regexp_full_match"; // Kùzu parity: a =~ b matches the whole string.
 
             var raw = base_.GetRawName() + " " + strCtx.GetText().Trim();
             var func = new ParsedFunctionExpression(funcName, raw);

@@ -462,6 +462,9 @@ public sealed class BogConnection : IDisposable
 
             var resultCollector = new BogDb.Core.Processor.Operator.Result.ResultCollector(physicalPlan.LastOperator, 999, columnNames)
             {
+                DiscardRows = boundStatement is BogDb.Core.Binder.BoundRegularQuery writeOnly &&
+                    writeOnly.GetNumSingleQueries() > 0 &&
+                    !writeOnly.GetSingleQuery(writeOnly.GetNumSingleQueries() - 1).HasReturnClause(),
                 HasPositionalRows = columnNames.Length > 0
             };
             executingWrite = requiresWrite;

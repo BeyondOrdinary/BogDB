@@ -14,9 +14,11 @@ namespace BogDb.Core.Parser
     public class DeleteClause : UpdatingClause
     {
         public List<ParsedExpression> Expressions { get; }
-        public DeleteClause(List<ParsedExpression> expressions) : base(ClauseType.DELETE)
+        public bool IsDetach { get; }
+        public DeleteClause(List<ParsedExpression> expressions, bool isDetach = false) : base(ClauseType.DELETE)
         {
             Expressions = expressions;
+            IsDetach = isDetach;
         }
     }
 

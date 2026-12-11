@@ -21,6 +21,12 @@ namespace BogDb.Core.Processor.Operator.Result;
 public sealed class ResultCollector : PhysicalOperator
 {
     internal bool HasPositionalRows { get; init; }
+
+    /// <summary>
+    /// Runs the plan without keeping its rows: a query that ends in a write clause instead of RETURN
+    /// produces no rows, as in Kùzu.
+    /// </summary>
+    internal bool DiscardRows { get; init; }
     public uint TuplesCollected { get; private set; }
     public List<object[]> Rows { get; }
     public double? ProfileMilliseconds { get; private set; }
@@ -48,6 +54,8 @@ public sealed class ResultCollector : PhysicalOperator
         while (Children[0].GetNextTuple(context))
         {
             TuplesCollected++;
+            if (DiscardRows)
+                continue;
             if (context.CurrentProjectionRow != null)
             {
                 Rows.Add(context.CurrentProjectionRow);

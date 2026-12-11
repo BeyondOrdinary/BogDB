@@ -14,13 +14,16 @@ namespace BogDb.Core.Planner.Operator;
 public sealed class LogicalDeleteNode : LogicalOperator
 {
     public List<Expression> DeleteNodes { get; }
+    public bool IsDetach { get; }
 
     public LogicalDeleteNode(
         List<Expression> deleteNodes,
-        LogicalOperator child) 
+        LogicalOperator child,
+        bool isDetach = false)
         : base(LogicalOperatorType.LOGICAL_DELETE_NODE, child)
     {
         DeleteNodes = deleteNodes;
+        IsDetach = isDetach;
     }
 
     public override string GetExpressionsForPrinting()

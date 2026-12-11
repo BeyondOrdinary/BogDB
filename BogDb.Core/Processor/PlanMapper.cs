@@ -440,7 +440,7 @@ public sealed class PlanMapper
     private PhysicalOperator MapLogicalDeleteNodeToPhysical(LogicalDeleteNode logicalOperator)
     {
         var child = MapOperator(logicalOperator.GetChild(0));
-        return new PhysicalDeleteNode(_database, logicalOperator.DeleteNodes, child, GetNextOperatorID());
+        return new PhysicalDeleteNode(_database, logicalOperator.DeleteNodes, child, GetNextOperatorID(), logicalOperator.IsDetach);
     }
 
     private PhysicalOperator MapLogicalDeleteRelToPhysical(LogicalDeleteRel logicalOperator)

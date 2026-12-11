@@ -1262,6 +1262,26 @@ internal class RelTableData : IVersionedTransactionParticipant, IRowUndoReplayHo
         return true;
     }
 
+    /// <summary>Whether the node has a relationship in this table that the transaction can see.</summary>
+    internal bool HasIncident(Transaction.Transaction tx, object id, ulong? tableId, bool outgoing, bool incoming)
+    {
+        using var guard = _rowLock.EnterScope();
+        return (outgoing && Any(_adjacencyIndex.GetOutgoing(id), true)) ||
+               (incoming && Any(_adjacencyIndex.GetIncoming(id), false));
+
+        bool Any(IReadOnlyList<AdjacencyEntry> rows, bool source)
+        {
+            foreach (var row in rows)
+            {
+                if (row.RowIndex >= _rowKeyIndex.Count || !_rowVersions.IsVisible(tx, row.RowIndex)) continue;
+                var key = _rowKeyIndex[row.RowIndex];
+                var owner = source ? key.FromTableId : key.ToTableId;
+                if (owner == null || owner == tableId) return true;
+            }
+            return false;
+        }
+    }
+
     internal void RemoveIncident(Transaction.Transaction tx, object id, ulong? tableId, bool outgoing, bool incoming)
     {
         using var guard = _rowLock.EnterScope();
