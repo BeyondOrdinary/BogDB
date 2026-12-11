@@ -45,10 +45,7 @@ internal static class CsvFileAccess
 
     private static List<string> ParseHeader(string filePath, string headerLine)
     {
-        var columns = headerLine
-            .Split(',', StringSplitOptions.TrimEntries)
-            .Select(column => column.Trim())
-            .ToList();
+        var columns = CsvRecordSplitter.Split(headerLine);
 
         if (columns.Count == 0 || columns.Any(string.IsNullOrWhiteSpace))
             throw new InvalidOperationException($"COPY source file '{filePath}' has an invalid header row.");

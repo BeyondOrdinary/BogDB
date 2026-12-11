@@ -104,7 +104,8 @@ public sealed class CopyNode : PhysicalOperator
             {
                 var csvReader = CsvFileAccess.OpenReader(_database, _filePath);
                 readerDisposable = csvReader;
-                rows = csvReader.ReadAllRows(colCount);
+                rows = csvReader.ReadAllRows(colCount,
+                    c => c < _propertyTypes.Count && _propertyTypes[c] == LogicalTypeID.LIST);
             }
 
             foreach (var cells in rows)
@@ -122,6 +123,7 @@ public sealed class CopyNode : PhysicalOperator
                     var type = c < _propertyTypes.Count ? _propertyTypes[c] : LogicalTypeID.STRING;
                     props[_propertyNames[c]] = cell != null ? ParseCell(cell, type) : string.Empty;
                 }
+                CoerceListColumns(entry, props);
 
                 var id = primaryKeyIndex < 0 ? table.AllocateSerial(context.Transaction) : props[_primaryKeyPropertyName];
                 props[_primaryKeyPropertyName] = id;
@@ -167,9 +169,103 @@ public sealed class CopyNode : PhysicalOperator
                 System.Globalization.CultureInfo.InvariantCulture, out var f) => f,
             LogicalTypeID.BOOL when bool.TryParse(trimmed, out var b) => b,
             LogicalTypeID.STRING => trimmed,
+            LogicalTypeID.LIST when trimmed.Length > 0 => ParseListLiteral(trimmed),
             // Fallback: return string for any unrecognised type or failed parse
             _ => trimmed
         };
+    }
+
+    /// <summary>
+    /// Converts parsed list cells to their declared element type and checks fixed array lengths.
+    /// An empty list cell leaves the property null.
+    /// </summary>
+    internal static void CoerceListColumns(Catalog.TableCatalogEntry? entry, Dictionary<string, object> props)
+    {
+        if (entry == null) return;
+        foreach (var name in new List<string>(props.Keys))
+        {
+            if (!entry.ContainsProperty(name)) continue;
+            var property = entry.GetProperty(name);
+            if (!property.TypeDescriptor.IsNestedList) continue;
+            var value = props[name];
+            var coerced = value is string { Length: 0 }
+                ? null
+                : Catalog.PropertyValueCoercion.CoercePropertyValue(property, value);
+            if (coerced is null) props.Remove(name);
+            else props[name] = coerced;
+        }
+    }
+
+    /// <summary>
+    /// Parses a list cell such as <c>[1.5,2.5]</c>, <c>[[1,2],[3]]</c> or <c>['a','b,c']</c>. Elements stay
+    /// strings, or null for <c>null</c> or an empty element; property coercion converts them.
+    /// </summary>
+    internal static List<object?> ParseListLiteral(string text)
+    {
+        var position = 0;
+        var list = ParseList(text, ref position);
+        SkipSpaces(text, ref position);
+        if (position != text.Length)
+            throw new InvalidOperationException($"Cannot parse '{text}' as a list.");
+        return list;
+    }
+
+    private static List<object?> ParseList(string text, ref int position)
+    {
+        SkipSpaces(text, ref position);
+        if (position >= text.Length || text[position] != '[')
+            throw new InvalidOperationException($"Cannot parse '{text}' as a list.");
+        position++;
+        var list = new List<object?>();
+        SkipSpaces(text, ref position);
+        if (position < text.Length && text[position] == ']')
+        {
+            position++;
+            return list;
+        }
+
+        while (true)
+        {
+            SkipSpaces(text, ref position);
+            if (position >= text.Length)
+                throw new InvalidOperationException($"Cannot parse '{text}' as a list.");
+            var c = text[position];
+            if (c == '[')
+                list.Add(ParseList(text, ref position));
+            else if (c is '\'' or '"')
+            {
+                var end = text.IndexOf(c, position + 1);
+                if (end < 0)
+                    throw new InvalidOperationException($"Cannot parse '{text}' as a list.");
+                list.Add(text[(position + 1)..end]);
+                position = end + 1;
+            }
+            else
+            {
+                var start = position;
+                while (position < text.Length && text[position] is not (',' or ']'))
+                    position++;
+                var element = text[start..position].Trim();
+                list.Add(element.Length == 0 || element.Equals("null", StringComparison.OrdinalIgnoreCase) ? null : element);
+            }
+
+            SkipSpaces(text, ref position);
+            if (position >= text.Length)
+                throw new InvalidOperationException($"Cannot parse '{text}' as a list.");
+            if (text[position] == ']')
+            {
+                position++;
+                return list;
+            }
+            if (text[position] != ',')
+                throw new InvalidOperationException($"Cannot parse '{text}' as a list.");
+            position++;
+        }
+    }
+
+    private static void SkipSpaces(string text, ref int position)
+    {
+        while (position < text.Length && char.IsWhiteSpace(text[position])) position++;
     }
 
     internal static bool IsParquetFile(string filePath)
