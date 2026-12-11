@@ -386,4 +386,21 @@ public class QueryCorrectnessTests
             "RETURN var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x)").Single();
         Assert.Equal(new object?[] { 0.25, 0.5, 0.5, Math.Sqrt(0.5) }, row);
     }
+
+    [Fact]
+    public void IntegersWrittenToDoubleColumnsAreStoredAsDoubles()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        c.Query("CREATE NODE TABLE N(id INT64 PRIMARY KEY, d DOUBLE)").ThrowIfFailed();
+        c.Query("CREATE REL TABLE R(FROM N TO N, w DOUBLE)").ThrowIfFailed();
+        c.Query("CREATE (:N {id: 1, d: 0.5}), (:N {id: 2, d: 3}), (:N {id: 3, d: 0})").ThrowIfFailed();
+        c.Query("MATCH (a:N {id: 1}), (b:N {id: 2}) CREATE (a)-[:R {w: 0.5}]->(b)").ThrowIfFailed();
+        c.Query("MATCH (a:N {id: 2}), (b:N {id: 3}) CREATE (a)-[:R {w: 2}]->(b)").ThrowIfFailed();
+        c.Query("MATCH (n:N {id: 1}) SET n.d = 7").ThrowIfFailed();
+
+        Assert.Equal(new object?[] { 0.0, 3.0, 7.0 }, Rows(c, "MATCH (n:N) RETURN n.d ORDER BY n.d").Select(r => r[0]));
+        Assert.Equal(new object?[] { 0.5, 2.0 }, Rows(c, "MATCH ()-[r:R]->() RETURN r.w ORDER BY r.w").Select(r => r[0]));
+        Assert.Equal(2.5, Single(c, "MATCH p = (a:N {id: 1})-[:R* WSHORTEST(w)]->(b:N {id: 3}) RETURN cost(p)"));
+    }
 }

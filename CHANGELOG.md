@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `UNWIND rels(p) AS r DELETE r` deletes the selected relationship by row identity, preserving its parallel siblings.
 - Weighted shortest-path queries share traversal work across tied prefixes and stream matching paths as they are requested. This reduces memory use on dense graphs, including queries with a hop limit or `LIMIT`.
+- An integer written to a `DOUBLE` or `FLOAT` property is stored as a double. Previously a relationship table that already held a fractional value rejected `CREATE (a)-[:R {w: 2}]->(b)` with "Object must be of type Int64", and node columns mixed integer and double values.
 
 ## [2.3.1] - 2026-12-11
 
