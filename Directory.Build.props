@@ -4,6 +4,9 @@
     <VersionSuffix Condition="'$(VersionSuffix)' == ''"></VersionSuffix>
     <PackageVersion Condition="'$(PackageVersion)' == '' and '$(VersionSuffix)' != ''">$(VersionPrefix)-$(VersionSuffix)</PackageVersion>
     <PackageVersion Condition="'$(PackageVersion)' == ''">$(VersionPrefix)</PackageVersion>
+    <!-- Stamp the package version, including a prerelease suffix the publish workflow passes as
+         /p:PackageVersion, into the assembly. version() reports this value. -->
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(PackageVersion)</InformationalVersion>
     <Authors>Beyond Ordinary Software Solutions</Authors>
     <Company>Beyond Ordinary Software Solutions</Company>
     <Copyright>Copyright (c) Beyond Ordinary Software Solutions</Copyright>

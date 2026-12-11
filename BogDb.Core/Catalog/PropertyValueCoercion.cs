@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using BogDb.Core.Common;
 
 namespace BogDb.Core.Catalog;
@@ -68,7 +69,9 @@ internal static class PropertyValueCoercion
             return null;
 
         if (level == descriptor.ListDepth)
-            return CoerceLeafValue(descriptor.LeafType, value);
+            return value is string text && descriptor.LeafType != LogicalTypeID.STRING
+                ? ParseLeafText(propertyName, descriptor, text)
+                : CoerceLeafValue(descriptor.LeafType, value);
 
         if (value is string || value is not IEnumerable enumerable)
             throw new InvalidOperationException(
@@ -83,6 +86,36 @@ internal static class PropertyValueCoercion
                 $"Property '{propertyName}' of type {descriptor.DeclaredType} expects {length} elements " +
                 $"but got {list.Count}.");
         return list;
+    }
+
+    /// <summary>
+    /// Parses a list element given as text, such as one read from a CSV cell, as the declared element
+    /// type. Text that is not a value of that type is an error rather than a guess.
+    /// </summary>
+    private static object? ParseLeafText(string propertyName, DeclaredTypeDescriptor descriptor, string text)
+    {
+        var s = text.Trim();
+        var invariant = CultureInfo.InvariantCulture;
+        object? parsed = descriptor.LeafType switch
+        {
+            LogicalTypeID.BOOL => bool.TryParse(s, out var b) ? b : null,
+            LogicalTypeID.INT64 or LogicalTypeID.SERIAL => long.TryParse(s, NumberStyles.Integer, invariant, out var l) ? l : null,
+            LogicalTypeID.INT32 => int.TryParse(s, NumberStyles.Integer, invariant, out var i) ? i : null,
+            LogicalTypeID.INT16 => short.TryParse(s, NumberStyles.Integer, invariant, out var h) ? h : null,
+            LogicalTypeID.INT8 => sbyte.TryParse(s, NumberStyles.Integer, invariant, out var sb) ? sb : null,
+            LogicalTypeID.UINT64 => ulong.TryParse(s, NumberStyles.Integer, invariant, out var ul) ? ul : null,
+            LogicalTypeID.UINT32 => uint.TryParse(s, NumberStyles.Integer, invariant, out var ui) ? ui : null,
+            LogicalTypeID.UINT16 => ushort.TryParse(s, NumberStyles.Integer, invariant, out var us) ? us : null,
+            LogicalTypeID.UINT8 => byte.TryParse(s, NumberStyles.Integer, invariant, out var ub) ? ub : null,
+            LogicalTypeID.DOUBLE => double.TryParse(s, NumberStyles.Float, invariant, out var d) ? d : null,
+            LogicalTypeID.FLOAT => float.TryParse(s, NumberStyles.Float, invariant, out var f) ? f : null,
+            LogicalTypeID.DATE => DateOnly.TryParse(s, invariant, DateTimeStyles.None, out var date) ? date.ToString("yyyy-MM-dd", invariant) : null,
+            LogicalTypeID.TIMESTAMP => DateTime.TryParse(s, invariant, DateTimeStyles.RoundtripKind, out _) ? s : null,
+            LogicalTypeID.UUID => Guid.TryParse(s, out var g) ? g.ToString("D") : null,
+            _ => CoerceLeafValue(descriptor.LeafType, s)
+        };
+        return parsed ?? throw new InvalidOperationException(
+            $"Property '{propertyName}' of type {descriptor.DeclaredType}: '{s}' is not a valid {descriptor.LeafType} value.");
     }
 
     private static object? CoerceLeafValue(LogicalTypeID leafType, object? value)

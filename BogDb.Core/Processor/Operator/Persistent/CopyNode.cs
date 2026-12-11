@@ -168,7 +168,8 @@ public sealed class CopyNode : PhysicalOperator
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var f) => f,
             LogicalTypeID.BOOL when bool.TryParse(trimmed, out var b) => b,
-            LogicalTypeID.STRING => trimmed,
+            // The splitter already trimmed unquoted cells; whitespace inside quotes is part of the value.
+            LogicalTypeID.STRING => raw,
             LogicalTypeID.LIST when trimmed.Length > 0 => ParseListLiteral(trimmed),
             // Fallback: return string for any unrecognised type or failed parse
             _ => trimmed

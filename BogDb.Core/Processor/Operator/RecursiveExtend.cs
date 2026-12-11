@@ -318,9 +318,14 @@ public sealed class RecursiveExtend : PhysicalOperator
         foreach (var edge in relTable.EnumerateOutgoingRows(nodeId, tx))
             yield return (edge, true);
         foreach (var edge in relTable.EnumerateIncomingRows(nodeId, tx))
-            if (!edge.Key.FromTableId.HasValue || !Equals(edge.Key.From, edge.Key.To))
-                yield return (edge, false); // An equal-key qualified row was already visited in the outgoing list.
+            if (!IsQualifiedSelfLoop(edge.Key))
+                yield return (edge, false);
     }
+
+    // A qualified self-loop is in both lists, so the outgoing pass already crossed it. Equal keys in
+    // different tables are distinct nodes: A(1)->B(1) must also be crossed backwards from B(1).
+    private static bool IsQualifiedSelfLoop(Main.EdgeKey key)
+        => key.FromTableId.HasValue && key.FromTableId == key.ToTableId && Equals(key.From, key.To);
 
     private bool TryResolveNode(
         object nodeId,
