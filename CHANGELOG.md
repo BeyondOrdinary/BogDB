@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-11
+
+Query correctness: simple `CASE`, path types such as `SHORTEST` and `WSHORTEST`, path functions, standard deviation and variance aggregates, and INT64 arithmetic. Behavior changes affect unknown functions, integer overflow and division by zero, and the values `nodes(p)` and `rels(p)` return. Review **Changed** before upgrading.
+
 ### Added
 
 - `stddev_samp`, `stddev_pop`, `var_samp` and `var_pop` aggregates.
@@ -427,7 +431,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...v2.0.0
