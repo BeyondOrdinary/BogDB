@@ -128,7 +128,7 @@ internal static class ArithmeticFunctions
             return leftIntervalForTimestamp.ApplyToTimestamp(rightTimestamp).ToString("o");
         if (a[0] is string || a[1] is string)
             return $"{a[0]}{a[1]}";
-        if (a[0] is long la && a[1] is long lb) return la + lb;
+        if (a[0] is long la && a[1] is long lb) return CheckedInt64(la, "+", lb);
         return ToD(a[0]) + ToD(a[1]);
     }
 
@@ -154,14 +154,14 @@ internal static class ArithmeticFunctions
         if (TryParseTimestamp(a[0], out leftTimestamp) &&
             TryParseTimestamp(a[1], out var rightTimestamp))
             return BogDbInterval.FromMicroseconds((leftTimestamp - rightTimestamp).Ticks / 10d);
-        if (a[0] is long la && a[1] is long lb) return la - lb;
+        if (a[0] is long la && a[1] is long lb) return CheckedInt64(la, "-", lb);
         return ToD(a[0]) - ToD(a[1]);
     }
 
     private static object? Mul(object?[] a)
     {
         if (a.Length < 2) return null;
-        if (a[0] is long la && a[1] is long lb) return la * lb;
+        if (a[0] is long la && a[1] is long lb) return CheckedInt64(la, "*", lb);
         return ToD(a[0]) * ToD(a[1]);
     }
 
@@ -173,25 +173,52 @@ internal static class ArithmeticFunctions
             var divisor = TypeCoercionHelper.ToInt64(a[1]);
             return interval.Divide(divisor);
         }
-        if (a[0] is long la && a[1] is long lb)
-            return lb != 0 ? (object?)(la / lb) : throw new DivideByZeroException();
-        var dv = ToD(a[1]);
-        return dv != 0.0 ? (object?)(ToD(a[0]) / dv) : double.NaN;
+        if (a[0] is long la && a[1] is long lb) return CheckedInt64(la, "/", lb);
+        // Floating-point division follows IEEE 754, as in Kùzu: 1.0 / 0 is infinity.
+        return ToD(a[0]) / ToD(a[1]);
     }
 
     private static object? Mod(object?[] a)
     {
         if (a.Length < 2) return null;
-        if (a[0] is long la && a[1] is long lb) return la % lb;
+        if (a[0] is long la && a[1] is long lb) return CheckedInt64(la, "%", lb);
         return ToD(a[0]) % ToD(a[1]);
     }
 
     private static object? Pow2(object?[] a)
         => a.Length >= 2 ? (object?)SysMath.Pow(ToD(a[0]), ToD(a[1])) : null;
 
+    /// <summary>
+    /// INT64 arithmetic with Kùzu's errors: a result outside INT64 is an error rather than a wrapped
+    /// value, and so is integer division or modulo by zero.
+    /// </summary>
+    internal static long CheckedInt64(long left, string op, long right)
+    {
+        if (right == 0 && op is "/" or "%")
+            throw new InvalidOperationException(op == "/" ? "Divide by zero." : "Modulo by zero.");
+        try
+        {
+            return op switch
+            {
+                "+" => checked(left + right),
+                "-" => checked(left - right),
+                "*" => checked(left * right),
+                "/" => checked(left / right),
+                "%" => right == -1 ? 0 : left % right,
+                _ => throw new ArgumentOutOfRangeException(nameof(op))
+            };
+        }
+        catch (OverflowException)
+        {
+            throw new InvalidOperationException($"Value {left} {op} {right} is not within INT64 range.");
+        }
+    }
+
     private static object? UnaryNegate(object? v) => v switch
     {
-        long l => (object?)(-l),
+        long l => l == long.MinValue
+            ? throw new InvalidOperationException($"Value -({l}) is not within INT64 range.")
+            : (object?)(-l),
         double d => (object?)(-d),
         BogDbInterval interval => (object?)Negate(interval),
         _ => null
@@ -226,6 +253,12 @@ internal static class ArithmeticFunctions
 
     private static bool TryParseTimestamp(object? value, out DateTimeOffset timestamp)
     {
+        // ParseTimestamp reads a number as epoch time; in arithmetic a number is a number.
+        if (value is long or int or short or sbyte or ulong or uint or ushort or byte or double or float or decimal)
+        {
+            timestamp = default;
+            return false;
+        }
         var parsed = TimestampFunctions.ParseTimestamp(value);
         timestamp = parsed ?? default;
         return parsed.HasValue;

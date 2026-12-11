@@ -918,7 +918,11 @@ public class Binder
             inlineProperties,
             inlinePropertyBag,
             relPattern.LowerBound,
-            relPattern.UpperBound);
+            relPattern.UpperBound)
+        {
+            PathType = relPattern.PathType,
+            WeightProperty = relPattern.WeightProperty
+        };
         graph.AddQueryRel(queryRel);
 
         if (!string.IsNullOrEmpty(relPattern.VariableName))

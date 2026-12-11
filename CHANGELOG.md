@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `stddev_samp`, `stddev_pop`, `var_samp` and `var_pop` aggregates.
+- `cost(p)` returns the total weight of a path found by `WSHORTEST`.
+- `properties(list, 'key')` returns one property of each node or relationship in a list, such as `properties(nodes(p), 'name')`.
+
+### Changed
+
+Behavior changes that match Kùzu. Review them before upgrading:
+
+- Calling a function that does not exist is an error, such as "Function NO_SUCH_FUNCTION does not exist." Previously it returned null, and an unknown aggregate returned one null per row.
+- INT64 arithmetic that overflows is an error, such as "Value 9223372036854775807 + 1 is not within INT64 range." Integer division or modulo by zero is an error ("Divide by zero.", "Modulo by zero."). Previously overflow wrapped around and `1 / 0` returned 0. Floating-point division follows IEEE 754, so `1.0 / 0` is infinity instead of NaN.
+- `nodes(p)` and `rels(p)` return the nodes and relationships of a path, with their properties, instead of node keys and internal edge keys. `UNWIND nodes(p) AS n RETURN n.name` and `list_transform(nodes(p), n -> n.name)` now work.
+
+### Fixed
+
+- A simple `CASE x WHEN v THEN … END` compares `x` with each `WHEN` value. Previously the parser read every simple CASE as a searched one, so it always took the `ELSE` branch or returned null.
+- Variable-length patterns honor their path type. `SHORTEST` returns one path of the fewest hops to each destination and `ALL SHORTEST` every such path; previously both returned every path. `WSHORTEST(prop)` and `ALL WSHORTEST(prop)` minimize the sum of a non-negative relationship property. `TRAIL` allows repeated nodes but not repeated relationships, and `ACYCLIC` allows neither.
+- Adding to or subtracting from a large integer no longer fails with a timestamp range error.
+
 ## [2.2.0] - 2026-12-10
 
 Cypher fixes and behavior that now matches Kùzu: `=~`, `uuid()`, column defaults, joins over shared primary keys and COPY of list columns. Three behavior changes affect `DELETE`, NULL ordering and write queries without `RETURN`. Review **Changed** before upgrading.

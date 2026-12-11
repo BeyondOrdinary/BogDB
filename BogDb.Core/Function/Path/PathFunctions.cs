@@ -21,13 +21,24 @@ internal static class PathFunctions
         r["nodes"] = a =>
         {
             if (a.Length < 1) return null;
-            return (object?)ExtractPathField(a[0], "_nodes", "nodes");
+            return (object?)ExtractPathField(a[0], "nodes", "_nodes");
         };
 
         r["rels"] = r["relationships"] = a =>
         {
             if (a.Length < 1) return null;
-            return (object?)ExtractPathField(a[0], "_rels", "rels", "relationships");
+            return (object?)ExtractPathField(a[0], "rels", "relationships", "_rels");
+        };
+
+        // cost(p) — the total weight of a path found by WSHORTEST, null for other paths
+        r["cost"] = a =>
+        {
+            if (a.Length < 1) return null;
+            return a[0] switch
+            {
+                IDictionary<string, object?> d when d.TryGetValue("_cost", out var c) => c,
+                _ => null
+            };
         };
 
         // length(path) — number of relationships in the path
@@ -48,6 +59,14 @@ internal static class PathFunctions
         r["properties"] = a =>
         {
             if (a.Length < 1 || a[0] == null) return null;
+            // properties(nodes(p), 'name') — one property of each node or relationship in a list
+            if (a.Length >= 2 && a[1] is string key && a[0] is System.Collections.IEnumerable items &&
+                a[0] is not string && a[0] is not System.Collections.IDictionary)
+                return (object?)items.Cast<object?>().Select(item => item switch
+                {
+                    IDictionary<string, object?> d => d.TryGetValue(key, out var v) ? v : null,
+                    _ => null
+                }).ToList();
             if (a[0] is Dictionary<string, object?> sd)
                 return (object?)sd.Where(kv => !kv.Key.StartsWith('_'))
                                   .ToDictionary(kv => kv.Key, kv => kv.Value,

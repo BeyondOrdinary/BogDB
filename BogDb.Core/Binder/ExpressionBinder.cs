@@ -264,14 +264,14 @@ public class ExpressionBinder
                 {
                     var l = cL.ToDouble(null);
                     var r = cR.ToDouble(null);
-                    var res = func.FunctionName switch { "+" => l + r, "-" => l - r, "*" => l * r, _ => r != 0 ? l / r : double.NaN };
+                    var res = func.FunctionName switch { "+" => l + r, "-" => l - r, "*" => l * r, _ => l / r };
                     return new LiteralExpression(res, LogicalTypeID.DOUBLE);
                 }
                 else
                 {
                     var l = cL.ToInt64(null);
                     var r = cR.ToInt64(null);
-                    var res = func.FunctionName switch { "+" => l + r, "-" => l - r, "*" => l * r, _ => r != 0 ? l / r : 0L };
+                    var res = Function.Arithmetic.ArithmeticFunctions.CheckedInt64(l, func.FunctionName, r);
                     return new LiteralExpression(res, LogicalTypeID.INT64);
                 }
             }
@@ -381,12 +381,14 @@ SkipConstantFold:
             "min" or "max" => args.Count > 0 ? args[0].DataType : LogicalTypeID.ANY,
             "collect" => LogicalTypeID.LIST,
             "count_if" => LogicalTypeID.INT64,
+            "stddev_samp" or "stddev_pop" or "var_samp" or "var_pop" => LogicalTypeID.DOUBLE,
 
             _ => LogicalTypeID.ANY
         };
 
         // Determine if this is an aggregate function
-        var isAggregate = name is "count" or "count_star" or "sum" or "avg" or "min" or "max" or "collect" or "count_if";
+        var isAggregate = name is "count" or "count_star" or "sum" or "avg" or "min" or "max" or "collect" or "count_if"
+            or "stddev_samp" or "stddev_pop" or "var_samp" or "var_pop";
 
         var element = name switch
         {

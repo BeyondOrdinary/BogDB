@@ -2208,7 +2208,9 @@ public sealed class Planner
         {
             PerHopPredicate = rel.PerHopPredicate,
             PerHopRelVariable = rel.PerHopRelVariable,
-            PerHopNodeVariable = rel.PerHopNodeVariable
+            PerHopNodeVariable = rel.PerHopNodeVariable,
+            PathType = rel.PathType,
+            WeightProperty = rel.WeightProperty
         };
     }
 

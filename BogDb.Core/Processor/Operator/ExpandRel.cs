@@ -117,7 +117,8 @@ public sealed class ExpandRel : PhysicalOperator
 
                 if (!string.IsNullOrEmpty(_queryRel.PathVariableName))
                 {
-                    var pathDict = BuildSingleHopPath(actualSrcId, actualDstId, relRef);
+                    var pathDict = BuildSingleHopPath(actualSrcId, actualDstId, relRef, srcProps, dstProps,
+                        RecursiveExtend.PathRelationship(_database, _currentRelTableName, _iterator.Current.Value));
                     context.CurrentScalarBindings ??= new Dictionary<string, object?>(System.StringComparer.OrdinalIgnoreCase);
                     context.CurrentScalarBindings[_queryRel.PathVariableName] = pathDict;
                     context.CurrentVariableProperties[_queryRel.PathVariableName] = pathDict
@@ -308,17 +309,17 @@ public sealed class ExpandRel : PhysicalOperator
             yield return (boundOwner ?? candidateTableNames[0], new Dictionary<string, object> { ["id"] = nodeId });
     }
 
-    private static Dictionary<string, object?> BuildSingleHopPath(object srcId, object dstId, Main.RelRowRef relRef)
+    private static Dictionary<string, object?> BuildSingleHopPath(
+        object srcId, object dstId, Main.RelRowRef relRef,
+        Dictionary<string, object> srcProps, Dictionary<string, object> dstProps, Dictionary<string, object> rel)
     {
-        var nodeIds = new List<object?> { srcId, dstId };
-        var rels = new List<object?> { relRef };
         return new Dictionary<string, object?>(System.StringComparer.OrdinalIgnoreCase)
         {
-            ["_nodes"] = nodeIds,
-            ["_rels"] = rels,
+            ["_nodes"] = new List<object?> { srcId, dstId },
+            ["_rels"] = new List<object?> { relRef },
             ["_length"] = 1L,
-            ["nodes"] = nodeIds,
-            ["rels"] = rels
+            ["nodes"] = new List<object?> { srcProps, dstProps },
+            ["rels"] = new List<object?> { rel }
         };
     }
 }

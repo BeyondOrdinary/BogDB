@@ -117,6 +117,9 @@ public class QueryRel
     public string? PerHopRelVariable { get; set; }
     public string? PerHopNodeVariable { get; set; }
 
+    public Parser.RecursivePathType PathType { get; set; }
+    public string? WeightProperty { get; set; }
+
     public QueryRel(
         string variableName,
         List<string> tableNames,
