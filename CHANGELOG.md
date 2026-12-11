@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-10
+
+Fixed-size array types, and COPY support for quoted CSV fields and list columns.
+
 ### Added
 
 - Fixed-size array types such as `FLOAT[3]` and `INT64[3][2]`, as in Kùzu. The last suffix is the outer level, so `INT64[3][2]` holds two lists of three values. `CREATE`, `SET`, `MERGE`, `COPY` and the C# write API reject a value of the wrong length. Arrays are stored and queried as lists, so list functions, vector functions and vector indexes accept them.
@@ -375,7 +379,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...v2.0.0
 [1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...v1.4.1
