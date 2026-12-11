@@ -1,5 +1,5 @@
 ﻿# Golden Bless Report
-Blessed at: 2026-12-11T03:21:36.0417810Z
+Blessed at: 2026-12-11T12:34:00.2254390Z
 
 ## corpus-basic.cypher
 - Queries: 8
@@ -55,7 +55,7 @@ Blessed at: 2026-12-11T03:21:36.0417810Z
 
 ## corpus-paths.cypher
 - Queries: 9
-- New: 0, Changed: 0
+- New: 0, Changed: 2
 
 ## corpus-functions.cypher
 - Queries: 8
@@ -83,23 +83,23 @@ Blessed at: 2026-12-11T03:21:36.0417810Z
 
 ## corpus-transactional.cypher
 - Queries: 28
-- New: 0, Changed: 3
+- New: 0, Changed: 0
 
 ## corpus-transactional-graph.cypher
 - Queries: 17
-- New: 0, Changed: 3
+- New: 0, Changed: 0
 
 ## corpus-path-endpoints.cypher
 - Queries: 8
-- New: 0, Changed: 0
+- New: 0, Changed: 1
 
 ## corpus-errors-extended.cypher
 - Queries: 14
-- New: 0, Changed: 0
+- New: 0, Changed: 3
 
 ## corpus-string-functions.cypher
 - Queries: 10
-- New: 0, Changed: 0
+- New: 0, Changed: 1
 
 ## corpus-with-chaining.cypher
 - Queries: 8
@@ -107,7 +107,7 @@ Blessed at: 2026-12-11T03:21:36.0417810Z
 
 ## corpus-merge.cypher
 - Queries: 19
-- New: 0, Changed: 1
+- New: 0, Changed: 0
 
 ## corpus-temporal-arithmetic.cypher
 - Queries: 88
@@ -171,7 +171,7 @@ Blessed at: 2026-12-11T03:21:36.0417810Z
 
 ## corpus-nested-types-depth.cypher
 - Queries: 15
-- New: 0, Changed: 0
+- New: 0, Changed: 1
 
 ## corpus-explain.cypher
 - Queries: 2

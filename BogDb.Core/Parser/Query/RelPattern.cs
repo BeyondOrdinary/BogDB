@@ -8,6 +8,25 @@ public enum ArrowDirection { LEFT, RIGHT, BOTH }
 /// A parsed relationship pattern like -[r:KNOWS]-> 
 /// Minimal definition for Phase 8; recursive/weighted rels are Phase 9+.
 /// </summary>
+/// <summary>The path semantic a variable-length relationship asks for, as in Kùzu's kU_RecursiveType.</summary>
+public enum RecursivePathType
+{
+    /// <summary>No keyword: every path within the bounds that repeats no node.</summary>
+    Default,
+    /// <summary><c>SHORTEST</c>: one path of the fewest hops to each destination.</summary>
+    Shortest,
+    /// <summary><c>ALL SHORTEST</c>: every path of the fewest hops to each destination.</summary>
+    AllShortest,
+    /// <summary><c>WSHORTEST(prop)</c>: one path of the least total weight to each destination.</summary>
+    WeightedShortest,
+    /// <summary><c>ALL WSHORTEST(prop)</c>: every path of the least total weight to each destination.</summary>
+    AllWeightedShortest,
+    /// <summary><c>TRAIL</c>: paths that repeat no relationship.</summary>
+    Trail,
+    /// <summary><c>ACYCLIC</c>: paths that repeat no node.</summary>
+    Acyclic
+}
+
 public class RelPattern
 {
     public string VariableName { get; }
@@ -24,6 +43,10 @@ public class RelPattern
     public string? RecursiveRelVariable { get; }
     public string? RecursiveNodeVariable { get; }
     public ParsedExpression? RecursiveFilter { get; }
+
+    public RecursivePathType PathType { get; init; }
+    /// <summary>The relationship property <c>WSHORTEST(prop)</c> sums.</summary>
+    public string? WeightProperty { get; init; }
 
     public RelPattern(
         string variableName,

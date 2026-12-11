@@ -846,7 +846,7 @@ public class EndToEndPipelineTests
             "MATCH (c1:Company)-[p:PARTNERS_WITH*2..2]->(c2:Company) " +
             "WHERE c1.id = 10 AND c2.id = 40 " +
             "RETURN length(p), array_length(nodes(p)), array_length(rels(p)), " +
-            "list_element(nodes(p), 1), list_element(nodes(p), 3)");
+            "list_element(nodes(p), 1).id, list_element(nodes(p), 3).id");
 
         Assert.True(result.IsSuccess, result.ErrorMessage);
         Assert.Equal(1UL, result.GetNumTuples());

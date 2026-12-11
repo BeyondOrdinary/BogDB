@@ -1,6 +1,6 @@
 ﻿{
   "corpus": "corpus-paths.cypher",
-  "blessedAt": "2026-03-29T00:19:29.6979550Z",
+  "blessedAt": "2026-12-11T12:34:00.2254390Z",
   "queries": [
     {
       "name": "path_length_two_hop",
@@ -55,8 +55,8 @@
       ],
       "rows": [
         [
-          "10",
-          "40"
+          "{\u0022id\u0022:10,\u0022name\u0022:\u0022Acme\u0022,\u0022revenue\u0022:1000}",
+          "{\u0022id\u0022:40,\u0022name\u0022:\u0022Delta\u0022,\u0022revenue\u0022:2500}"
         ]
       ]
     },
@@ -137,8 +137,8 @@
       ],
       "rows": [
         [
-          "10",
-          "20"
+          "{\u0022id\u0022:10,\u0022name\u0022:\u0022Acme\u0022,\u0022revenue\u0022:1000}",
+          "{\u0022id\u0022:20,\u0022name\u0022:\u0022Beta\u0022,\u0022revenue\u0022:2000}"
         ]
       ]
     },

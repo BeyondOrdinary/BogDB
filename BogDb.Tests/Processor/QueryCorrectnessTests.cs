@@ -1,0 +1,179 @@
+using BogDb.Core.Main;
+using Xunit;
+
+namespace BogDb.Tests.Processor;
+
+/// <summary>
+/// Regressions for query results that were wrong without an error: simple CASE, unknown functions,
+/// shortest-path semantics, path functions and INT64 arithmetic.
+/// </summary>
+public class QueryCorrectnessTests
+{
+    // 1→2→3→4→5→6 weighs 5 in five hops; 1→4→5→6 weighs 7 in three.
+    private static BogConnection Chain(BogDatabase db)
+    {
+        var c = new BogConnection(db);
+        c.Query("CREATE NODE TABLE P(id INT64 PRIMARY KEY, age INT64)").ThrowIfFailed();
+        c.Query("CREATE REL TABLE K(FROM P TO P, w DOUBLE)").ThrowIfFailed();
+        c.Query("UNWIND range(1, 6) AS i CREATE (:P {id: i, age: 20 + i})").ThrowIfFailed();
+        c.Query("UNWIND [[1,2,1.0],[2,3,1.0],[3,4,1.0],[1,4,5.0],[4,5,1.0],[5,6,1.0]] AS e " +
+                "MATCH (a:P {id: e[1]}), (b:P {id: e[2]}) CREATE (a)-[:K {w: e[3]}]->(b)").ThrowIfFailed();
+        return c;
+    }
+
+    private static List<object?[]> Rows(BogConnection c, string query)
+    {
+        var result = c.Query(query);
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        var rows = new List<object?[]>();
+        while (result.HasNext())
+        {
+            var row = result.GetNext();
+            rows.Add(Enumerable.Range(0, row.Count).Select(row.GetValue).ToArray());
+        }
+        return rows;
+    }
+
+    private static object? Single(BogConnection c, string query) => Rows(c, query).Single()[0];
+
+    private static string Error(BogConnection c, string query)
+    {
+        var result = c.Query(query);
+        Assert.False(result.IsSuccess, $"Expected '{query}' to fail.");
+        return result.ErrorMessage!;
+    }
+
+    private static object?[] Items(object? list) => ((System.Collections.IEnumerable)list!).Cast<object?>().ToArray();
+
+    [Fact]
+    public void SimpleCaseComparesTheSubjectWithEachWhen()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        Assert.Equal(new object?[] { "even", "one", null }, Rows(c,
+            "RETURN CASE 2 % 2 WHEN 0 THEN 'even' ELSE 'odd' END, CASE 1 WHEN 1 THEN 'one' END, CASE 'a' WHEN 'b' THEN 'B' END").Single());
+        Assert.Equal(new object?[] { "odd", "even", "odd" }, Rows(c,
+            "MATCH (p:P) RETURN CASE p.age % 2 WHEN 0 THEN 'even' ELSE 'odd' END ORDER BY p.age LIMIT 3").Select(r => r[0]));
+        Assert.Equal("big", Single(c, "RETURN CASE WHEN 5 > 3 THEN 'big' ELSE 'small' END"));
+    }
+
+    [Fact]
+    public void UnknownFunctionsAreErrors()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        Assert.Contains("NO_SUCH_FUNCTION does not exist", Error(c, "RETURN no_such_function(1)"));
+        Assert.Contains("NO_SUCH_AGGREGATE does not exist", Error(c, "MATCH (p:P) RETURN no_such_aggregate(p.age)"));
+    }
+
+    [Fact]
+    public void StandardDeviationAndVarianceAggregate()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        // Ages 21..26: the squared deviations sum to 17.5.
+        var row = Rows(c, "MATCH (p:P) RETURN stddev_samp(p.age), stddev_pop(p.age), var_samp(p.age), var_pop(p.age)").Single();
+        Assert.Equal(Math.Sqrt(3.5), (double)row[0]!, 9);
+        Assert.Equal(Math.Sqrt(17.5 / 6), (double)row[1]!, 9);
+        Assert.Equal(3.5, (double)row[2]!, 9);
+        Assert.Equal(17.5 / 6, (double)row[3]!, 9);
+        Assert.Null(Single(c, "MATCH (p:P {id: 1}) RETURN stddev_samp(p.age)"));
+        Assert.Equal(new object?[] { 0L, 1L }, Rows(c,
+            "MATCH (p:P) RETURN p.age % 2 AS k, var_pop(p.age) AS v ORDER BY k").Select(r => r[0]));
+    }
+
+    [Fact]
+    public void ShortestKeepsOnePathOfTheFewestHopsPerDestination()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        Assert.Equal(new object?[] { 3L }, Rows(c,
+            "MATCH p = (a:P {id: 1})-[:K* SHORTEST 1..5]->(b:P {id: 6}) RETURN length(p)").Select(r => r[0]));
+        Assert.Equal(new object?[] { 3L }, Rows(c,
+            "MATCH p = (a:P {id: 1})-[:K* ALL SHORTEST 1..5]->(b:P {id: 6}) RETURN length(p)").Select(r => r[0]));
+        var perDestination = Rows(c, "MATCH p = (a:P {id: 1})-[:K* SHORTEST 1..5]->(b:P) RETURN b.id, length(p) ORDER BY b.id");
+        Assert.Equal(new[] { "2:1", "3:2", "4:1", "5:2", "6:3" }, perDestination.Select(r => $"{r[0]}:{r[1]}"));
+        // A diamond: 1→2→3 and 1→7→3 are both two hops.
+        c.Query("CREATE (:P {id: 7, age: 27})").ThrowIfFailed();
+        c.Query("MATCH (a:P {id: 1}), (b:P {id: 7}) CREATE (a)-[:K {w: 1.0}]->(b)").ThrowIfFailed();
+        c.Query("MATCH (a:P {id: 7}), (b:P {id: 3}) CREATE (a)-[:K {w: 1.0}]->(b)").ThrowIfFailed();
+        Assert.Equal(new[] { "1,2,3", "1,7,3" }, Rows(c,
+            "MATCH p = (a:P {id: 1})-[:K* ALL SHORTEST 1..5]->(b:P {id: 3}) RETURN properties(nodes(p), 'id')")
+            .Select(r => string.Join(",", Items(r[0]))).Order());
+        Assert.Single(Rows(c, "MATCH p = (a:P {id: 1})-[:K* SHORTEST 1..5]->(b:P {id: 3}) RETURN length(p)"));
+    }
+
+    [Fact]
+    public void WeightedShortestMinimisesTheWeightSum()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        var row = Rows(c, "MATCH p = (a:P {id: 1})-[e:K* WSHORTEST(w) 1..5]->(b:P {id: 6}) " +
+                          "RETURN length(p), cost(p), cost(e), properties(nodes(p), 'id')").Single();
+        Assert.Equal(5L, row[0]);
+        Assert.Equal(5.0, row[1]);
+        Assert.Equal(5.0, row[2]);
+        Assert.Equal(new object?[] { 1L, 2L, 3L, 4L, 5L, 6L }, Items(row[3]));
+        Assert.Contains("non-negative", Error(c,
+            "MATCH (a:P {id: 5})-[r:K]->() SET r.w = -1.0 WITH 1 AS x " +
+            "MATCH p = (a:P {id: 1})-[:K* WSHORTEST(w) 1..5]->(b:P {id: 6}) RETURN cost(p)"));
+    }
+
+    [Fact]
+    public void TrailRepeatsNodesButNotRelationships()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+        c.Query("MATCH (a:P {id: 3}), (b:P {id: 1}) CREATE (a)-[:K {w: 1.0}]->(b)").ThrowIfFailed();
+
+        // 1→2→3→1 returns to its start: a trail, but not acyclic.
+        Assert.Equal(new object?[] { 1L }, Rows(c,
+            "MATCH p = (a:P {id: 1})-[:K* TRAIL 3..3]->(b:P {id: 1}) RETURN count(*)").Select(r => r[0]));
+        Assert.Equal(new object?[] { 0L }, Rows(c,
+            "MATCH p = (a:P {id: 1})-[:K* ACYCLIC 3..3]->(b:P {id: 1}) RETURN count(*)").Select(r => r[0]));
+    }
+
+    [Fact]
+    public void PathFunctionsReturnNodesAndRelationships()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        const string path = "MATCH p = (a:P {id: 1})-[:K*3..3]->(b:P {id: 6}) ";
+        Assert.Equal(new object?[] { 21L, 24L, 25L, 26L }, Rows(c, path + "UNWIND nodes(p) AS n RETURN n.age").Select(r => r[0]));
+        var row = Rows(c, path + "RETURN properties(nodes(p), 'age'), properties(rels(p), 'w'), " +
+                                 "list_transform(nodes(p), n -> n.id), label(rels(p)[1])").Single();
+        Assert.Equal(new object?[] { 21L, 24L, 25L, 26L }, Items(row[0]));
+        Assert.Equal(new object?[] { 5.0, 1.0, 1.0 }, Items(row[1]));
+        Assert.Equal(new object?[] { 1L, 4L, 5L, 6L }, Items(row[2]));
+        Assert.Equal("K", row[3]);
+
+        var hop = Rows(c, "MATCH p = (a:P {id: 1})-[:K]->(b:P {id: 2}) RETURN properties(nodes(p), 'age'), properties(rels(p), 'w')").Single();
+        Assert.Equal(new object?[] { 21L, 22L }, Items(hop[0]));
+        Assert.Equal(new object?[] { 1.0 }, Items(hop[1]));
+        Assert.True((bool)Single(c, path + "RETURN is_acyclic(p) AND is_trail(p)")!);
+    }
+
+    [Fact]
+    public void Int64ArithmeticReportsOverflowAndDivisionByZero()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = Chain(db);
+
+        Assert.Contains("not within INT64 range", Error(c, "RETURN 9223372036854775807 + 1"));
+        Assert.Contains("not within INT64 range", Error(c, "RETURN 3000000000 * 4000000000"));
+        Assert.Contains("Divide by zero", Error(c, "RETURN 1 / 0"));
+        Assert.Contains("Modulo by zero", Error(c, "RETURN 5 % 0"));
+        Assert.Contains("not within INT64 range", Error(c, "MATCH (p:P {id: 1}) RETURN 9223372036854775807 + p.id"));
+        Assert.Contains("Divide by zero", Error(c, "MATCH (p:P {id: 1}) RETURN p.age / (p.id - 1)"));
+
+        Assert.Equal(double.PositiveInfinity, Single(c, "RETURN 1.0 / 0"));
+        Assert.Equal(-3L, Single(c, "RETURN -7 / 2"));
+        Assert.Equal(9223372036854775807L, Single(c, "RETURN 9223372036854775806 + 1"));
+    }
+}

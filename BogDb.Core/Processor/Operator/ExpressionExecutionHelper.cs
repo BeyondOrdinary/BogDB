@@ -334,7 +334,9 @@ internal static class ExpressionExecutionHelper
         if (name == "struct_extract")
             return Function.Struct.StructFunctions.Extract(args, context.Database?.Catalog);
 
-        return BogDb.Core.Function.FunctionDispatcher.Invoke(name, args);
+        if (!Function.FunctionDispatcher.IsKnown(name))
+            throw new InvalidOperationException($"Function {func.FunctionName.ToUpperInvariant()} does not exist.");
+        return Function.FunctionDispatcher.Invoke(name, args);
     }
 
     /// <summary>
