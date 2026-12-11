@@ -2266,10 +2266,11 @@ public partial class BogDatabase : IDisposable
 
     internal Dictionary<string, object> NormalizeNodePropertiesForRead(
         string tableName,
-        Dictionary<string, object> properties)
+        Dictionary<string, object> properties,
+        object? nodeId = null)
     {
         var entry = Catalog.GetTableCatalogEntry(null, tableName, useInternal: false);
-        return BogDb.Core.Catalog.PropertyValueCoercion.CoerceProperties(entry, properties, new NodeProperties(tableName, properties.Count));
+        return BogDb.Core.Catalog.PropertyValueCoercion.CoerceProperties(entry, properties, new NodeProperties(tableName, properties.Count) { NodeId = nodeId });
     }
 
     internal Dictionary<string, object> NormalizeRelPropertiesForRead(

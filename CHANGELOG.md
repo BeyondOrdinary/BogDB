@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Shortest paths honor exact one-hop bounds. Weighted searches preserve feasible paths under hop limits, include zero-weight ties in `ALL WSHORTEST`, and validate traversed weights. Integer weights retain their precision during selection and in `cost(p)`.
+- `SHORTEST` and `ALL SHORTEST` report an error if their lower bound differs from 1.
+- `TRAIL`, `is_trail(p)`, `is_acyclic(p)`, and `rels(p)` distinguish parallel relationships and nodes with the same key in different tables.
+- `CASE` evaluates only the selected result. An unused branch can no longer advance a sequence or raise an arithmetic error.
+- Variance and standard deviation preserve differences between adjacent large `INT64` values.
+
 ## [2.3.0] - 2026-12-11
 
 Query correctness: simple `CASE`, path types such as `SHORTEST` and `WSHORTEST`, path functions, standard deviation and variance aggregates, and INT64 arithmetic. Behavior changes affect unknown functions, integer overflow and division by zero, and the values `nodes(p)` and `rels(p)` return. Review **Changed** before upgrading.
