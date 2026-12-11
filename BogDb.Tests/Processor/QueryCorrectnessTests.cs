@@ -294,6 +294,80 @@ public class QueryCorrectnessTests
     }
 
     [Theory]
+    [InlineData(":R")]
+    [InlineData(":R*1..2")]
+    public void DeletingAnUnwoundRelationshipKeepsItsParallelSibling(string pattern)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 5), (1, 2, 8));
+        c.Query($"MATCH p=(a:N {{id:1}})-[{pattern}]->(b:N) UNWIND rels(p) AS r " +
+                "WITH r WHERE r.w = 8 DELETE r").ThrowIfFailed();
+        Assert.Equal(5L, Single(c, "MATCH ()-[r:R]->() RETURN r.w"));
+        c.Query("MATCH p=()-[:R]->() UNWIND rels(p) AS r DELETE r").ThrowIfFailed();
+        Assert.Equal(0L, Single(c, "MATCH ()-[r:R]->() RETURN count(r)"));
+    }
+
+    [Fact]
+    public void AllWeightedShortestStreamsDenseTiesAndHonorsTheDestination()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db);
+        c.Query("UNWIND range(1,9) AS i CREATE (:N {id:i})").ThrowIfFailed();
+        c.Query("MATCH (a:N),(b:N) WHERE a.id <> b.id CREATE (a)-[:R {w:0}]->(b)").ThrowIfFailed();
+
+        const string match = "MATCH p=(a:N {id:1})-[:R* ALL WSHORTEST(w) 1..5]->(b:N {id:9}) ";
+        const string first = match + "RETURN cost(p) LIMIT 1";
+        Assert.Equal(0L, Single(c, first));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0L, Single(c, first));
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        // Retaining every equal-cost prefix before LIMIT used over 25 MiB for this graph.
+        Assert.True(bytes < 8 * 1024 * 1024, $"First path allocated {bytes:N0} bytes.");
+        // Choose and order zero to four intermediate vertices from the seven available.
+        Assert.Equal(1100L, Single(c, match + "RETURN count(*)"));
+    }
+
+    [Fact]
+    public void AllWeightedShortestKeepsTiesCreatedByFloatingPointAddition()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db);
+        c.Query("UNWIND range(1,4) AS i CREATE (:N {id:i})").ThrowIfFailed();
+        c.Query("CREATE REL TABLE D(FROM N TO N,w DOUBLE)").ThrowIfFailed();
+        c.Query("UNWIND [[1,2,3.0],[1,3,1.0],[3,2,1.0],[2,4,1e20]] AS e " +
+                "MATCH (a:N {id:e[1]}),(b:N {id:e[2]}) CREATE (a)-[:D {w:e[3]}]->(b)").ThrowIfFailed();
+        var rows = Rows(c, "MATCH p=(a:N {id:1})-[:D* ALL WSHORTEST(w) 1..3]->(b:N {id:4}) " +
+            "RETURN length(p) AS hops, cost(p) ORDER BY hops");
+        Assert.Equal(new object?[] { 2L, 3L }, rows.Select(row => row[0]));
+        Assert.All(rows, row => Assert.Equal(1e20, row[1]));
+    }
+
+    [Theory]
+    [InlineData("WSHORTEST")]
+    [InlineData("ALL WSHORTEST")]
+    public void MixedWeightTypesRetainTheirAdditionSemantics(string kind)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 9007199254740992), (2, 3, 1));
+        c.Query("CREATE REL TABLE D(FROM N TO N,w DOUBLE)").ThrowIfFailed();
+        c.Query("MATCH (a:N {id:1}),(b:N {id:2}) CREATE (a)-[:D {w:9007199254740992.0}]->(b)").ThrowIfFailed();
+        Assert.Equal(9007199254740992.0, Single(c,
+            $"MATCH p=(a:N {{id:1}})-[:R|D* {kind}(w) 1..2]->(b:N {{id:3}}) RETURN cost(p)"));
+    }
+
+    [Fact]
+    public void MinimumHopsPreservesTiesAcrossDistinctSimplePrefixes()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 4, 0), (1, 2, 1), (1, 3, 1), (2, 4, 0), (3, 4, 0), (4, 2, 0));
+        var rows = Rows(c, "MATCH p=(a:N {id:1})-[:R* ALL WSHORTEST(w) 2..4]->(b:N {id:4}) " +
+            "RETURN properties(nodes(p),'id'), cost(p)");
+        Assert.Equal(new[] { "1,2,4", "1,3,4" },
+            rows.Select(row => string.Join(",", Items(row[0]))).OrderBy(path => path));
+        Assert.All(rows, row => Assert.Equal(1L, row[1]));
+    }
+
+    [Theory]
     [InlineData("SHORTEST 0..3")]
     [InlineData("ALL SHORTEST 2..3")]
     public void UnweightedShortestRejectsUnsupportedLowerBoundsAtBindTime(string pattern)
@@ -311,5 +385,22 @@ public class QueryCorrectnessTests
         var row = Rows(c, "UNWIND [9007199254740992,9007199254740993] AS x " +
             "RETURN var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x)").Single();
         Assert.Equal(new object?[] { 0.25, 0.5, 0.5, Math.Sqrt(0.5) }, row);
+    }
+
+    [Fact]
+    public void IntegersWrittenToDoubleColumnsAreStoredAsDoubles()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        c.Query("CREATE NODE TABLE N(id INT64 PRIMARY KEY, d DOUBLE)").ThrowIfFailed();
+        c.Query("CREATE REL TABLE R(FROM N TO N, w DOUBLE)").ThrowIfFailed();
+        c.Query("CREATE (:N {id: 1, d: 0.5}), (:N {id: 2, d: 3}), (:N {id: 3, d: 0})").ThrowIfFailed();
+        c.Query("MATCH (a:N {id: 1}), (b:N {id: 2}) CREATE (a)-[:R {w: 0.5}]->(b)").ThrowIfFailed();
+        c.Query("MATCH (a:N {id: 2}), (b:N {id: 3}) CREATE (a)-[:R {w: 2}]->(b)").ThrowIfFailed();
+        c.Query("MATCH (n:N {id: 1}) SET n.d = 7").ThrowIfFailed();
+
+        Assert.Equal(new object?[] { 0.0, 3.0, 7.0 }, Rows(c, "MATCH (n:N) RETURN n.d ORDER BY n.d").Select(r => r[0]));
+        Assert.Equal(new object?[] { 0.5, 2.0 }, Rows(c, "MATCH ()-[r:R]->() RETURN r.w ORDER BY r.w").Select(r => r[0]));
+        Assert.Equal(2.5, Single(c, "MATCH p = (a:N {id: 1})-[:R* WSHORTEST(w)]->(b:N {id: 3}) RETURN cost(p)"));
     }
 }

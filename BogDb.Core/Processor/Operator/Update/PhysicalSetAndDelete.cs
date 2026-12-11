@@ -312,6 +312,12 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
 
             object? nodeId = null;
             context.CurrentVariableIds?.TryGetValue(varName, out nodeId);
+            // An ANY-typed UNWIND or projection can supply a relationship at execution time.
+            if (nodeId is Main.RelRowRef relationship)
+            {
+                PhysicalDeleteRel.RemoveRow(_database, context, relationship);
+                continue;
+            }
             if (nodeId == null)
             {
                 if (context.CurrentScalarBindings?.GetValueOrDefault(varName) != null)
@@ -386,8 +392,7 @@ public sealed class PhysicalDeleteRel : PhysicalOperator
             context.CurrentVariableIds?.TryGetValue(varName, out edgeKey);
             if (edgeKey is Main.RelRowRef relRef)
             {
-                if (_database.RelTables.TryGetValue(relRef.TableName, out var table))
-                    table.Remove(context.Transaction, relRef.RowIndex);
+                RemoveRow(_database, context, relRef);
                 continue;
             }
 
@@ -405,6 +410,12 @@ public sealed class PhysicalDeleteRel : PhysicalOperator
             }
         }
         return true;
+    }
+
+    internal static void RemoveRow(Main.BogDatabase database, ExecutionContext context, Main.RelRowRef row)
+    {
+        if (database.RelTables.TryGetValue(row.TableName, out var table))
+            table.Remove(context.Transaction, row.RowIndex);
     }
 }
 
