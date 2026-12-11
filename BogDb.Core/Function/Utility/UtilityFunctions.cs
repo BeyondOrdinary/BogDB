@@ -108,7 +108,7 @@ internal static class UtilityFunctions
         r["count"]      = _ => 1L;
         r["count_star"] = _ => 1L;
 
-        // version() — matches TableFunctions.BogDbNgVersion
+        // version() — the package version, from TableFunctions.BogDbNgVersion
         r["version"] = _ => (object?)BogDb.Core.Function.Table.TableFunctions.BogDbNgVersion;
 
         // error(msg) — raises an exception; mirrors BogDb C++ behavior

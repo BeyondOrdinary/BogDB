@@ -10,7 +10,22 @@ namespace BogDb.Core.Function.Table;
 /// </summary>
 public static class TableFunctions
 {
-    public const string BogDbNgVersion = "0.9.0-ng";
+    /// <summary>The package version this build was produced as, such as <c>2.0.0</c> or <c>2.0.0-rc.1</c>.</summary>
+    public static readonly string BogDbNgVersion = ReadPackageVersion();
+
+    private static string ReadPackageVersion()
+    {
+        var assembly = typeof(TableFunctions).Assembly;
+        var informational = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(assembly)?.InformationalVersion;
+        if (!string.IsNullOrEmpty(informational))
+        {
+            // The SDK appends "+<commit>" when source revision information is available.
+            var plus = informational.IndexOf('+');
+            return plus < 0 ? informational : informational[..plus];
+        }
+        return assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    }
 
     // Runtime settings store
     private static readonly Dictionary<string, string> _settings =
