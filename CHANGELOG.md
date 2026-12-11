@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `UNWIND rels(p) AS r DELETE r` deletes the selected relationship by row identity, preserving its parallel siblings.
+- Weighted shortest-path queries share traversal work across tied prefixes and stream matching paths as they are requested. This reduces memory use on dense graphs, including queries with a hop limit or `LIMIT`.
+
 ## [2.3.1] - 2026-12-11
 
 Fixes to the 2.3.0 path types, path identity, `CASE` evaluation and variance precision.

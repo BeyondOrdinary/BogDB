@@ -278,6 +278,8 @@ public sealed partial class RecursiveExtend : PhysicalOperator
             _ => relTable.EnumerateOutgoingRowsWithRefs(relTableName, currentId, tx).Select(row => (row, true))
         };
 
+        string[]? forwardTables = null, backwardTables = null;
+        var currentTableId = _database.Catalog.GetTableEntry(currentTableName)?.TableID;
         foreach (var (kvp, crossesForward) in edges)
         {
             var edge = kvp.Key.EdgeKey;
@@ -290,16 +292,20 @@ public sealed partial class RecursiveExtend : PhysicalOperator
                     _database.NormalizeRelPropertiesForRead(relTableName, kvp.Value), context))
                 continue;
 
-            foreach (var nextTableName in ResolveNextTableNames(relTableName, currentTableName, crossesForward, nextId, tx))
+            var tables = crossesForward
+                ? forwardTables ??= CandidateTables(relTableName, currentTableName, true)
+                : backwardTables ??= CandidateTables(relTableName, currentTableName, false);
+            foreach (var nextTableName in tables)
             {
                 if (edge.FromTableId.HasValue)
                 {
-                    var current = _database.Catalog.GetTableEntry(currentTableName)?.TableID;
                     var next = _database.Catalog.GetTableEntry(nextTableName)?.TableID;
-                    bool forward = crossesForward && edge.FromTableId == current && edge.ToTableId == next;
-                    bool backward = !crossesForward && edge.ToTableId == current && edge.FromTableId == next;
+                    bool forward = crossesForward && edge.FromTableId == currentTableId && edge.ToTableId == next;
+                    bool backward = !crossesForward && edge.ToTableId == currentTableId && edge.FromTableId == next;
                     if (!forward && !backward) continue;
                 }
+                if (!_database.NodeTables.TryGetValue(nextTableName, out var table) ||
+                    !table.TryGetProperties(tx, nextId, out var props) || props is null) continue;
                 if (_queryRel.PerHopPredicate != null &&
                     !PassesPerHopPredicate(context, relTableName, kvp.Value, nextId, nextTableName, tx)) continue;
                 yield return (nextId, nextTableName, kvp.Key, kvp.Value);
@@ -419,12 +425,10 @@ public sealed partial class RecursiveExtend : PhysicalOperator
         return false;
     }
 
-    private IEnumerable<string> ResolveNextTableNames(
+    private string[] CandidateTables(
         string relTableName,
         string currentTableName,
-        bool crossesForward,
-        object nextId,
-        BogDb.Core.Transaction.Transaction tx)
+        bool crossesForward)
     {
         // Connections are oriented in the direction of travel. Another node table may hold the
         // current key, so this edge can belong to a different node: follow it only through a
@@ -447,18 +451,7 @@ public sealed partial class RecursiveExtend : PhysicalOperator
             : new List<string>(_database.NodeTables.Keys);
         var schema = (_database.Catalog.GetTableEntry(relTableName) as Catalog.RelGroupCatalogEntry)?.GetConnections();
 
-        var yielded = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
-        foreach (var tableName in tableNamesToProbe)
-        {
-            if (schema != null && !Crosses(schema, crossesForward, currentTableName, tableName))
-                continue;
-            if (!_database.NodeTables.TryGetValue(tableName, out var table))
-                continue;
-            if (!table.TryGetProperties(tx, nextId, out var props) || props is null)
-                continue;
-            if (yielded.Add(tableName))
-                yield return tableName;
-        }
+        return tableNamesToProbe.Where(name => schema == null || Crosses(schema, crossesForward, currentTableName, name)).ToArray();
     }
 
     // Connections admitted for an undirected hop run both ways, so check that the schema connects
