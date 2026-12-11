@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-11
+
+Fixes to the 2.3.0 path types, path identity, `CASE` evaluation and variance precision.
+
 ### Fixed
 
 - Shortest paths honor exact one-hop bounds. Weighted searches preserve feasible paths under hop limits, include zero-weight ties in `ALL WSHORTEST`, and validate traversed weights. Integer weights retain their precision during selection and in `cost(p)`.
@@ -439,7 +443,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...v2.1.0
