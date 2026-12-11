@@ -462,6 +462,9 @@ public sealed class BogConnection : IDisposable
 
             var resultCollector = new BogDb.Core.Processor.Operator.Result.ResultCollector(physicalPlan.LastOperator, 999, columnNames)
             {
+                DiscardRows = boundStatement is BogDb.Core.Binder.BoundRegularQuery writeOnly &&
+                    writeOnly.GetNumSingleQueries() > 0 &&
+                    !writeOnly.GetSingleQuery(writeOnly.GetNumSingleQueries() - 1).HasReturnClause(),
                 HasPositionalRows = columnNames.Length > 0
             };
             executingWrite = requiresWrite;
@@ -1319,64 +1322,9 @@ public sealed class BogConnection : IDisposable
     }
 
     private void ApplyCatalogDefaults(string tableName, Dictionary<string, object> properties)
-    {
-        var entry = _database.Catalog.GetTableCatalogEntry(GetCurrentTransactionOrNull(), tableName, useInternal: false);
-        if (entry == null)
-            return;
-
-        foreach (var property in entry.GetProperties())
-        {
-            if (properties.ContainsKey(property.Name) || string.IsNullOrWhiteSpace(property.DefaultExpressionName))
-                continue;
-
-            if (TryParseDefaultLiteral(property.DefaultExpressionName, out var defaultValue))
-                properties[property.Name] = defaultValue!;
-        }
-    }
-
-    private static bool TryParseDefaultLiteral(string raw, out object? value)
-    {
-        value = null;
-        if (string.IsNullOrWhiteSpace(raw))
-            return false;
-
-        var trimmed = raw.Trim();
-        if (string.Equals(trimmed, "null", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase))
-        {
-            value = true;
-            return true;
-        }
-        if (string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase))
-        {
-            value = false;
-            return true;
-        }
-        if ((trimmed.StartsWith("'") && trimmed.EndsWith("'")) || (trimmed.StartsWith("\"") && trimmed.EndsWith("\"")))
-        {
-            value = trimmed[1..^1]
-                .Replace("\\'", "'")
-                .Replace("\\\"", "\"")
-                .Replace("\\\\", "\\")
-                .Replace("\\n", "\n")
-                .Replace("\\t", "\t")
-                .Replace("\\r", "\r");
-            return true;
-        }
-        if (long.TryParse(trimmed, out var longValue))
-        {
-            value = longValue;
-            return true;
-        }
-        if (double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleValue))
-        {
-            value = doubleValue;
-            return true;
-        }
-
-        return false;
-    }
+        => Catalog.CatalogDefaults.Apply(
+            _database.Catalog.GetTableCatalogEntry(GetCurrentTransactionOrNull(), tableName, useInternal: false),
+            properties);
 
     private void UpdateIndexesForNode(string tableName, BogDb.Core.Transaction.Transaction tx, object id, Dictionary<string, object> props, NodeTableData table)
         => _database.UpdateNodeIndexes(tableName, tx, id, props, table);

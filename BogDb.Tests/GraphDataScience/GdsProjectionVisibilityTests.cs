@@ -27,8 +27,14 @@ public class GdsProjectionVisibilityTests
         writer.BeginWriteTransaction();
         if (mutation == "relationship")
             Write("MATCH (:D {id:0})-[r:L]->(:D {id:1}) DELETE r");
+        else if (mutation == "delete")
+        {
+            // A plain DELETE needs the node's relationships gone first.
+            Write("MATCH (:D {id:0})-[r:L]->(:D {id:1}) DELETE r");
+            Write("MATCH (d:D {id:1}) DELETE d");
+        }
         else
-            Write(mutation == "delete" ? "MATCH (d:D {id:1}) DELETE d" : "MATCH (d:D {id:1}) DETACH DELETE d");
+            Write("MATCH (d:D {id:1}) DETACH DELETE d");
         if (mutation == "recreate")
         {
             Write("CREATE (:D {id:1,slot:3})");

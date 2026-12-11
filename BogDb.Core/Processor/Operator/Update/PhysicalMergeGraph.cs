@@ -190,7 +190,9 @@ public class PhysicalMergeGraph : PhysicalOperator
                 continue;
             }
 
-            var props = PropertyValueCoercion.CoerceProperties(ResolveRelCatalogEntry(name), EvaluateRelInlineProperties(rel, context));
+            var relEntry = ResolveRelCatalogEntry(name);
+            var props = PropertyValueCoercion.CoerceProperties(relEntry, EvaluateRelInlineProperties(rel, context));
+            CatalogDefaults.Apply(relEntry, props);
             int row = table.Insert(context.Transaction, key, props);
             _database.GraphLog.AppendRelInsert(name, key.StoredFrom, key.StoredTo, props);
             BindRelContext(rel.VariableName, new Main.RelRowRef(name, row, key), props, context);
@@ -262,6 +264,7 @@ public class PhysicalMergeGraph : PhysicalOperator
         }
         else
         {
+            CatalogDefaults.Apply(nodeEntry, properties);
             nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties, table, context.Transaction);
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);

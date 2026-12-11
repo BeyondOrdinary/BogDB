@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace BogDb.Core.Common;
 
@@ -23,6 +24,27 @@ public sealed record DeclaredTypeDescriptor(
     public IReadOnlyList<int?> Dimensions { get; init; } = Array.Empty<int?>();
 
     public bool IsNestedList => ListDepth > 0;
+
+    // Records compare collections by reference; compare the dimensions by value instead.
+    public bool Equals(DeclaredTypeDescriptor? other)
+        => other is not null &&
+           DeclaredType == other.DeclaredType &&
+           RuntimeType == other.RuntimeType &&
+           LeafType == other.LeafType &&
+           ListDepth == other.ListDepth &&
+           Dimensions.SequenceEqual(other.Dimensions);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(DeclaredType);
+        hash.Add(RuntimeType);
+        hash.Add(LeafType);
+        hash.Add(ListDepth);
+        foreach (var dimension in Dimensions)
+            hash.Add(dimension);
+        return hash.ToHashCode();
+    }
 
     public static DeclaredTypeDescriptor Parse(string typeName)
     {

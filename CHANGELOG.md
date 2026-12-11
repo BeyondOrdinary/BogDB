@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-10
+
+Cypher fixes and behavior that now matches Kùzu: `=~`, `uuid()`, column defaults, joins over shared primary keys and COPY of list columns. Three behavior changes affect `DELETE`, NULL ordering and write queries without `RETURN`. Review **Changed** before upgrading.
+
+### Changed
+
+Behavior changes that match Kùzu. Review them before upgrading:
+
+- `DELETE` refuses a node that still has relationships, with an error that suggests `DETACH DELETE`. Previously it removed the relationships silently, as `DETACH DELETE` does.
+- `NULL` sorts as the largest value: last in ascending order and first in descending order. Previously it sorted first ascending, which also changed which rows `SKIP` and `LIMIT` kept.
+- A query that ends in a write clause such as `CREATE`, `SET`, `MERGE` or `DELETE`, with no `RETURN`, produces no rows. Previously it returned the matched or written rows.
+
+### Fixed
+
+- `=~` matches a regular expression against the whole string, as `regexp_full_match` does. Previously it returned its left operand, so `WHERE name =~ 'A.*'` failed with a type error.
+- `uuid('…')` returns the UUID it is given. Previously it ignored its argument and returned a random UUID. `uuid()` with no argument still returns a random one.
+- `SET n.p = NULL RETURN n.p` returns null. Previously that statement's own RETURN showed an empty string, although the stored value was null.
+- `ORDER BY` an expression that is also returned, such as `RETURN label(n), count(*) ORDER BY label(n)`, sorts by that column. Previously the sort key was null after aggregation, so the rows came back unsorted.
+- A node bound by an earlier clause keeps its table when a later pattern reaches it. When two node tables held the same key, `MATCH (z:A) WITH z MATCH (a)-[r]->(z)` also matched an edge ending at B's node with that key, so `DELETE r` could remove the wrong relationship.
+- Undirected and incoming variable-length paths cross an edge between equal keys in different tables, such as A(1)→B(1), from either end. Previously only a same-table self-loop was meant to be skipped, but every equal-key edge was.
+- Column defaults apply to rows created later by Cypher `CREATE`, by the create branch of `MERGE` and by the C# write API. Previously `CREATE` ignored defaults added with `ALTER TABLE`, and list defaults such as `DEFAULT [7, 8]` reached only the rows that existed at the time.
+- `COPY` checks each list element against the declared element type and rejects invalid text, such as `invalid` in a `BOOL[]` or `nonsense` in a `DATE[]`. Previously `FALSE` was read as true and invalid dates were stored as text.
+- `COPY` keeps whitespace inside quoted CSV strings, so `" abc "` and `abc` are different keys.
+- In an unquoted CSV list cell, a quoted element may contain brackets and commas, such as `[']','x']`.
+- `CSVReader.ReadAllRows(int)` is available again, so code compiled against 2.0 runs against 2.1 and later.
+- `DeclaredTypeDescriptor` compares by value again, including its array dimensions.
+- `version()` reports a prerelease package version, such as `2.1.0-rc.1`, when the build sets one with `/p:PackageVersion`.
+
 ## [2.1.0] - 2026-12-10
 
 Fixed-size array types, and COPY support for quoted CSV fields and list columns.
@@ -379,7 +407,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...v2.0.0
 [1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0

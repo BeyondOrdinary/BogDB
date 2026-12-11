@@ -43,7 +43,7 @@ internal static class UtilityFunctions
 
         // ── UUID / random ──────────────────────────────────────────────────────
         r["gen_random_uuid"]   = _ => (object?)Guid.NewGuid().ToString();
-        r["uuid"]              = r["gen_random_uuid"];
+        r["uuid"]              = a => a.Length == 0 ? Guid.NewGuid().ToString() : Uuid.UuidFunctions.ParseUuid(a[0]);
         r["random"]            = _ => (object?)Random.Shared.NextDouble();
         r["rand"]              = r["random"];
         r["random_int"]        = a => a.Length >= 1

@@ -336,7 +336,7 @@ SkipConstantFold:
 
             // String predicates -> BOOL
             "starts_with" or "startswith" or "ends_with" or "endswith"
-            or "contains" or "regexp_matches" or "regexp_extract"
+            or "contains" or "regexp_matches" or "regexp_full_match" or "regexp_extract"
                 => LogicalTypeID.BOOL,
 
             // String transformations -> STRING
@@ -513,6 +513,7 @@ SkipConstantFold:
             case "toupper":
             case "upper":
             case "regexp_matches":
+            case "regexp_full_match":
             case "position":
             case "locate":
             case "instr":
