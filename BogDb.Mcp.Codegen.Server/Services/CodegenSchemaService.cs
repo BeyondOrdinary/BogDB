@@ -15,8 +15,6 @@ public sealed class CodegenSchemaService
 
     public static void EnsureSchema(BogConnection conn)
     {
-        conn.BeginWriteTransaction();
-
         // ── Repo ─────────────────────────────────────────────────────────────
         conn.EnsureNodeTable("Repo", new Dictionary<string, LogicalTypeID>
         {
@@ -413,8 +411,6 @@ public sealed class CodegenSchemaService
                 ["is_runtime"]     = LogicalTypeID.BOOL,
                 ["is_compile_time"] = LogicalTypeID.BOOL,
             });
-
-        conn.Commit();
     }
 
     /// <summary>

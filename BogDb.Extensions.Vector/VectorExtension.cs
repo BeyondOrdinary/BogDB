@@ -211,48 +211,34 @@ namespace BogDb.Extensions.Vector
     /// </summary>
     internal static class HnswIndexBuilder
     {
-        public static (HnswGraph Graph, Dictionary<int, object?> NodeIdMap) Build(
-            BogDatabase database, VectorIndexDefinition definition)
+        public static (HnswGraph Graph, VectorSnapshotIndex Versions) Build(
+            BogDatabase database, VectorIndexDefinition definition, BogDb.Core.Transaction.Transaction snapshot)
         {
-            var graph = new HnswGraph(
+            var graph = CreateGraph(definition);
+
+            var rows = VectorSnapshotIndex.Read(database, definition, snapshot, out _);
+            foreach (var row in rows)
+                graph.Insert(row.Values, row.Id);
+
+            return (graph, new VectorSnapshotIndex(rows, snapshot.StartTS));
+        }
+
+        internal static HnswGraph CreateGraph(VectorIndexDefinition definition)
+            => new(
                 m: definition.Mu,
                 efConstruction: definition.Efc,
-                distanceFunc: ResolveDistance(definition.Metric));
-            var nodeIdMap = new Dictionary<int, object?>();
-
-            if (database.Catalog.GetTableCatalogEntry(null, definition.TableName, useInternal: false)
-                is not NodeTableCatalogEntry entry)
-                return (graph, nodeIdMap);
-
-            var primaryKey = ResolvePrimaryKeyName(entry);
-            foreach (var row in database.EnumerateNodeRows(definition.TableName))
-            {
-                var properties = row.Value;
-                if (!properties.TryGetValue(definition.PropertyName, out var embeddingValue) || embeddingValue is null)
-                    continue;
-
-                var embedding = VectorScalarFunctions.ToFloatArray(embeddingValue);
-                var rowId = properties.TryGetValue(primaryKey, out var propertyId) ? propertyId : row.Key;
-                var hnswId = graph.Insert(embedding, rowId);
-                nodeIdMap[hnswId] = rowId;
-            }
-
-            return (graph, nodeIdMap);
-        }
+                distanceFunc: ResolveDistance(definition.Metric), cosine: definition.Metric == "cosine");
 
         internal static Func<float[], float[], double> ResolveDistance(string metric) => metric switch
         {
             "cosine" => (a, b) => 1.0 - SimilaritySearch.CosineSimilarity(a, b),
-            "dotproduct" => (a, b) => -Convert.ToDouble(VectorScalarFunctions.InnerProduct(new object?[] { a, b })),
-            _ => (a, b) =>
-            {
-                var sum = 0.0;
-                for (var i = 0; i < a.Length; i++) { var d = a[i] - b[i]; sum += d * d; }
-                return sum;
-            }
+            "dotproduct" => (a, b) => a.Length == b.Length
+                ? -(double)SimilaritySearch.Dot(a, b)
+                : throw new ArgumentException("Vectors must have the same length."),
+            _ => SimilaritySearch.SquaredDistance
         };
 
-        private static string ResolvePrimaryKeyName(NodeTableCatalogEntry entry)
+        internal static string ResolvePrimaryKeyName(NodeTableCatalogEntry entry)
         {
             foreach (var property in entry.GetProperties())
             {
@@ -269,19 +255,27 @@ namespace BogDb.Extensions.Vector
         private readonly Dictionary<string, VectorIndexDefinition> _definitions =
             new(StringComparer.OrdinalIgnoreCase);
 
-        // Live HNSW graph instances, built on create_vector_index and used during query
-        private readonly Dictionary<string, HnswGraph> _hnswGraphs =
+        private sealed class LiveIndex(CompactableHnswGraph graph, VectorSnapshotIndex versions, long fingerprint)
+        {
+            internal CompactableHnswGraph Graph { get; } = graph;
+            internal VectorSnapshotIndex Versions { get; } = versions;
+            internal long Fingerprint = fingerprint;
+        }
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LiveIndex> _indexes =
             new(StringComparer.OrdinalIgnoreCase);
 
-        // Mapping from HNSW internal node ID → external (primary key) ID
-        private readonly Dictionary<string, Dictionary<int, object?>> _nodeIdMaps =
-            new(StringComparer.OrdinalIgnoreCase);
+        internal Task? GetCompaction(string table, string index)
+        {
+            var live = _indexes[BuildKey(table, index)];
+            lock (live) return live.Graph.Compaction;
+        }
 
-        // Node-write fingerprint captured when each graph was last (re)built. Compared against the
-        // table's current fingerprint at query time to detect that live writes may have made the
-        // graph stale, in which case the query falls back to an exact scan until a rebuild.
-        private readonly Dictionary<string, long> _graphFingerprints =
-            new(StringComparer.OrdinalIgnoreCase);
+        internal int RetainedRevisions(string table, string index)
+        {
+            var live = _indexes[BuildKey(table, index)];
+            lock (live) return live.Versions.RetainedRevisions;
+        }
 
         public void Add(VectorIndexDefinition definition)
         {
@@ -312,31 +306,14 @@ namespace BogDb.Extensions.Vector
             var key = BuildKey(tableName, indexName);
             if (!_definitions.Remove(key))
                 throw new ArgumentException($"Table {tableName} doesn't have an index with name {indexName}.");
-            _hnswGraphs.Remove(key);
-            _nodeIdMaps.Remove(key);
-            _graphFingerprints.Remove(key);
+            _indexes.TryRemove(key, out _);
         }
 
-        public void SetGraph(string tableName, string indexName, HnswGraph graph, Dictionary<int, object?> nodeIdMap, long fingerprint)
+        private void SetGraph(string tableName, string indexName, HnswGraph graph, VectorSnapshotIndex versions, long fingerprint)
         {
-            var key = BuildKey(tableName, indexName);
-            _hnswGraphs[key] = graph;
-            _nodeIdMaps[key] = nodeIdMap;
-            _graphFingerprints[key] = fingerprint;
-        }
-
-        public bool TryGetGraph(string tableName, string indexName, out HnswGraph? graph, out Dictionary<int, object?>? nodeIdMap, out long builtFingerprint)
-        {
-            var key = BuildKey(tableName, indexName);
-            if (_hnswGraphs.TryGetValue(key, out graph) && _nodeIdMaps.TryGetValue(key, out nodeIdMap))
-            {
-                builtFingerprint = _graphFingerprints.TryGetValue(key, out var fingerprint) ? fingerprint : 0L;
-                return true;
-            }
-
-            nodeIdMap = null;
-            builtFingerprint = 0L;
-            return false;
+            var definition = GetRequired(tableName, indexName);
+            var maintained = new CompactableHnswGraph(graph, () => HnswIndexBuilder.CreateGraph(definition));
+            _indexes[BuildKey(tableName, indexName)] = new LiveIndex(maintained, versions, fingerprint);
         }
 
         /// <summary>
@@ -347,8 +324,8 @@ namespace BogDb.Extensions.Vector
         public void Rebuild(BogDatabase database, string tableName, string indexName)
         {
             var definition = GetRequired(tableName, indexName);
-            var (graph, nodeIdMap) = HnswIndexBuilder.Build(database, definition);
-            SetGraph(tableName, indexName, graph, nodeIdMap, database.GetNodeWriteFingerprint(tableName));
+            var (graph, versions) = HnswIndexBuilder.Build(database, definition, database.GetReadSnapshot());
+            SetGraph(tableName, indexName, graph, versions, database.GetNodeWriteFingerprint(tableName));
         }
 
         /// <summary>
@@ -375,7 +352,7 @@ namespace BogDb.Extensions.Vector
             }
         }
 
-        private const int GraphFileVersion = 1;
+        private const int GraphFileVersion = 4;
 
         /// <summary>
         /// Persists every fresh (fingerprint-current) HNSW graph to disk at checkpoint, each stamped with the
@@ -389,13 +366,17 @@ namespace BogDb.Extensions.Vector
                 return;
 
             var fresh = new List<(VectorIndexDefinition Definition, HnswGraph Graph, long Stamp)>();
-            foreach (var (key, graph) in _hnswGraphs)
+            foreach (var (key, live) in _indexes)
             {
                 if (!_definitions.TryGetValue(key, out var definition))
                     continue;
-                if (!_graphFingerprints.TryGetValue(key, out var built) ||
-                    built != database.GetNodeWriteFingerprint(definition.TableName))
-                    continue; // stale — rebuilt on open
+                HnswGraph graph;
+                lock (live)
+                {
+                    if (!live.Versions.PrimaryKeysMatch || live.Fingerprint != database.GetNodeWriteFingerprint(definition.TableName))
+                        continue; // stale — rebuilt on open
+                    graph = live.Graph.Current;
+                }
 
                 fresh.Add((definition, graph, database.EnumerateNodeRows(definition.TableName).Count()));
             }
@@ -404,6 +385,7 @@ namespace BogDb.Extensions.Vector
             using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
             using var writer = new BinaryWriter(stream);
             writer.Write(GraphFileVersion);
+            writer.Write(database.GraphSnapshotVersion ?? string.Empty);
             writer.Write(fresh.Count);
             foreach (var (definition, graph, stamp) in fresh)
             {
@@ -411,6 +393,13 @@ namespace BogDb.Extensions.Vector
                 writer.Write(definition.IndexName);
                 writer.Write(stamp);
                 graph.WriteTo(writer);
+            }
+            writer.Flush();
+            if (database.GetExtensionIndexDefinitions("vector") is { } json)
+            {
+                var metadata = GetMetadataPath(database)!;
+                File.WriteAllText(metadata + ".tmp", json);
+                File.Move(metadata + ".tmp", metadata, overwrite: true);
             }
         }
 
@@ -425,9 +414,15 @@ namespace BogDb.Extensions.Vector
             if (path == null || !File.Exists(path))
                 return;
 
+            var metadata = GetMetadataPath(database)!;
+            if (database.GetExtensionIndexDefinitions("vector") is { } json &&
+                (!File.Exists(metadata) || File.ReadAllText(metadata) != json))
+                return; // The catalog committed before this derived index was checkpointed.
+
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var reader = new BinaryReader(stream);
-            if (stream.Length == 0 || reader.ReadInt32() != GraphFileVersion)
+            if (stream.Length == 0 || reader.ReadInt32() != GraphFileVersion ||
+                reader.ReadString() != database.GraphSnapshotVersion)
                 return;
 
             var count = reader.ReadInt32();
@@ -440,13 +435,17 @@ namespace BogDb.Extensions.Vector
                 if (_definitions.TryGetValue(BuildKey(tableName, indexName), out var definition))
                 {
                     var graph = HnswGraph.ReadFrom(reader, definition.Mu, definition.Efc,
-                        HnswIndexBuilder.ResolveDistance(definition.Metric));
+                        HnswIndexBuilder.ResolveDistance(definition.Metric), cosine: definition.Metric == "cosine");
 
                     try
                     {
-                        if (database.EnumerateNodeRows(tableName).Count() == stamp)
-                            SetGraph(tableName, indexName, graph, graph.BuildNodeIdMap(),
-                                database.GetNodeWriteFingerprint(tableName));
+                        var snapshot = database.GetReadSnapshot();
+                        var rows = VectorSnapshotIndex.Read(database, definition, snapshot, out var rowCount);
+                        if (rowCount == stamp && graph.TryShareRestoredVectors(rows))
+                        {
+                            var versions = new VectorSnapshotIndex(rows, snapshot.StartTS);
+                            SetGraph(tableName, indexName, graph, versions, database.GetNodeWriteFingerprint(tableName));
+                        }
                     }
                     catch
                     {
@@ -462,7 +461,7 @@ namespace BogDb.Extensions.Vector
         }
 
         public bool HasGraph(string tableName, string indexName)
-            => _hnswGraphs.ContainsKey(BuildKey(tableName, indexName));
+            => _indexes.ContainsKey(BuildKey(tableName, indexName));
 
         public IEnumerable<VectorIndexDefinition> GetForTable(string tableName)
             => _definitions.Values.Where(definition =>
@@ -473,28 +472,54 @@ namespace BogDb.Extensions.Vector
         /// id (if any) is tombstoned and the new vector inserted, then the staleness fingerprint is advanced
         /// so the query fast path stays trusted. No-op if the graph has not been built yet.
         /// </summary>
-        public void ApplyIncrementalUpsert(string tableName, string indexName, object externalId, float[] embedding, long fingerprint)
+        public void ApplyChange(BogDatabase database, BogDb.Core.Transaction.Transaction writer,
+            VectorIndexDefinition definition, object key, IndexedVector? next)
         {
-            var key = BuildKey(tableName, indexName);
-            if (!_hnswGraphs.TryGetValue(key, out var graph))
-                return;
-
-            graph.Remove(externalId);
-            var nodeId = graph.Insert(embedding, externalId);
-            if (_nodeIdMaps.TryGetValue(key, out var nodeIdMap))
-                nodeIdMap[nodeId] = externalId;
-            _graphFingerprints[key] = fingerprint;
+            if (!_indexes.TryGetValue(BuildKey(definition.TableName, definition.IndexName), out var live)) return;
+            lock (live)
+            {
+                var previousId = live.Versions.GetExternalId(key);
+                live.Versions.Change(database, writer, key, next, live);
+                live.Graph.Apply(previousId, next, live.Versions.Current, live);
+                live.Fingerprint = database.GetNodeWriteFingerprint(definition.TableName);
+            }
         }
 
-        /// <summary>Incrementally applies a committed node delete to a live graph by tombstoning the external id.</summary>
-        public void ApplyIncrementalDelete(string tableName, string indexName, object externalId, long fingerprint)
+        public long RebuildForReader(BogDatabase database, VectorIndexDefinition definition, BogDb.Core.Transaction.Transaction snapshot)
         {
-            var key = BuildKey(tableName, indexName);
-            if (!_hnswGraphs.TryGetValue(key, out var graph))
-                return;
+            var (graph, versions) = HnswIndexBuilder.Build(database, definition, snapshot);
+            database.PublishIndexIfCurrent(snapshot, () => SetGraph(definition.TableName, definition.IndexName,
+                graph, versions, database.GetNodeWriteFingerprint(definition.TableName)));
+            return graph.Count;
+        }
 
-            graph.Remove(externalId);
-            _graphFingerprints[key] = fingerprint;
+        public List<HnswGraph.SearchResult>? Search(BogDatabase database, BogDb.Core.Transaction.Transaction snapshot,
+            VectorIndexDefinition definition, string metric, float[] query, int limit, int efSearch)
+        {
+            var key = BuildKey(definition.TableName, definition.IndexName);
+            if (!snapshot.IsReadOnly()) return null;
+            if (_indexes.TryGetValue(key, out var live))
+            {
+                lock (live)
+                {
+                    var versions = live.Versions;
+                    if (snapshot.StartTS < versions.BuiltAt) return null;
+                    if (snapshot.IsAutoCommit && versions.PrimaryKeysMatch && metric == definition.Metric &&
+                        database.CanReadLatestIndex(snapshot) && live.Fingerprint == database.GetNodeWriteFingerprint(definition.TableName))
+                    {
+                        var results = live.Graph.Current.Search(query, limit, efSearch);
+                        if (results.Count == Math.Min(limit, versions.Count))
+                            return metric == "l2" ? results.Select(r => r with { Distance = Math.Sqrt(r.Distance) }).ToList() : results;
+                    }
+                    return versions.Search(snapshot.StartTS, metric, query, limit);
+                }
+            }
+
+            // A private build can serve its caller. Only publish if its snapshot is still current.
+            var (rebuilt, builtVersions) = HnswIndexBuilder.Build(database, definition, snapshot);
+            database.PublishIndexIfCurrent(snapshot, () => SetGraph(definition.TableName, definition.IndexName,
+                rebuilt, builtVersions, database.GetNodeWriteFingerprint(definition.TableName)));
+            return builtVersions.Search(snapshot.StartTS, metric, query, limit);
         }
 
         public IEnumerable<VectorIndexDefinition> GetAll()
@@ -513,21 +538,19 @@ namespace BogDb.Extensions.Vector
             if (path == null)
                 return;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var json = JsonSerializer.Serialize(
                 _definitions.Values.OrderBy(definition => definition.TableName, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(definition => definition.IndexName, StringComparer.OrdinalIgnoreCase)
                     .ToList());
-            File.WriteAllText(path, json);
+            database.SetExtensionIndexDefinitions("vector", json);
         }
 
         public void Load(BogDatabase database)
         {
             var path = GetMetadataPath(database);
-            if (path == null || !File.Exists(path))
-                return;
-
-            var json = File.ReadAllText(path);
+            var json = database.GetExtensionIndexDefinitions("vector") ??
+                (path != null && File.Exists(path) ? File.ReadAllText(path) : null);
+            if (json == null) return;
             var definitions = JsonSerializer.Deserialize<List<VectorIndexDefinition>>(json);
             if (definitions == null)
                 return;
@@ -584,36 +607,16 @@ namespace BogDb.Extensions.Vector
                 if (!_registry.HasGraph(definition.TableName, definition.IndexName))
                     continue;
 
-                var externalId = nodeId;
-
-                if (kind == BogDb.Core.Extension.NodeMutationKind.Delete)
+                IndexedVector? next = null;
+                if (kind != BogDb.Core.Extension.NodeMutationKind.Delete && properties != null &&
+                    properties.TryGetValue(definition.PropertyName, out var value) && value != null)
                 {
-                    transaction.TrackVersionedAction(
-                        BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
-                        () => _registry.ApplyIncrementalDelete(
-                            definition.TableName, definition.IndexName, externalId,
-                            _database.GetNodeWriteFingerprint(definition.TableName)),
-                        () => { });
-                    continue;
+                    var entry = (NodeTableCatalogEntry)_database.Catalog.GetTableCatalogEntry(transaction, tableName)!;
+                    var id = properties.GetValueOrDefault(HnswIndexBuilder.ResolvePrimaryKeyName(entry)) ?? nodeId;
+                    next = new(nodeId, id, VectorScalarFunctions.ToFloatArray(value));
                 }
-
-                // Upsert: capture the new embedding now so a rollback simply never applies it. A missing or
-                // non-vector value means this write doesn't touch the index → skip (fingerprint stays matched).
-                if (properties == null ||
-                    !properties.TryGetValue(definition.PropertyName, out var embeddingValue) ||
-                    embeddingValue == null)
-                    continue;
-
-                float[] embedding;
-                try { embedding = VectorScalarFunctions.ToFloatArray(embeddingValue); }
-                catch (ArgumentException) { continue; }
-
-                transaction.TrackVersionedAction(
-                    BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
-                    () => _registry.ApplyIncrementalUpsert(
-                        definition.TableName, definition.IndexName, externalId, embedding,
-                        _database.GetNodeWriteFingerprint(definition.TableName)),
-                    () => { });
+                transaction.TrackVersionedAction(BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
+                    () => _registry.ApplyChange(_database, transaction, definition, nodeId, next), () => { });
             }
         }
     }
@@ -624,11 +627,11 @@ namespace BogDb.Extensions.Vector
     /// </summary>
     internal sealed class VectorPersistenceParticipant : BogDb.Core.Extension.IDatabasePersistenceParticipant
     {
-        private readonly VectorIndexRegistry _registry;
+        internal VectorIndexRegistry Registry { get; }
 
-        public VectorPersistenceParticipant(VectorIndexRegistry registry) => _registry = registry;
+        public VectorPersistenceParticipant(VectorIndexRegistry registry) => Registry = registry;
 
-        public void Persist(BogDatabase database) => _registry.PersistGraphs(database);
+        public void Persist(BogDatabase database) => Registry.PersistGraphs(database);
     }
 
     internal static class VectorSchemaValidation
@@ -673,13 +676,20 @@ namespace BogDb.Extensions.Vector
             if (left.Length != right.Length)
                 throw new ArgumentException("Vectors must have the same length.");
 
-            return metric switch
+            if (metric == "cosine") return 1d - SimilaritySearch.CosineSimilarity(left, right);
+            float sum = 0;
+            if (metric == "dotproduct")
             {
-                "cosine" => 1d - SimilaritySearch.CosineSimilarity(left, right),
-                "l2" => Convert.ToDouble(VectorScalarFunctions.L2Distance(new object?[] { left, right })),
-                "dotproduct" => -Convert.ToDouble(VectorScalarFunctions.InnerProduct(new object?[] { left, right })),
-                _ => throw new ArgumentException($"Unsupported vector metric '{metric}'.")
-            };
+                for (int i = 0; i < left.Length; i++) sum += left[i] * right[i];
+                return -(double)sum;
+            }
+            if (metric != "l2") throw new ArgumentException($"Unsupported vector metric '{metric}'.");
+            for (int i = 0; i < left.Length; i++)
+            {
+                float delta = left[i] - right[i];
+                sum += delta * delta;
+            }
+            return MathF.Sqrt(sum);
         }
     }
 
@@ -814,6 +824,9 @@ namespace BogDb.Extensions.Vector
             };
 
         public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+            => _database.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+        private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
         {
             var (positional, optional) = VectorOptionalArguments.Parse(
                 args,
@@ -901,6 +914,9 @@ namespace BogDb.Extensions.Vector
             };
 
         public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+            => _database.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+        private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
         {
             var (positional, optional) = VectorOptionalArguments.Parse(args, "skip_if_not_exists");
 
@@ -1006,26 +1022,10 @@ namespace BogDb.Extensions.Vector
             var efSearch = VectorOptionReader.ReadInt(optional, "efs", 0, 1, null,
                 "Efs must be a positive integer.", requiredWhenPresent: false);
 
-            // ── Fast path: HNSW graph search O(log n) ────────────────────────
-            // Lazily restore the graph if a persisted index has no live graph yet (e.g. the database
-            // was reopened and only the index definition was loaded). Without this the query would
-            // silently fall through to the O(n) scan below on every call for the process's lifetime.
-            if (!_registry.TryGetGraph(tableName, indexName, out var hnswGraph, out var nodeIdMap, out var builtFingerprint))
+            var snapshot = _database.GetReadSnapshot();
+            var results = _registry.Search(_database, snapshot, definition, metric, queryVector, limit, efSearch);
+            if (results != null)
             {
-                _registry.Rebuild(_database, tableName, indexName);
-                _registry.TryGetGraph(tableName, indexName, out hnswGraph, out nodeIdMap, out builtFingerprint);
-            }
-
-            // Only trust the graph if no writes have landed since it was built. If the fingerprint
-            // moved, the graph may be stale (a live insert is not reflected), so fall through to the
-            // exact scan for correctness. rebuild_vector_index refreshes the graph and this fingerprint.
-            var graphIsFresh = builtFingerprint == _database.GetNodeWriteFingerprint(tableName);
-            if (graphIsFresh && hnswGraph != null && nodeIdMap != null && hnswGraph.LiveCount > 0)
-            {
-                var results = hnswGraph.Search(queryVector, limit, efSearch);
-                // The graph stores L2 as squared distance for search speed; report it as true Euclidean
-                // distance so the fast path agrees with the exact scan below (VectorMetric.Distance).
-                var reportSqrtL2 = definition.Metric == "l2";
                 var rank = 1L;
                 foreach (var result in results)
                 {
@@ -1033,7 +1033,7 @@ namespace BogDb.Extensions.Vector
                     {
                         ["rank"] = rank++,
                         ["id"] = result.ExternalId,
-                        ["distance"] = reportSqrtL2 ? Math.Sqrt(result.Distance) : result.Distance,
+                        ["distance"] = result.Distance,
                         ["embedding"] = result.Vector.Select(v => (object?)v).ToList()
                     };
                 }
@@ -1043,7 +1043,7 @@ namespace BogDb.Extensions.Vector
             // ── Fallback: brute-force scan O(n) ──────────────────────────────
             var primaryKey = ResolvePrimaryKeyName(entry);
             var candidates = new List<(object? Id, double Distance, List<object?> Embedding)>();
-            foreach (var row in _database.EnumerateNodeRows(tableName))
+            foreach (var row in _database.EnumerateVisibleNodeRows(tableName, snapshot))
             {
                 var properties = row.Value;
                 if (!properties.TryGetValue(definition.PropertyName, out var embeddingValue) || embeddingValue is null)
@@ -1170,13 +1170,12 @@ namespace BogDb.Extensions.Vector
 
             foreach (var definition in targets)
             {
-                _registry.Rebuild(_database, definition.TableName, definition.IndexName);
-                _registry.TryGetGraph(definition.TableName, definition.IndexName, out var graph, out _, out _);
+                var count = _registry.RebuildForReader(_database, definition, _database.GetReadSnapshot());
                 yield return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["table"] = definition.TableName,
                     ["index"] = definition.IndexName,
-                    ["vectors"] = (long)(graph?.Count ?? 0)
+                    ["vectors"] = count
                 };
             }
         }

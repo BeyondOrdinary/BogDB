@@ -96,14 +96,14 @@ public sealed class PhysicalInsert : PhysicalOperator
             }
 
             var tableName = node.TableNames.Count > 0 ? node.TableNames[0] : "";
+            var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             var properties = new Dictionary<string, object>();
 
             if (node.InlinePropertyBag != null)
             {
                 foreach (var (key, value) in EvaluatePropertyBag(node.InlinePropertyBag, context))
                 {
-                    if (value is not null)
-                        properties[key] = value;
+                    PrimaryKeyHelper.AddSuppliedProperty(properties, tableEntry, key, value);
                 }
             }
 
@@ -112,13 +112,10 @@ public sealed class PhysicalInsert : PhysicalOperator
             {
                 var value = Common.TypeCoercionHelper.Normalize(
                     ExpressionExecutionHelper.Evaluate(inlineProp.Value, context));
-                if (value is not null)
-                    properties[inlineProp.Key] = value;
+                PrimaryKeyHelper.AddSuppliedProperty(properties, tableEntry, inlineProp.Key, value);
             }
 
-            var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
-            var idValue = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties);
 
             // The in-memory NodeTables dict is the live read model in BOTH modes: for a file-backed DB
             // it is the working copy the snapshot is written from and the graph log replays into on
@@ -128,9 +125,10 @@ public sealed class PhysicalInsert : PhysicalOperator
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
             {
                 table = new Main.NodeTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.NodeTables[tableName] = table;
+                _database.RegisterTable(tableName, table);
             }
+
+            var idValue = PrimaryKeyHelper.Resolve(tableEntry, tableName, properties, table, context.Transaction);
 
             // CREATE always makes a new node; it must never replace one. (Upsert would silently
             // overwrite the existing node's properties.) The lookup sees this transaction's own
@@ -181,9 +179,13 @@ public sealed class PhysicalInsert : PhysicalOperator
                 ?? throw new InvalidOperationException(
                     $"Cannot create relationship in table '{tableName}': its target node is not bound.");
 
+            string? Owner(QueryNode node) => Main.NodeProperties.Owner(context, node.VariableName) ??
+                (node.TableNames.Count == 1 ? node.TableNames[0] : null);
+            var source = Owner(rel.SrcNode);
+            var target = Owner(rel.DstNode);
             if (rel.Direction == Parser.ArrowDirection.LEFT)
-                (fromId, toId) = (toId, fromId);
-            var relId = new Main.EdgeKey(fromId, toId);
+                (fromId, toId, source, target) = (toId, fromId, target, source);
+            var relId = _database.MakeEdgeKey(context.Transaction, tableName, source, fromId, target, toId);
 
             // Track inline properties
             foreach (var inlineProp in rel.InlineProperties)
@@ -201,12 +203,11 @@ public sealed class PhysicalInsert : PhysicalOperator
             if (!_database.RelTables.TryGetValue(tableName, out var table))
             {
                 table = new Main.RelTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.RelTables[tableName] = table;
+                _database.RegisterTable(tableName, table);
             }
             var rowIndex = table.Insert(context.Transaction, relId, properties);
 
-            _database.GraphLog.AppendRelInsert(tableName, fromId, toId, properties);
+            _database.GraphLog.AppendRelInsert(tableName, relId.StoredFrom, relId.StoredTo, properties);
 
             // Bind relationship variable to context so downstream operators see it
             if (!string.IsNullOrEmpty(rel.VariableName))

@@ -98,7 +98,7 @@ public sealed class GdsScheduler
         var newlyFound = new ConcurrentBag<NodeId>();
 
         var dispatcher = new FrontierMorselDispatcher(_nodeCount, _maxThreads);
-        var activeOffsets = current.ActiveOffsets().ToHashSet();
+        var active = current.ActiveNodes().ToHashSet();
 
         var tasks = new Task[_maxThreads];
         for (int t = 0; t < _maxThreads; t++)
@@ -109,10 +109,10 @@ public sealed class GdsScheduler
                 {
                     for (ulong off = morsel.BeginOffset; off < morsel.EndOffset; off++)
                     {
-                        if (!activeOffsets.Contains(off)) continue;
                         if (off >= (ulong)nodeList.Count)  continue;
 
                         var src = nodeList[(int)off];
+                        if (!active.Contains(src)) continue;
                         foreach (var e in GetEdges(graph, src, direction))
                         {
                             var nbr = e.Source.Equals(src) ? e.Target : e.Source;

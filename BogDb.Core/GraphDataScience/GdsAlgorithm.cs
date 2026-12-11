@@ -32,6 +32,13 @@ public abstract class GdsAlgorithm
         Graph = graph;
     }
 
+    protected NodeId? ResolveSource(NodeId? source)
+    {
+        if (source is not { } id || Graph is not GraphAdapter projection) return source;
+        return projection.Resolve(id) ?? throw new InvalidOperationException(
+            "The source node ID is stale or invisible. Resolve the table and primary key again.");
+    }
+
     /// <summary>Runs the algorithm to completion. Must be called before <see cref="GetResults"/>.</summary>
     public abstract void Execute(GdsCallOptions options);
 
@@ -45,6 +52,7 @@ public abstract class GdsAlgorithm
     /// <summary>Returns the scalar value of the first output column for a given node.</summary>
     public object? GetScalar(NodeId nodeId)
     {
+        if (Graph is GraphAdapter projection && projection.Resolve(nodeId) is { } live) nodeId = live;
         if (!Results.TryGetValue(nodeId, out var row)) return null;
         return OutputColumns.Count > 0 && row.TryGetValue(OutputColumns[0], out var v) ? v : null;
     }
@@ -63,7 +71,21 @@ public sealed class GdsCallOptions
     public double Tolerance { get; init; } = 1e-6;
 
     /// <summary>Source node for SSSP and k-hop; null = all nodes (for WCC).</summary>
-    public NodeId? SourceNode { get; init; }
+    public NodeId? SourceNode { get => _sourceNode; init => _sourceNode = value; }
+    private NodeId? _sourceNode;
+
+    internal GdsCallOptions WithSource(NodeId source)
+    {
+        if (SourceNode.HasValue) throw new ArgumentException("Supply either a source key or a source offset.");
+        return WithResolvedSource(source);
+    }
+
+    internal GdsCallOptions WithResolvedSource(NodeId source)
+    {
+        var copy = (GdsCallOptions)MemberwiseClone();
+        copy._sourceNode = source;
+        return copy;
+    }
 
     /// <summary>Optional edge weight property used by weighted algorithms.</summary>
     public string? WeightProperty { get; init; }

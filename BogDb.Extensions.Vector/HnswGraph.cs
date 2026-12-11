@@ -23,13 +23,18 @@ internal sealed class HnswGraph
 {
     private readonly int _M;           // max connections per layer > 0
     private readonly int _Mmax0;       // max connections at layer 0
+    // Kùzu lets a list grow 25% past its degree before shrinking it (DEFAULT_DEGREE_THRESHOLD_RATIO).
+    private const double LayerZeroShrinkRatio = 1.25;
+    private readonly int _layerZeroShrinkThreshold;
     private readonly int _efConstruction;
     private readonly double _mL;       // level multiplier = 1/ln(M)
     private readonly Func<float[], float[], double> _distanceFunc;
-    private readonly Random _rng = new();
+    private readonly Random _rng;
+    private readonly bool _cosine;
 
     // Node storage: nodeId → HnswNode
-    private readonly Dictionary<int, HnswNode> _nodes = new();
+    private readonly List<HnswNode> _nodes = new();
+    private SearchWorkspace? _workspace;
 
     // Tombstoned node IDs (soft-deleted: excluded from results, still traversable for routing) plus the
     // reverse external-id → node-id map that lets incremental delete/update find nodes to tombstone.
@@ -45,13 +50,16 @@ internal sealed class HnswGraph
     public HnswGraph(
         int m = 16,
         int efConstruction = 200,
-        Func<float[], float[], double>? distanceFunc = null)
+        Func<float[], float[], double>? distanceFunc = null, bool cosine = false, int? seed = null)
     {
+        _rng = seed.HasValue ? new Random(seed.Value) : new Random();
+        _cosine = cosine;
         _M = m;
         _Mmax0 = 2 * m;
+        _layerZeroShrinkThreshold = (int)Math.Ceiling(_Mmax0 * LayerZeroShrinkRatio);
         _efConstruction = efConstruction;
         _mL = 1.0 / Math.Log(m);
-        _distanceFunc = distanceFunc ?? DefaultL2Distance;
+        _distanceFunc = distanceFunc ?? SimilaritySearch.SquaredDistance;
     }
 
     public int Count => _nodes.Count;
@@ -66,8 +74,8 @@ internal sealed class HnswGraph
     {
         var id = _nextNodeId++;
         var level = RandomLevel();
-        var node = new HnswNode(id, vector, level, externalId);
-        _nodes[id] = node;
+        var node = new HnswNode(id, vector, level, externalId, _cosine);
+        _nodes.Add(node);
 
         if (externalId != null)
         {
@@ -97,32 +105,23 @@ internal sealed class HnswGraph
         for (var lc = Math.Min(level, _maxLevel); lc >= 0; lc--)
         {
             var candidates = SearchLayer(vector, ep, _efConstruction, lc);
-            var neighbors = SelectNeighbors(vector, candidates, lc == 0 ? _Mmax0 : _M);
-
-            // Connect node → neighbors
-            node.SetNeighbors(lc, neighbors.Select(n => n.NodeId).ToList());
-
-            // Connect neighbors → node (bidirectional)
-            var maxConn = lc == 0 ? _Mmax0 : _M;
+            var capacity = lc == 0 ? _Mmax0 : _M;
+            var neighbors = SelectLinks(candidates, capacity, keepPruned: true);
+            node.SetNeighbors(lc, neighbors);
             foreach (var neighbor in neighbors)
             {
-                var nNode = _nodes[neighbor.NodeId];
-                var nNeighbors = nNode.GetNeighbors(lc);
-                nNeighbors.Add(id);
-
-                if (nNeighbors.Count > maxConn)
-                {
-                    // Shrink the neighbor list by selecting best connections
-                    var nCandidates = nNeighbors
-                        .Select(nid => new SearchCandidate(nid, _distanceFunc(nNode.Vector, _nodes[nid].Vector)))
-                        .ToList();
-                    var selected = SelectNeighbors(nNode.Vector, nCandidates, maxConn);
-                    nNode.SetNeighbors(lc, selected.Select(s => s.NodeId).ToList());
-                }
+                // All supported metrics are symmetric. Reuse the distance already measured
+                // by the construction search when pruning the reciprocal list.
+                var links = _nodes[neighbor.NodeId].GetNeighbors(lc);
+                var link = new SearchCandidate(id, neighbor.Distance);
+                int position = ~links.BinarySearch(link, SearchCandidate.ByDistance);
+                links.Insert(position, link);
+                // A bottom-layer list may run past capacity before it is pruned back, so the
+                // heuristic runs once per several insertions rather than on every one.
+                if (links.Count <= (lc == 0 ? _layerZeroShrinkThreshold : capacity)) continue;
+                _nodes[neighbor.NodeId].SetNeighbors(lc, SelectLinks(links, capacity, keepPruned: true));
             }
-
-            if (candidates.Count > 0)
-                ep = candidates.OrderBy(c => c.Distance).First().NodeId;
+            ep = neighbors[0].NodeId;
         }
 
         // Update entry point if new node has higher level
@@ -142,12 +141,12 @@ internal sealed class HnswGraph
     /// </summary>
     public int Remove(object externalId)
     {
-        if (externalId == null || !_externalToNodeIds.TryGetValue(externalId, out var nodeIds))
+        if (externalId == null || !_externalToNodeIds.Remove(externalId, out var nodeIds))
             return 0;
 
         var removed = 0;
         foreach (var nodeId in nodeIds)
-            if (_nodes.ContainsKey(nodeId) && _deleted.Add(nodeId))
+            if (_deleted.Add(nodeId))
                 removed++;
         return removed;
     }
@@ -163,7 +162,7 @@ internal sealed class HnswGraph
         if (_entryPointId < 0 || _nodes.Count == 0)
             return new List<SearchResult>();
 
-        if (efSearch <= 0) efSearch = Math.Max(k, _efConstruction);
+        efSearch = Math.Max(k, efSearch <= 0 ? _efConstruction : efSearch);
 
         var ep = _entryPointId;
 
@@ -186,9 +185,28 @@ internal sealed class HnswGraph
 
     // ── Persistence ──────────────────────────────────────────────────────────
 
-    /// <summary>Builds a node-id → external-id map for the registry from the current node set.</summary>
-    public Dictionary<int, object?> BuildNodeIdMap()
-        => _nodes.ToDictionary(kv => kv.Key, kv => kv.Value.ExternalId);
+    // Validate derived postings when pairing a persisted graph with authoritative MVCC rows.
+    internal bool TryShareRestoredVectors(List<IndexedVector> rows)
+    {
+        if (rows.Count != _nodes.Count - _deleted.Count) return false;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (!_externalToNodeIds.TryGetValue(row.Id, out var ids)) return false;
+            float[]? match = null;
+            foreach (int id in ids)
+            {
+                if (_deleted.Contains(id)) continue;
+                var vector = _nodes[id].Vector;
+                if (!vector.AsSpan().SequenceEqual(row.Values)) continue;
+                match = vector;
+                break;
+            }
+            if (match == null) return false;
+            rows[i] = row with { Values = match };
+        }
+        return true;
+    }
 
     /// <summary>
     /// Serializes the full graph (nodes, vectors, per-layer adjacency, external ids, tombstones, entry
@@ -202,9 +220,9 @@ internal sealed class HnswGraph
         writer.Write(_nextNodeId);
 
         writer.Write(_nodes.Count);
-        foreach (var (id, node) in _nodes)
+        foreach (var node in _nodes)
         {
-            writer.Write(id);
+            writer.Write(node.Id);
             writer.Write(node.Level);
 
             writer.Write(node.Vector.Length);
@@ -218,7 +236,7 @@ internal sealed class HnswGraph
                 var neighbors = node.GetNeighbors(layer);
                 writer.Write(neighbors.Count);
                 foreach (var neighbor in neighbors)
-                    writer.Write(neighbor);
+                    { writer.Write(neighbor.NodeId); writer.Write(neighbor.Distance); }
             }
         }
 
@@ -232,14 +250,17 @@ internal sealed class HnswGraph
         BinaryReader reader,
         int m,
         int efConstruction,
-        Func<float[], float[], double> distanceFunc)
+        Func<float[], float[], double> distanceFunc, bool cosine = false)
     {
-        var graph = new HnswGraph(m, efConstruction, distanceFunc);
+        var graph = new HnswGraph(m, efConstruction, distanceFunc, cosine);
         graph._entryPointId = reader.ReadInt32();
         graph._maxLevel = reader.ReadInt32();
         graph._nextNodeId = reader.ReadInt32();
 
         var nodeCount = reader.ReadInt32();
+        if (nodeCount != graph._nextNodeId || nodeCount < 0)
+            throw new InvalidDataException("Unexpected HNSW node count.");
+        graph._nodes.AddRange(Enumerable.Repeat<HnswNode>(null!, nodeCount));
         for (var i = 0; i < nodeCount; i++)
         {
             var id = reader.ReadInt32();
@@ -251,17 +272,19 @@ internal sealed class HnswGraph
                 vector[k] = reader.ReadSingle();
 
             var externalId = GraphDataSerializer.ReadValue(reader);
-            var node = new HnswNode(id, vector, level, externalId);
+            var node = new HnswNode(id, vector, level, externalId, cosine);
 
             for (var layer = 0; layer <= level; layer++)
             {
                 var neighborCount = reader.ReadInt32();
-                var neighbors = new List<int>(neighborCount);
+                var neighbors = new List<SearchCandidate>(neighborCount);
                 for (var k = 0; k < neighborCount; k++)
-                    neighbors.Add(reader.ReadInt32());
+                    neighbors.Add(new(reader.ReadInt32(), reader.ReadDouble()));
                 node.SetNeighbors(layer, neighbors);
             }
 
+            if ((uint)id >= (uint)nodeCount || graph._nodes[id] != null)
+                throw new InvalidDataException("Invalid HNSW node ID.");
             graph._nodes[id] = node;
             if (externalId != null)
             {
@@ -286,15 +309,16 @@ internal sealed class HnswGraph
     private int GreedyClosest(float[] query, int entryNodeId, int layer)
     {
         var currentId = entryNodeId;
-        var currentDist = _distanceFunc(query, _nodes[currentId].Vector);
+        var norm = QueryNorm(query);
+        var currentDist = Distance(query, norm, _nodes[currentId]);
 
         while (true)
         {
             var improved = false;
-            foreach (var neighborId in _nodes[currentId].GetNeighbors(layer))
+            foreach (var link in _nodes[currentId].GetNeighbors(layer))
             {
-                if (!_nodes.ContainsKey(neighborId)) continue;
-                var dist = _distanceFunc(query, _nodes[neighborId].Vector);
+                var neighborId = link.NodeId;
+                var dist = Distance(query, norm, _nodes[neighborId]);
                 if (dist < currentDist)
                 {
                     currentDist = dist;
@@ -311,85 +335,109 @@ internal sealed class HnswGraph
     /// <summary>
     /// Beam search within a layer. Returns the ef closest candidates found.
     /// </summary>
-    private List<SearchCandidate> SearchLayer(float[] query, int entryNodeId, int ef, int layer)
+    internal List<SearchCandidate> SearchLayer(float[] query, int entryNodeId, int ef, int layer)
     {
-        var visited = new HashSet<int> { entryNodeId };
-        var entryDist = _distanceFunc(query, _nodes[entryNodeId].Vector);
-
-        // candidates: min-heap (closest first) for exploration
-        var candidates = new SortedSet<SearchCandidate>(SearchCandidate.ByDistance)
-        {
-            new(entryNodeId, entryDist)
-        };
-
-        // results: max-heap (farthest first) for result set management
-        var results = new SortedSet<SearchCandidate>(SearchCandidate.ByDistanceDescending)
-        {
-            new(entryNodeId, entryDist)
-        };
-
-        while (candidates.Count > 0)
-        {
-            var closest = candidates.Min!;
-            var farthestResult = results.Max!;
-
-            if (closest.Distance > farthestResult.Distance)
-                break;
-
-            candidates.Remove(closest);
-
-            foreach (var neighborId in _nodes[closest.NodeId].GetNeighbors(layer))
-            {
-                if (!visited.Add(neighborId)) continue;
-                if (!_nodes.ContainsKey(neighborId)) continue;
-
-                var dist = _distanceFunc(query, _nodes[neighborId].Vector);
-                farthestResult = results.Max!;
-
-                if (dist < farthestResult.Distance || results.Count < ef)
-                {
-                    var candidate = new SearchCandidate(neighborId, dist);
-                    candidates.Add(candidate);
-                    results.Add(candidate);
-
-                    if (results.Count > ef)
-                        results.Remove(results.Max!);
-                }
-            }
-        }
-
-        return results.ToList();
+        var workspace = Interlocked.Exchange(ref _workspace, null) ?? new SearchWorkspace();
+        try { return SearchLayer(query, entryNodeId, ef, layer, workspace); }
+        finally { Interlocked.CompareExchange(ref _workspace, workspace, null); }
     }
 
-    /// <summary>
-    /// Simple greedy neighbor selection (equivalent to SELECT-NEIGHBORS-SIMPLE in the paper).
-    /// </summary>
-    private static List<SearchCandidate> SelectNeighbors(
-        float[] nodeVector,
-        List<SearchCandidate> candidates,
-        int maxCount)
+    private sealed class SearchWorkspace
     {
-        return candidates
-            .OrderBy(c => c.Distance)
-            .Take(maxCount)
-            .ToList();
+        internal readonly PriorityQueue<int, SearchCandidate> Frontier = new(SearchCandidate.ByDistance);
+        internal readonly PriorityQueue<int, SearchCandidate> Retained = new(SearchCandidate.ByDistanceDescending);
+        private int[] _visited = [];
+        private int _generation;
+
+        internal (int[] Marks, int Generation) Start(int count)
+        {
+            Frontier.Clear();
+            Retained.Clear();
+            if (_visited.Length < count)
+                _visited = new int[Math.Max(count, Math.Max(16, _visited.Length * 2))];
+            if (_generation == int.MaxValue)
+            {
+                Array.Clear(_visited);
+                _generation = 0;
+            }
+            return (_visited, ++_generation);
+        }
+    }
+
+    private List<SearchCandidate> SearchLayer(float[] query, int entryNodeId, int ef, int layer, SearchWorkspace workspace)
+    {
+        var (visited, generation) = workspace.Start(_nodes.Count);
+        visited[entryNodeId] = generation;
+        float norm = QueryNorm(query);
+        var entry = new SearchCandidate(entryNodeId, Distance(query, norm, _nodes[entryNodeId]));
+        var frontier = workspace.Frontier;
+        var retained = workspace.Retained;
+        frontier.Enqueue(entryNodeId, entry);
+        retained.Enqueue(entryNodeId, entry);
+
+        while (frontier.TryDequeue(out var id, out var closest))
+        {
+            retained.TryPeek(out _, out var worst);
+            if (retained.Count == ef && closest.Distance > worst.Distance) break;
+            foreach (var link in _nodes[id].GetNeighbors(layer))
+            {
+                int neighbor = link.NodeId;
+                if (visited[neighbor] == generation) continue;
+                visited[neighbor] = generation;
+                var candidate = new SearchCandidate(neighbor, Distance(query, norm, _nodes[neighbor]));
+                retained.TryPeek(out _, out worst);
+                if (retained.Count == ef && SearchCandidate.ByDistance.Compare(candidate, worst) >= 0) continue;
+                frontier.Enqueue(neighbor, candidate);
+                if (retained.Count == ef) retained.Dequeue();
+                retained.Enqueue(neighbor, candidate);
+            }
+        }
+        return retained.UnorderedItems.Select(item => item.Priority).ToList();
+    }
+
+    // Keep a farther link when a nearer selected
+    // neighbor cannot reach its candidate more cheaply (SELECT-NEIGHBORS-HEURISTIC).
+    private List<SearchCandidate> SelectLinks(List<SearchCandidate> candidates, int capacity, bool keepPruned)
+    {
+        candidates.Sort(SearchCandidate.ByDistance);
+        if (keepPruned && candidates.Count <= capacity) return candidates;
+        var selected = new List<SearchCandidate>(capacity);
+        var skipped = keepPruned ? new List<SearchCandidate>() : null;
+        foreach (var candidate in candidates)
+        {
+            var node = _nodes[candidate.NodeId];
+            bool covered = false;
+            foreach (var link in selected)
+            {
+                if (Distance(node.Vector, node.Norm, _nodes[link.NodeId]) < candidate.Distance)
+                {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered)
+                skipped?.Add(candidate);
+            else selected.Add(candidate);
+            if (selected.Count == capacity) break;
+        }
+        if (skipped != null) selected.AddRange(skipped.Take(capacity - selected.Count));
+        selected.Sort(SearchCandidate.ByDistance);
+        return selected;
+    }
+
+    private float QueryNorm(float[] query) => _cosine ? MathF.Sqrt(SimilaritySearch.Dot(query, query)) : 0;
+
+    private double Distance(float[] query, float norm, HnswNode node)
+    {
+        if (!_cosine) return _distanceFunc(query, node.Vector);
+        if (query.Length != node.Vector.Length) throw new ArgumentException("Vectors must have the same length.");
+        return norm == 0 || node.Norm == 0 ? 1d : 1d - SimilaritySearch.Dot(query, node.Vector) / (norm * node.Norm);
     }
 
     private int RandomLevel()
     {
         var r = _rng.NextDouble();
         return (int)Math.Floor(-Math.Log(r) * _mL);
-    }
-
-    private static double DefaultL2Distance(float[] a, float[] b)
-    {
-        var sum = 0.0;
-        for (var i = 0; i < a.Length; i++)
-        {
-            var d = a[i] - b[i];
-            sum += d * d;
-        }
-        return sum; // squared L2 for performance (monotonic, skips sqrt)
     }
 
     // ── Inner Types ──────────────────────────────────────────────────────────
@@ -402,23 +450,25 @@ internal sealed class HnswGraph
         public object? ExternalId { get; }
 
         // Adjacency lists per layer
-        private readonly List<int>[] _neighbors;
+        public float Norm { get; }
+        private readonly List<SearchCandidate>[] _neighbors;
 
-        public HnswNode(int id, float[] vector, int level, object? externalId)
+        public HnswNode(int id, float[] vector, int level, object? externalId, bool cosine)
         {
             Id = id;
             Vector = vector;
+            Norm = cosine ? MathF.Sqrt(SimilaritySearch.Dot(vector, vector)) : 0;
             Level = level;
             ExternalId = externalId;
-            _neighbors = new List<int>[level + 1];
+            _neighbors = new List<SearchCandidate>[level + 1];
             for (var i = 0; i <= level; i++)
-                _neighbors[i] = new List<int>();
+                _neighbors[i] = new();
         }
 
-        public List<int> GetNeighbors(int layer)
-            => layer < _neighbors.Length ? _neighbors[layer] : new List<int>();
+        public List<SearchCandidate> GetNeighbors(int layer)
+            => _neighbors[layer];
 
-        public void SetNeighbors(int layer, List<int> neighbors)
+        public void SetNeighbors(int layer, List<SearchCandidate> neighbors)
         {
             if (layer < _neighbors.Length)
                 _neighbors[layer] = neighbors;

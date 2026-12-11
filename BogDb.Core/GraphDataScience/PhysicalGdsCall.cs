@@ -31,11 +31,9 @@ public sealed class PhysicalGdsCall
 
     private IEnumerator<GdsResultRow>? _cursor;
     private bool _executed;
+    private string? _resultName;
 
-    // Last-run result cache (keyed by nodeId, value = first output column scalar)
-    // This is what GdsFunctions.cs scalar functions read back.
-    private static readonly Dictionary<string, Dictionary<NodeId, object?>> _lastResults =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly GdsResultCache _results;
 
     // ── Construction ──────────────────────────────────────────────────────────
 
@@ -47,25 +45,24 @@ public sealed class PhysicalGdsCall
         string algorithmName,
         GdsCallOptions? options = null,
         BogDb.Core.Transaction.Transaction? tx = null)
+        : this(database, algorithmName, options, tx, new GdsResultCache()) { }
+
+    internal PhysicalGdsCall(BogDatabase database, string algorithmName, GdsCallOptions? options,
+        Transaction.Transaction? tx, GdsResultCache results)
     {
+        _results       = results;
         _database      = database;
         _algorithmName = algorithmName;
         _options       = options ?? GdsCallOptions.Defaults;
-        _tx            = tx;
+        _tx            = tx ?? database.GetReadSnapshot();
+
     }
 
     // ── Streaming interface ────────────────────────────────────────────────────
 
     /// <summary>Returns the output columns of the algorithm.</summary>
     public IReadOnlyList<string> OutputColumns
-    {
-        get
-        {
-            var graph = BuildGraph();
-            var algo  = GdsRegistry.Create(_algorithmName, graph, _options);
-            return algo?.OutputColumns ?? Array.Empty<string>();
-        }
-    }
+        => GdsRegistry.GetOutputColumns(_algorithmName) ?? Array.Empty<string>();
 
     /// <summary>
     /// Advances to the next result row. Returns false when exhausted.
@@ -100,33 +97,53 @@ public sealed class PhysicalGdsCall
     {
         _executed = true;
         var graph = BuildGraph();
-        var algo  = GdsRegistry.Create(_algorithmName, graph, _options);
+        var options = _options;
+        if (options.SourceNode is { } input)
+        {
+            var id = graph.Resolve(input) ?? throw new InvalidOperationException(
+                "The source node ID is stale or invisible. Resolve the table and primary key again.");
+            options = options.WithResolvedSource(id);
+        }
+        var algo = GdsRegistry.Create(_algorithmName, graph, options);
 
         if (algo == null)
             throw new InvalidOperationException(
                 $"Unknown GDS algorithm: '{_algorithmName}'. " +
                 $"Known: {string.Join(", ", GdsRegistry.RegisteredNames)}");
 
-        algo.Execute(_options);
+        algo.Execute(options);
 
         // Cache scalar results for GdsFunctions.cs lookups
         var scalarCache = new Dictionary<NodeId, object?>();
-        foreach (var row in algo.GetResults())
+        if (algo.AlgorithmName == "k_hop")
         {
-            if (algo.OutputColumns.Count > 1 &&
-                row.Values.TryGetValue(algo.OutputColumns[1], out var val))
-                scalarCache[row.NodeId] = val;
-            else if (algo.OutputColumns.Count > 0 &&
-                     row.Values.TryGetValue(algo.OutputColumns[0], out var val2))
-                scalarCache[row.NodeId] = val2;
+            // k-hop emits one row per reachable target and uses synthetic result row IDs.
+            // Its scalar accessor is indexed by the source and returns a count.
+            var seeds = options.SourceNode is { } source ? new[] { source } : graph.AllNodes();
+            foreach (var seed in seeds) scalarCache[seed] = 0L;
+            foreach (var row in algo.GetResults())
+                if (NodeId.TryParse(row.Values["source"] as string, out var seed))
+                    scalarCache[seed] = (long)scalarCache[seed]! + 1;
         }
-        _lastResults[_algorithmName] = scalarCache;
-
+        else
+        {
+            foreach (var row in algo.GetResults())
+            {
+                if (algo.OutputColumns.Count > 1 &&
+                    row.Values.TryGetValue(algo.OutputColumns[1], out var val))
+                    scalarCache[row.NodeId] = val;
+                else if (algo.OutputColumns.Count > 0 &&
+                         row.Values.TryGetValue(algo.OutputColumns[0], out var val2))
+                    scalarCache[row.NodeId] = val2;
+            }
+        }
+        _resultName = algo.AlgorithmName;
+        _results.Publish(_resultName, scalarCache);
         _cursor = algo.GetResults().GetEnumerator();
     }
 
-    private IGraph BuildGraph()
-        => new GraphAdapter(_database.NodeTables, _database.RelTables, _tx, _options.WeightProperty);
+    private GraphAdapter BuildGraph()
+        => new GraphAdapter(_database.NodeTables, _database.RelTables, _tx, _options.WeightProperty, _database.Catalog);
 
     // ── Static scalar look-up (for GdsFunctions.cs) ──────────────────────────
 
@@ -136,14 +153,43 @@ public sealed class PhysicalGdsCall
     /// Returns null if the algorithm has not been run or the node has no result.
     /// </summary>
     public static object? GetLastScalar(string algorithmName, NodeId nodeId)
+        => Function.Gds.GdsFunctions.CurrentResults?.Get(algorithmName, nodeId, Function.Gds.GdsFunctions.CurrentDatabase);
+
+    /// <summary>Read a standalone operator's result after execution.</summary>
+    public object? GetScalar(NodeId nodeId) =>
+        _resultName != null && GdsNodeKeys.ResolveInput(_database, _tx, nodeId) is { } id
+            ? _results.Get(_resultName, id, _database, _tx) : null;
+
+    /// <summary>Clear results for the connection executing the current query.</summary>
+    public static void ClearCache() => Function.Gds.GdsFunctions.CurrentResults?.Clear();
+}
+
+internal sealed class GdsResultCache
+{
+    // Results are keyed in the layouts current when they were computed. Layouts records, for each
+    // table, which one that was: a rollback since then may have moved the table to a newer layout.
+    private sealed record Run(Dictionary<NodeId, object?> Values, Dictionary<(uint Table, Guid Base), Guid> Layouts);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Run> _results =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal void Publish(string algorithm, Dictionary<NodeId, object?> values)
     {
-        return _lastResults.TryGetValue(algorithmName, out var cache)
-            ? cache.TryGetValue(nodeId, out var v) ? v : null
-            : null;
+        var layouts = new Dictionary<(uint, Guid), Guid>();
+        foreach (var node in values.Keys) layouts[(node.TableId, GdsLayoutState.BaseOf(node.Layout))] = node.Layout;
+        _results[algorithm] = new Run(values, layouts);
     }
 
-    /// <summary>Clears the cached results for all algorithms.</summary>
-    public static void ClearCache() => _lastResults.Clear();
+    /// <summary>Reads a result for a node resolved to its table's current layout.</summary>
+    internal object? Get(string algorithm, NodeId node, BogDatabase? db = null, Transaction.Transaction? tx = null)
+    {
+        if (!_results.TryGetValue(algorithm, out var run)) return null;
+        if (run.Values.TryGetValue(node, out var value)) return value;
+        if (db == null || !run.Layouts.TryGetValue((node.TableId, GdsLayoutState.BaseOf(node.Layout)), out var computed) ||
+            computed == node.Layout || !GdsNodeKeys.SameRowIn(db, tx ?? db.GetReadSnapshot(), node, computed)) return null;
+        return run.Values.GetValueOrDefault(NodeId.InLayout(node.Offset, node.TableId, computed));
+    }
+    internal void Clear() => _results.Clear();
 }
 
 /// <summary>
@@ -159,7 +205,37 @@ public static class GdsConnectionExtensions
         string algorithmName,
         GdsCallOptions? options = null)
     {
-        var op   = new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetCurrentTransactionOrNull());
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        return Collect(new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetReadSnapshot(), conn.GdsResults));
+    }
+
+    /// <summary>Run with a declared primary key resolved in the algorithm's own snapshot.</summary>
+    public static List<Dictionary<string, object?>> RunGds(this BogConnection conn, string algorithmName,
+        string sourceTable, object sourceKey, GdsCallOptions? options = null)
+    {
+        var source = new GdsNodeKey(sourceTable, sourceKey);
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        var tx = conn.GetReadSnapshot();
+        var resolved = (options ?? GdsCallOptions.Defaults).WithSource(GdsNodeKeys.Require(conn.Database, tx, source));
+        return Collect(new PhysicalGdsCall(conn.Database, algorithmName, resolved, tx, conn.GdsResults));
+    }
+
+    /// <summary>Resolve a primary key in the current snapshot. Returns null for a missing node.</summary>
+    public static NodeId? GetGdsNodeId(this BogConnection conn, string table, object primaryKey)
+    {
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        return GdsNodeKeys.Lookup(conn.Database, conn.GetReadSnapshot(), new GdsNodeKey(table, primaryKey));
+    }
+
+    /// <summary>Resolve an algorithm node ID in the current snapshot. Returns null for an invisible row.</summary>
+    public static GdsNodeKey? GetGdsNodeKey(this BogConnection conn, NodeId nodeId)
+    {
+        using var schema = conn.Database.TransactionManager.ReadSchema(conn.ClientContext.ActiveTransaction);
+        return GdsNodeKeys.Lookup(conn.Database, conn.GetReadSnapshot(), nodeId);
+    }
+
+    private static List<Dictionary<string, object?>> Collect(PhysicalGdsCall op)
+    {
         var rows = new List<Dictionary<string, object?>>();
         while (op.Next(out var row)) rows.Add(row);
         return rows;
@@ -174,8 +250,8 @@ public static class GdsConnectionExtensions
         NodeId nodeId,
         GdsCallOptions? options = null)
     {
-        var rows = conn.RunGds(algorithmName, options);
-        // Result is cached; use static accessor
-        return PhysicalGdsCall.GetLastScalar(algorithmName, nodeId);
+        var op = new PhysicalGdsCall(conn.Database, algorithmName, options, conn.GetReadSnapshot(), conn.GdsResults);
+        op.Next(out _); // The first pull executes the algorithm and publishes all of its scalars.
+        return op.GetScalar(nodeId);
     }
 }

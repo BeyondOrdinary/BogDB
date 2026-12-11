@@ -20,7 +20,6 @@ public class ColumnarTableSerializerTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.INT64,
@@ -30,6 +29,7 @@ public class ColumnarTableSerializerTests
                 {
                     ["since"] = LogicalTypeID.INT64
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", 1L, new Dictionary<string, object> { ["id"] = 1L, ["name"] = "Alice" });
                 conn.UpsertNode("Person", 2L, new Dictionary<string, object> { ["id"] = 2L, ["name"] = "Bob" });
                 conn.UpsertRelationship("KNOWS", 1L, 2L, new Dictionary<string, object> { ["since"] = 2024L });

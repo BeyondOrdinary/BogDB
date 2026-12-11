@@ -303,8 +303,6 @@ public sealed class PackageEcosystemGraphService : IDisposable
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
-
         _conn.EnsureNodeTable("Package", new()
         {
             ["name"]        = LogicalTypeID.STRING,
@@ -340,8 +338,6 @@ public sealed class PackageEcosystemGraphService : IDisposable
         });
         _conn.EnsureRelTable("AFFECTS",     "Vulnerability", "Release",  new());
         _conn.EnsureRelTable("HAS_RELEASE", "Package",       "Release",  new());
-
-        _conn.Commit();
     }
 
     // ── EF → BogDb ingest ─────────────────────────────────────────────────────

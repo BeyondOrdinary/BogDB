@@ -8,28 +8,29 @@ internal interface IRowUndoReplayHost
 {
     void ReplaceCommittedRow(int rowIndex, Dictionary<string, object> properties);
     void TrimRolledBackTail();
-    void PersistCommittedUpdate(int rowIndex, Dictionary<string, object> properties);
-    void PersistCommittedDelete(int rowIndex);
 }
 
 internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
 {
     private readonly RowVersionStore _rowVersions;
     private readonly IDictionary<string, Column> _columnStores;
+    private readonly System.Threading.Lock _rowLock;
     private readonly IRowUndoReplayHost _host;
 
     public RowUndoReplayHandler(
         RowVersionStore rowVersions,
         IDictionary<string, Column> columnStores,
-        IRowUndoReplayHost host)
+        IRowUndoReplayHost host, System.Threading.Lock rowLock)
     {
         _rowVersions = rowVersions;
         _columnStores = columnStores;
         _host = host;
+        _rowLock = rowLock;
     }
 
     public void CommitUndoRecord(UndoReplayContext context, UndoRecordType recordType, int rowIndex, ReadOnlySpan<byte> payload = default)
     {
+        using var guard = _rowLock.EnterScope();
         switch (recordType)
         {
             case UndoRecordType.INSERT_INFO:
@@ -48,6 +49,7 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
 
     public void RollbackUndoRecord(UndoReplayContext context, UndoRecordType recordType, int rowIndex, ReadOnlySpan<byte> payload = default)
     {
+        using var guard = _rowLock.EnterScope();
         switch (recordType)
         {
             case UndoRecordType.INSERT_INFO:
@@ -90,8 +92,7 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
     {
         if (rowIndex < _rowVersions.Count)
         {
-            if (_rowVersions.CommitDelete(context, rowIndex))
-                _host.PersistCommittedDelete(rowIndex);
+            _rowVersions.CommitDelete(context, rowIndex);
         }
     }
 
@@ -118,7 +119,6 @@ internal sealed class RowUndoReplayHandler : IRawUndoReplayTarget
         if (rowVersion.InsertVersion == context.CommitVersion && rowVersion.DeleteVersion != context.PendingVersion)
             CommitColumnSnapshot(rowIndex, properties, context.CommitVersion);
         _host.ReplaceCommittedRow(rowIndex, properties);
-        _host.PersistCommittedUpdate(rowIndex, properties);
     }
 
     private void RollbackUpdatedRow(UndoReplayContext context, int rowIndex)

@@ -8,19 +8,29 @@ namespace BogDb.Core.GraphDataScience;
 
 /// <summary>
 /// Maps the arguments of <c>CALL algorithm(...)</c> in a Cypher query to
-/// <see cref="GdsCallOptions"/>. Positional arguments follow the order of the
-/// <c>CALL algorithm(...) YIELD *</c> shortcut in <c>BogConnection</c>: source node, max
-/// iterations, damping factor, weight property, direction. Named arguments
+/// <see cref="GdsCallOptions"/>. Positional arguments follow the algorithm's signature. Named arguments
 /// (<c>maxHops := 2</c>) can come in any order; case and underscores in their names are ignored.
 /// </summary>
 internal static class GdsCallArguments
 {
-    private static readonly string[] Positions =
-        ["source", "maxiterations", "dampingfactor", "weightproperty", "direction"];
-
-    internal static GdsCallOptions Parse(string algorithm, IReadOnlyList<object?> arguments)
+    internal static GdsCallOptions Parse(string algorithm, IReadOnlyList<object?> arguments,
+        Func<GdsNodeKey, NodeId> resolveKey)
     {
+        string[] positions = algorithm.ToLowerInvariant() switch
+        {
+            "pagerank" or "page_rank" => ["maxiterations", "dampingfactor", "tolerance", "concurrency"],
+            "wcc" or "weakly_connected_components" => ["concurrency"],
+            "k_hop" or "k_hop_neighbors" or "variable_length_path" or "var_length_path"
+                => ["source", "maxhops", "direction", "concurrency"],
+            "sssp" or "shortest_path" or "all_shortest_paths" or "single_source_shortest_paths"
+                or "sssp_paths" or "shortest_paths" or "single_sp_paths"
+                => ["source", "weightproperty", "direction", "maxhops", "concurrency"],
+            "delta_stepping" or "sssp_delta" => ["source", "weightproperty", "direction", "concurrency"],
+            _ => throw new InvalidOperationException($"Unknown graph algorithm '{algorithm}'."),
+        };
         NodeId? source = null;
+        string? sourceTable = null;
+        object? sourceKey = null;
         var maxIterations = 20;
         var damping = 0.85;
         var tolerance = 1e-6;
@@ -42,14 +52,27 @@ internal static class GdsCallArguments
             }
             else
             {
-                if (position >= Positions.Length)
+                if (position >= positions.Length)
                     throw new InvalidOperationException(
-                        $"{algorithm} takes at most {Positions.Length} positional arguments.");
-                written = name = Positions[position++];
+                        $"{algorithm} takes at most {positions.Length} positional arguments.");
+                written = name = positions[position++];
                 value = argument;
             }
 
             value = TypeCoercionHelper.Normalize(value);
+            if (name == "sourcetable")
+            {
+                if (sourceTable != null || value is not string table || string.IsNullOrWhiteSpace(table))
+                    throw new InvalidOperationException("source_table requires one table name.");
+                sourceTable = table;
+                continue;
+            }
+            if (name == "sourcekey")
+            {
+                if (sourceKey != null || value == null) throw new InvalidOperationException("source_key requires one non-null primary key.");
+                sourceKey = value;
+                continue;
+            }
             if (value == null)
                 continue;
 
@@ -90,6 +113,12 @@ internal static class GdsCallArguments
             }
         }
 
+        if (sourceTable != null || sourceKey != null)
+        {
+            if (sourceTable == null || sourceKey == null || source.HasValue)
+                throw new InvalidOperationException("Supply source_table and source_key together, without a source offset.");
+            source = resolveKey(new(sourceTable, sourceKey));
+        }
         return new GdsCallOptions
         {
             SourceNode = source,
@@ -110,15 +139,8 @@ internal static class GdsCallArguments
             return new NodeId((ulong)offset);
 
         var text = TypeCoercionHelper.ToBogDbString(value) ?? string.Empty;
-        if (ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var plain))
-            return new NodeId(plain);
+        if (NodeId.TryParse(text, out var id)) return id;
 
-        var parts = text.Split(':');
-        if (parts.Length == 2 &&
-            uint.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var table) &&
-            ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var tableOffset))
-            return new NodeId(tableOffset, table);
-
-        throw new InvalidOperationException($"Invalid source node '{text}': expected an offset or 'table:offset'.");
+        throw new InvalidOperationException($"Invalid source node '{text}': expected a node ID or offset.");
     }
 }

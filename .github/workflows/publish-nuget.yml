@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       ref:
-        description: "Tag or commit to build, for example v1.5.0. Leave empty to build the branch the run starts from."
+        description: "Tag or commit to build, for example v2.0.0. Leave empty to build the branch the run starts from."
         required: false
         type: string
 

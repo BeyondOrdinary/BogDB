@@ -18,10 +18,13 @@ public sealed class CopyFrom : Statement
     public string TableName { get; }
     public string FilePath { get; }
 
-    public CopyFrom(string tableName, string filePath) 
+    public IReadOnlyList<string>? Columns { get; }
+
+    public CopyFrom(string tableName, string filePath, IReadOnlyList<string>? columns = null)
         : base(StatementType.COPY_FROM)
     {
         TableName = tableName;
         FilePath = filePath;
+        Columns = columns;
     }
 }

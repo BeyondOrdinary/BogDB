@@ -169,16 +169,14 @@ public class PhysicalTableFunctionCall : PhysicalOperator
             }
 
             // 2. Built-in graph algorithms (pagerank, wcc, k_hop, variable_length_path, ...).
-            // This used to run mock computations on empty input and return no rows, so
-            // `CALL pagerank() YIELD node, rank RETURN ...` was always empty. Only the
-            // `CALL algo() YIELD *` shortcut in BogConnection reached the real algorithms.
             var algorithm = functionName == "page_rank" ? "pagerank" : functionName;
             if (GdsRegistry.IsGdsFunction(algorithm))
             {
                 var database = context.Database
                     ?? throw new InvalidOperationException($"{algorithm} needs a database to run on.");
                 var call = new PhysicalGdsCall(database, algorithm,
-                    GdsCallArguments.Parse(algorithm, args), context.Transaction);
+                    GdsCallArguments.Parse(algorithm, args, key => GdsNodeKeys.Require(database, context.Transaction, key)), context.Transaction,
+                    Function.Gds.GdsFunctions.CurrentResults ?? new GdsResultCache());
                 var rows = new List<Dictionary<string, object?>>();
                 while (call.Next(out var row))
                     rows.Add(row);

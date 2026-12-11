@@ -604,7 +604,7 @@ public sealed class SqlToCypherGraphService
                 "CALL invokes a built-in graph algorithm procedure",
                 "YIELD selects which output columns the algorithm returns",
                 "pagerank() ranks every node in the graph by structural importance",
-                "node is an internal node id (table:offset); pagerank_score(node) reads its rank back",
+                "node is a graph node ID; pagerank_score(node) reads its rank back",
                 "wcc() assigns each node to a connected component",
             ],
             "Try CALL wcc() YIELD node, component_id RETURN component_id, count(*) AS size instead",
@@ -895,8 +895,6 @@ public sealed class SqlToCypherGraphService
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
-
         // ── E-commerce ──────────────────────────────────────────────────────
         _conn.EnsureNodeTable("Customer", new()
         {
@@ -987,8 +985,6 @@ public sealed class SqlToCypherGraphService
         _conn.EnsureRelTable("ACTED_IN", "Person", "Movie", new() { ["role"] = LogicalTypeID.STRING });
         _conn.EnsureRelTable("DIRECTED", "Person", "Movie", new());
         _conn.EnsureRelTable("IN_GENRE", "Movie",  "Genre", new());
-
-        _conn.Commit();
     }
 
     // ── Seed data ─────────────────────────────────────────────────────────────

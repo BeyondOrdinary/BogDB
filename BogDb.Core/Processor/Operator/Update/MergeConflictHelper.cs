@@ -33,6 +33,21 @@ internal static class MergeConflictHelper
             return true;
         }
 
+        if (explicitId != null && table.IsStoragePrimaryKey(keyName))
+        {
+            foreach (var offset in table.LookupPrimaryKey(keyName, explicitId, context.Transaction))
+            {
+                if (table.TryGetByOffset(context.Transaction, offset, out var candidate, out var visible) &&
+                    visible != null && MatchesProperties(visible, candidate))
+                {
+                    existingProps = new Dictionary<string, object>(visible, StringComparer.OrdinalIgnoreCase) { [keyName] = candidate };
+                    nodeId = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         foreach (var (candidateNodeId, props) in table.EnumerateRows(context.Transaction))
         {
             if (!MatchesProperties(props, candidateNodeId))

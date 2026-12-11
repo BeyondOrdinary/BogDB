@@ -21,8 +21,8 @@ public sealed class GdsFrontier
     public const ushort InitialVisited = 0;
     private const int   DenseThreshold = 4096;
 
-    // Sparse: offset → iteration
-    private Dictionary<ulong, ushort> _sparse = new();
+    // Track the complete ID so equal offsets in different tables remain distinct.
+    private Dictionary<NodeId, ushort> _sparse = new();
     private bool _dense;
     private ushort[]? _denseArr;
 
@@ -34,18 +34,20 @@ public sealed class GdsFrontier
     /// <summary>Mark <paramref name="nodeId"/> as visited in <paramref name="iteration"/>.</summary>
     public void AddNode(NodeId nodeId, ushort iteration = InitialVisited)
     {
-        _sparse[nodeId.Offset] = iteration;
+        _sparse[nodeId] = iteration;
     }
 
     /// <summary>Returns true if <paramref name="nodeId"/> has been visited at any iteration.</summary>
-    public bool IsVisited(NodeId nodeId) => _sparse.ContainsKey(nodeId.Offset);
+    public bool IsVisited(NodeId nodeId) => _sparse.ContainsKey(nodeId);
 
     /// <summary>Returns the iteration at which the node was first visited, or <see cref="Unvisited"/>.</summary>
     public ushort GetIteration(NodeId nodeId)
-        => _sparse.TryGetValue(nodeId.Offset, out var it) ? it : Unvisited;
+        => _sparse.TryGetValue(nodeId, out var it) ? it : Unvisited;
 
     /// <summary>Enumerates all active (visited) node offsets.</summary>
-    public IEnumerable<ulong> ActiveOffsets() => _sparse.Keys;
+    public IEnumerable<ulong> ActiveOffsets() => _sparse.Keys.Select(node => node.Offset).Distinct();
+
+    public IEnumerable<NodeId> ActiveNodes() => _sparse.Keys;
 
     public void Clear() => _sparse.Clear();
 

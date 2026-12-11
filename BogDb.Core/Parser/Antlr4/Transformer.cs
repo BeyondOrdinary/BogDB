@@ -126,6 +126,7 @@ public class Transformer
         var schemaNameCtx = ctx.children.OfType<CypherParser.OC_SchemaNameContext>().FirstOrDefault();
         var tableName = schemaNameCtx != null ? schemaNameCtx.GetText() : "";
         var props = new List<DeclaredColumnDefinition>();
+        var keyNameFromConstraint = ctx.kU_CreateNodeConstraint()?.oC_PropertyKeyName().GetText();
         if (ctx.kU_PropertyDefinitions() != null)
         {
             var defs = ctx.kU_PropertyDefinitions().children.OfType<CypherParser.KU_PropertyDefinitionContext>();
@@ -134,10 +135,18 @@ public class Transformer
                 var columnDef = propCtx.kU_ColumnDefinition();
                 var keyName = columnDef?.oC_PropertyKeyName()?.GetText() ?? "";
                 var typeName = columnDef?.kU_DataType()?.GetText() ?? "";
+                if (propCtx.PRIMARY() != null)
+                {
+                    if (keyNameFromConstraint != null) throw new InvalidOperationException("Only one primary key may be declared.");
+                    keyNameFromConstraint = keyName;
+                }
                 props.Add(new DeclaredColumnDefinition(keyName, typeName));
             }
         }
-        return new CreateNodeTable(new CreateTableInfo(tableName, props));
+        int primaryKeyIndex = keyNameFromConstraint == null ? 0 :
+            props.FindIndex(p => string.Equals(p.Name, keyNameFromConstraint, StringComparison.OrdinalIgnoreCase));
+        if (primaryKeyIndex < 0) throw new InvalidOperationException($"Unknown primary key '{keyNameFromConstraint}'.");
+        return new CreateNodeTable(new CreateTableInfo(tableName, props, ctx.kU_IfNotExists() != null), (uint)primaryKeyIndex);
     }
 
     private CreateRelTable TransformCreateRelTable(CypherParser.KU_CreateRelTableContext ctx)
@@ -160,7 +169,9 @@ public class Transformer
             }
         }
 
-        return new CreateRelTable(new CreateTableInfo(tableName, props), srcTable, dstTable);
+        return new CreateRelTable(new CreateTableInfo(tableName, props, ctx.kU_IfNotExists() != null), srcTable, dstTable,
+            ctx.kU_FromToConnections().kU_FromToConnection().Skip(1)
+                .Select(c => (TransformSchemaName(c.oC_SchemaName(0)), TransformSchemaName(c.oC_SchemaName(1)))).ToArray());
     }
 
     private Statement TransformDrop(CypherParser.KU_DropContext ctx)
@@ -1659,7 +1670,7 @@ public class Transformer
     {
         var tableName = TransformSymbolicName(ctx.oC_SchemaName().oC_SymbolicName());
         var filePath = TransformStringLiteral(ctx.kU_ScanSource().kU_FilePaths().StringLiteral()[0]);
-        return new CopyFrom(tableName, filePath);
+        return new CopyFrom(tableName, filePath, ctx.kU_ColumnNames()?.oC_SchemaName().Select(TransformSchemaName).ToList());
     }
 
     public Statement TransformCopyTo(CypherParser.KU_CopyTOContext ctx)

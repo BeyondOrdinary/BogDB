@@ -37,8 +37,6 @@ public sealed class OrchestrationAcceptanceVerificationIngestToolService
 
             using var database = BogDatabase.Open(databasePath);
             using var connection = new BogConnection(database);
-            connection.BeginWriteTransaction();
-
             connection.EnsureNodeTable("AcceptanceVerificationRecord", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -55,6 +53,7 @@ public sealed class OrchestrationAcceptanceVerificationIngestToolService
                 ["index_path"] = LogicalTypeID.STRING,
                 ["notes"] = LogicalTypeID.STRING
             });
+            connection.BeginWriteTransaction();
 
             foreach (var artifact in artifacts)
             {

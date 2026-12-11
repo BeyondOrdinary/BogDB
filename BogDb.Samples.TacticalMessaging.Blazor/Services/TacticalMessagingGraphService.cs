@@ -383,8 +383,6 @@ public sealed class TacticalMessagingGraphService : IDisposable
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
-
         // Node tables
         _conn.EnsureNodeTable("Standard", new() {
             ["id"] = LogicalTypeID.STRING, ["name"] = LogicalTypeID.STRING,
@@ -462,8 +460,6 @@ public sealed class TacticalMessagingGraphService : IDisposable
         _conn.EnsureRelTable("ENABLES",        "Subsystem",           "MissionCapability",     new());
         _conn.EnsureRelTable("CONTAINS",       "Baseline",            "TranslatorComponent",   new());
         _conn.EnsureRelTable("AFFECTS",        "ChangeEvent",         "MessageField",          new() { ["severity"] = LogicalTypeID.STRING });
-
-        _conn.Commit();
     }
 
     // ── Ingest ────────────────────────────────────────────────────────────────

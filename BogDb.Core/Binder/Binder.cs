@@ -18,6 +18,7 @@ namespace BogDb.Core.Binder;
 public class Binder
 {
     public BinderScope Scope { get; }
+    internal bool RequiresDeclaredYield { get; set; }
     public ExpressionBinder ExpressionBinder { get; }
 
     private readonly Catalog.Catalog _catalog;
@@ -123,6 +124,10 @@ public class Binder
 
     private BoundCreateTableBase BindCreateTable(DdlStatement createTable)
     {
+        if (createTable is CreateNodeTable { Info.IfNotExists: false } or CreateRelTable { Info.IfNotExists: false } &&
+            _catalog.ContainsTable(null, createTable.TableName))
+            throw new InvalidOperationException($"Table '{createTable.TableName}' already exists.");
+
         if (createTable is CreateNodeTable nodeTable)
         {
             var props = new List<BoundColumnDefinition>();
@@ -147,6 +152,11 @@ public class Binder
             
             var dstEntry = _catalog.GetTableEntry(relTable.DstTableName);
             if (dstEntry == null) throw new InvalidOperationException($"Table {relTable.DstTableName} does not exist.");
+
+            foreach (var (source, target) in relTable.AdditionalConnections)
+                foreach (var name in new[] { source, target })
+                    if (_catalog.GetTableEntry(name) is not NodeTableCatalogEntry)
+                        throw new InvalidOperationException($"Node table {name} does not exist.");
 
             return new BoundCreateRelTable(new BoundCreateTableInfo(relTable.Info.TableName, props), srcEntry.TableID, dstEntry.TableID);
         }
@@ -230,7 +240,7 @@ public class Binder
     public BoundRegularQuery BindQuery(RegularQuery query)
         => BindQuery(query, preserveInitialScope: false);
 
-    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope, bool requireImportingWith = false)
+    internal BoundRegularQuery BindQuery(RegularQuery query, bool preserveInitialScope, HashSet<string>? callImports = null)
     {
         var bound = new BoundRegularQuery();
         bound.SetIsProfile(query.GetIsProfile());
@@ -238,24 +248,45 @@ public class Binder
         for (int i = 0; i < query.GetNumSingleQueries(); i++)
         {
             var single = query.GetSingleQuery(i);
-            if (imports != null && ((!requireImportingWith && i == 0) || single.Clauses.FirstOrDefault() is WithClause))
+            if (imports != null && ((callImports == null && i == 0) || single.Clauses.FirstOrDefault() is WithClause))
                 Scope.Restore(imports);
             else
                 Scope.Clear();
-            var normalizedSingle = BindSingleQuery(single);
-            bound.AddSingleQuery(normalizedSingle, i > 0 && query.GetIsUnionAll(i - 1));
+            var enclosingRestriction = RequiresDeclaredYield;
+            try
+            {
+                RequiresDeclaredYield |= query.GetNumSingleQueries() > 1;
+                var branch = BindSingleQuery(single, callImports);
+                bound.AddSingleQuery(branch, i > 0 && query.GetIsUnionAll(i - 1));
+            }
+            finally
+            {
+                RequiresDeclaredYield = enclosingRestriction;
+            }
         }
         return bound;
     }
 
-    private NormalizedSingleQuery BindSingleQuery(SingleQuery singleQuery)
+    private NormalizedSingleQuery BindSingleQuery(SingleQuery singleQuery, HashSet<string>? callImports)
     {
         var normalized = new NormalizedSingleQuery();
 
         foreach (var clause in singleQuery.Clauses)
         {
             if (clause is ReadingClause reading)
-                normalized.AddReadingClause(BindReadingClause(reading));
+            {
+                var bound = BindReadingClause(reading);
+                if (callImports != null && normalized.Clauses.Count == 0 && bound is BoundWithClause leading)
+                {
+                    // The importing WITH can read an outer value inside an expression or sort key.
+                    foreach (var item in leading.ProjectionBody.ProjectionItems)
+                        Planner.Planner.CollectReferencedVariables(item.Expression, callImports, null);
+                    foreach (var item in leading.ProjectionBody.OrderByElements)
+                        Planner.Planner.CollectReferencedVariables(item.Expression, callImports, null);
+                    RequiresDeclaredYield |= callImports.Count > 0;
+                }
+                normalized.AddReadingClause(bound);
+            }
             else if (clause is UpdatingClause updating)
                 normalized.AddUpdatingClause(BindUpdatingClause(updating));
         }
@@ -263,6 +294,9 @@ public class Binder
         if (singleQuery.HasReturnClause())
         {
             var boundReturn = BindReturnClause(singleQuery.GetReturnClause());
+            if (RequiresDeclaredYield && boundReturn.Items.Any(item => item.Expression is DynamicYieldExpression))
+                throw new InvalidOperationException("An imported wildcard has no declared columns. " +
+                    "Use an explicit YIELD list on the source function or return named columns.");
             normalized.SetReturnClause(boundReturn);
         }
 
@@ -299,6 +333,9 @@ public class Binder
             yields = columns.Select(column => new ParsedVariableExpression(column, column));
         else if (projectAll)
         {
+            if (RequiresDeclaredYield)
+                throw new InvalidOperationException($"Table function {functionName} has no declared columns. " +
+                    "Use an explicit YIELD list (for example, YIELD a, b) in UNION or a correlated CALL subquery.");
             var slot = new DynamicYieldExpression(GetUniqueExpressionName(functionName));
             outVars.Add(slot);
             Scope.AddExpression(slot.VariableName, slot);
@@ -346,7 +383,7 @@ public class Binder
                  variableExpr.QueryRel != null ||
                  variableExpr.DataType == LogicalTypeID.NODE ||
                  variableExpr.DataType == LogicalTypeID.REL)
-                    ? item.Expression
+                    ? variableExpr.ProjectAs(item.ColumnName)
                     : new VariableExpression(item.ColumnName, item.Expression.DataType)
                     {
                         StructFields = item.Expression.StructFields,
@@ -381,38 +418,8 @@ public class Binder
 
     private BoundCallSubquery BindCallSubquery(ParsedCallSubquery callSubquery)
     {
-        // Save the current outer scope so we can detect correlation
-        var outerScopeNames = new HashSet<string>(Scope.GetAllNames(), StringComparer.OrdinalIgnoreCase);
-
-        // Each UNION branch can import enclosing variables through its leading WITH.
-        var correlatedVars = new List<string>();
-        var correlatedVarInfos = new List<CorrelatedVarInfo>();
         var innerQuery = callSubquery.InnerQuery;
-
-        for (int branch = 0; branch < innerQuery.GetNumSingleQueries(); branch++)
-        {
-            var single = innerQuery.GetSingleQuery(branch);
-            if (single.Clauses.FirstOrDefault() is WithClause leadingWith)
-            {
-                // The leading WITH clause imports outer variables
-                foreach (var expr in leadingWith.ProjectionBody.ProjectionExpressions)
-                {
-                    IEnumerable<string> imports = expr switch
-                    {
-                        ParsedStarExpression => outerScopeNames,
-                        ParsedVariableExpression variable when outerScopeNames.Contains(variable.VariableName) ||
-                            outerScopeNames.Any(DynamicYieldExpression.IsSlot) => [variable.VariableName],
-                        _ => []
-                    };
-                    foreach (var name in imports)
-                    {
-                        if (correlatedVars.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-                        correlatedVars.Add(name);
-                        correlatedVarInfos.Add(ResolveCorrelatedVarInfo(name));
-                    }
-                }
-            }
-        }
+        var imports = new HashSet<string>(StringComparer.Ordinal);
 
         // Bind the inner query starting from the outer scope (for correlated access), then put
         // the outer scope back: the subquery's own WITH/RETURN clauses reshape the scope while
@@ -421,12 +428,15 @@ public class Binder
         BoundRegularQuery boundInner;
         try
         {
-            boundInner = BindQuery(innerQuery, preserveInitialScope: true, requireImportingWith: true);
+            boundInner = BindQuery(innerQuery, preserveInitialScope: true, callImports: imports);
         }
         finally
         {
             Scope.Restore(outerScope);
         }
+
+        var correlatedVars = imports.ToList();
+        var correlatedVarInfos = correlatedVars.Select(ResolveCorrelatedVarInfo).ToList();
 
         // Collect output column names from the inner query's RETURN clause
         var outputColumnNames = new List<string>();
@@ -447,6 +457,10 @@ public class Binder
                         StructFields = shape?.StructFields,
                         KnownListElement = shape?.KnownListElement
                     };
+                    if (item.Expression is VariableExpression { IsGraphEntity: true } entity &&
+                        Enumerable.Range(1, boundInner.GetNumSingleQueries() - 1).All(i =>
+                            HasAlignedEntity(sq.ReturnClause.Items, ordinal, entity, boundInner.GetSingleQuery(i).ReturnClause?.Items)))
+                        outVar = entity.ProjectAs(item.ColumnName);
                     Scope.AddExpression(item.ColumnName, item.Expression is DynamicYieldExpression slot ? slot : outVar);
                 }
             }
@@ -459,6 +473,28 @@ public class Binder
         return new BoundCallSubquery(
             boundInner, correlatedVars, correlatedVarInfos,
             outputColumnNames, callSubquery.InnerQueryText);
+    }
+
+    // Columns outside a runtime-width wildcard can be aligned from either end.
+    private static bool HasAlignedEntity(IReadOnlyList<BoundProjectionItem> first, int ordinal,
+        VariableExpression entity, IReadOnlyList<BoundProjectionItem>? branch)
+    {
+        if (branch == null) return false;
+        static bool IsWildcard(BoundProjectionItem item) => item.Expression is DynamicYieldExpression;
+        int index = ordinal;
+        if (first.Take(ordinal).Any(IsWildcard) || branch.Take(ordinal).Any(IsWildcard))
+        {
+            int suffix = first.Count - ordinal - 1;
+            index = branch.Count - suffix - 1;
+            if (first.TakeLast(suffix).Any(IsWildcard) || branch.TakeLast(suffix).Any(IsWildcard))
+                return false;
+        }
+        if (index < 0 || index >= branch.Count || branch[index].Expression is not VariableExpression other)
+            return false;
+        return entity.QueryNode != null && other.QueryNode != null &&
+            entity.QueryNode.TableNames.SequenceEqual(other.QueryNode.TableNames) ||
+            entity.QueryRel != null && other.QueryRel != null &&
+            entity.QueryRel.TableNames.SequenceEqual(other.QueryRel.TableNames);
     }
 
     /// <summary>
@@ -980,46 +1016,25 @@ public class Binder
             {
                 var orientedSrc = direction == ArrowDirection.LEFT ? connection.DstTableName : connection.SrcTableName;
                 var orientedDst = direction == ArrowDirection.LEFT ? connection.SrcTableName : connection.DstTableName;
+                AddIfLabelsAllow(new QueryRelConnection(tableName, orientedSrc, orientedDst));
 
-                if (!isRecursive &&
-                    srcNode.TableNames.Count > 0 &&
-                    !srcNode.TableNames.Contains(orientedSrc, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (!isRecursive &&
-                    dstNode.TableNames.Count > 0 &&
-                    !dstNode.TableNames.Contains(orientedDst, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var candidate = new QueryRelConnection(tableName, orientedSrc, orientedDst);
-                if (seen.Add(candidate))
-                    allowed.Add(candidate);
-
-                if (direction != ArrowDirection.BOTH)
-                    continue;
-
-                var reverseCandidate = new QueryRelConnection(tableName, connection.DstTableName, connection.SrcTableName);
-                if (!isRecursive &&
-                    srcNode.TableNames.Count > 0 &&
-                    !srcNode.TableNames.Contains(reverseCandidate.SrcTableName, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (!isRecursive &&
-                    dstNode.TableNames.Count > 0 &&
-                    !dstNode.TableNames.Contains(reverseCandidate.DstTableName, StringComparer.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (seen.Add(reverseCandidate))
-                    allowed.Add(reverseCandidate);
+                // An undirected pattern also crosses the connection backwards. Check that orientation
+                // on its own: the node labels may admit it when they rule out the forward one.
+                if (direction == ArrowDirection.BOTH)
+                    AddIfLabelsAllow(new QueryRelConnection(tableName, connection.DstTableName, connection.SrcTableName));
             }
+        }
+
+        void AddIfLabelsAllow(QueryRelConnection candidate)
+        {
+            if (!isRecursive && srcNode.TableNames.Count > 0 &&
+                !srcNode.TableNames.Contains(candidate.SrcTableName, StringComparer.OrdinalIgnoreCase))
+                return;
+            if (!isRecursive && dstNode.TableNames.Count > 0 &&
+                !dstNode.TableNames.Contains(candidate.DstTableName, StringComparer.OrdinalIgnoreCase))
+                return;
+            if (seen.Add(candidate))
+                allowed.Add(candidate);
         }
 
         return allowed;
@@ -1046,7 +1061,7 @@ public class Binder
                         prop.ColumnDef.Name,
                         varName,
                         typeId,
-                        tableNames.Count == 1 ? tableName : null));
+                        tableNames.Count == 1 ? tableName : null) { OwnerIsRelationship = entry is RelGroupCatalogEntry });
                 }
             }
         }
@@ -1059,7 +1074,8 @@ public class Binder
         var result = new List<PropertyExpression>();
         foreach (var prop in entry.GetProperties())
         {
-            result.Add(new PropertyExpression(prop.ColumnDef.Name, varName, prop.ColumnDef.Type, entry.Name));
+            result.Add(new PropertyExpression(prop.ColumnDef.Name, varName, prop.ColumnDef.Type, entry.Name)
+                { OwnerIsRelationship = entry is RelGroupCatalogEntry });
         }
         return result;
     }
@@ -1210,6 +1226,15 @@ public class Binder
                 : ReadCsvHeader(copyFrom.FilePath);
         }
 
+        if (copyFrom.Columns is { } columns)
+        {
+            if (columns.Count != columnOrder.Count || columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != columns.Count)
+                throw new InvalidOperationException("COPY column list must name each input column once.");
+            columnOrder = columns.ToList();
+        }
+        else if (tableEntry is NodeTableCatalogEntry { HasSerialKey: true } serial &&
+            columnOrder.Contains(serial.GetPrimaryKeyName()!, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Specify an explicit COPY column list to import a SERIAL primary key.");
         ValidateCopyFromColumns(tableEntry, columnOrder);
         return new BoundCopyFrom(copyFrom.TableName, copyFrom.FilePath, columnOrder);
     }
@@ -1276,11 +1301,13 @@ public class Binder
             return;
         }
 
-        if (tableEntry is NodeTableCatalogEntry)
+        if (tableEntry is NodeTableCatalogEntry nodeEntry)
         {
             var expected = new HashSet<string>(
                 tableEntry.GetProperties().Select(property => property.ColumnDef.Name),
                 StringComparer.OrdinalIgnoreCase);
+            if (nodeEntry.HasSerialKey && !actual.Contains(nodeEntry.GetPrimaryKeyName()!))
+                expected.Remove(nodeEntry.GetPrimaryKeyName()!);
             ValidateCopyHeaderMatches(tableEntry.Name, expected, actual);
             return;
         }

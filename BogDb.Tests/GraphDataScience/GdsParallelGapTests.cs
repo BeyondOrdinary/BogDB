@@ -31,11 +31,11 @@ public class GdsParallelGapTests
         var db   = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("N", new Dictionary<string, LogicalTypeID>
             { ["id"] = LogicalTypeID.INT64 });
         conn.EnsureRelTable("E", "N", "N", new Dictionary<string, LogicalTypeID>
             { ["weight"] = LogicalTypeID.DOUBLE });
+        conn.BeginWriteTransaction();
 
         for (int i = 0; i < 4; i++)
             conn.UpsertNodeById("N", i.ToString(), new Dictionary<string, object> { ["id"] = (long)i });
@@ -55,13 +55,13 @@ public class GdsParallelGapTests
         var db   = BogDatabase.Open(":memory:");
         var conn = new BogConnection(db);
 
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"]   = LogicalTypeID.INT64,
             ["name"] = LogicalTypeID.STRING,
         });
         conn.EnsureRelTable("KNOWS", "Person", "Person", new Dictionary<string, LogicalTypeID>());
+        conn.BeginWriteTransaction();
 
         conn.UpsertNodeById("Person", "0", new Dictionary<string, object> { ["id"]=0L, ["name"]="Alice" });
         conn.UpsertNodeById("Person", "1", new Dictionary<string, object> { ["id"]=1L, ["name"]="Bob"   });

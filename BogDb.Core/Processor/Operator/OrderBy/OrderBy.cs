@@ -603,7 +603,9 @@ public sealed class OrderBy : PhysicalOperator
                 return;
             }
 
-            writer.Write(dictionary is Main.NodeProperties node ? node.TableName : string.Empty);
+            var node = dictionary as Main.NodeProperties;
+            writer.Write(node?.TableName ?? string.Empty);
+            if (node != null) WriteValue(writer, node.NodeId);
             var items = new List<KeyValuePair<string, object?>>();
             foreach (var pair in dictionary)
             {
@@ -628,10 +630,11 @@ public sealed class OrderBy : PhysicalOperator
             }
 
             string owner = reader.ReadString();
+            var nodeId = owner.Length == 0 ? null : ReadValue(reader);
             var count = reader.ReadInt32();
             var result = owner.Length == 0
                 ? new Dictionary<string, object>(count, StringComparer.Ordinal)
-                : new Main.NodeProperties(owner, count);
+                : new Main.NodeProperties(owner, count) { NodeId = nodeId };
             for (var i = 0; i < count; i++)
             {
                 var key = reader.ReadString();
@@ -836,12 +839,29 @@ public sealed class OrderBy : PhysicalOperator
         {
             writer.Write(row.TableName);
             writer.Write(row.RowIndex);
+            writer.Write(row.EdgeKey.FromTableId.HasValue);
+            if (row.EdgeKey.FromTableId is ulong from)
+            {
+                writer.Write(from);
+                writer.Write(row.EdgeKey.ToTableId!.Value);
+            }
             WriteValue(writer, row.EdgeKey.From);
             WriteValue(writer, row.EdgeKey.To);
         }
 
         private static Main.RelRowRef ReadRelRowRef(BinaryReader reader)
-            => new(reader.ReadString(), reader.ReadInt32(), new Main.EdgeKey(ReadValue(reader)!, ReadValue(reader)!));
+        {
+            var name = reader.ReadString();
+            var index = reader.ReadInt32();
+            bool qualified = reader.ReadBoolean();
+            ulong source = qualified ? reader.ReadUInt64() : 0;
+            ulong target = qualified ? reader.ReadUInt64() : 0;
+            var from = ReadValue(reader)!;
+            var to = ReadValue(reader)!;
+            return new(name, index, qualified
+                ? new Main.EdgeKey(new Main.QualifiedEndpoint(source, from), new Main.QualifiedEndpoint(target, to))
+                : new Main.EdgeKey(from, to));
+        }
 
         private static List<object?> ReadList(BinaryReader reader)
         {

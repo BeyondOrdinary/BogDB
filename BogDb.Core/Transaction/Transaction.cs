@@ -25,7 +25,16 @@ public enum TransactionType : byte
 /// </summary>
 public sealed class Transaction 
 {
-    internal bool IsAutoCommit { get; set; }
+    /// <summary>True for an implicit single-statement transaction.</summary>
+    public bool IsAutoCommit { get; internal set; }
+    internal const string CatalogTransactionError = "DDL is not allowed inside an explicit transaction. Run it as a separate statement outside the transaction.";
+
+    internal void GuardCatalogMutation()
+    {
+        if (!IsAutoCommit && ID >= START_TRANSACTION_ID && (IsWriteTransaction() || IsReadOnly()))
+            throw new InvalidOperationException(CatalogTransactionError);
+    }
+
     internal bool RollbackOnly { get; set; }
 
     internal void ThrowIfRollbackOnly()
@@ -64,6 +73,10 @@ public sealed class Transaction
     public long CurrentTS { get; private set; }
     public ulong RecoveryWalOffset { get; private set; }
     public ulong RecoveryGraphLogOffset { get; private set; }
+
+    internal Func<Action?>? PrepareSequenceDefinition { get; set; }
+    internal bool HasSchemaChanges { get; set; }
+    internal ulong LoggedSchemaChanges { get; set; }
 
     // Flags
     public bool ForceCheckpoint { get; private set; }

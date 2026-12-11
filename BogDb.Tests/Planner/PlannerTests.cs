@@ -2659,13 +2659,11 @@ public class PlannerTests
     {
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING
         });
-        conn.Commit();
         db.CreateIndex("Person", "name");
 
         var graph = new QueryGraph();
@@ -2714,14 +2712,12 @@ public class PlannerTests
         // Pattern B: MATCH (p:Person {age: 30}) WHERE p.name = 'Alice' should use index on name
         using var db = BogDatabase.CreateInMemory();
         using var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["id"] = LogicalTypeID.STRING,
             ["name"] = LogicalTypeID.STRING,
             ["age"] = LogicalTypeID.INT64
         });
-        conn.Commit();
         db.CreateIndex("Person", "name");
 
         // Build the query: MATCH (p:Person {age: 30}) WHERE p.name = 'Alice' RETURN p

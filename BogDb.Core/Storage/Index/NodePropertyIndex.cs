@@ -290,11 +290,11 @@ internal sealed class SnapshotBackedNodeIndex : INodeIndex
 /// </summary>
 public sealed class NodePropertyIndex
 {
-    private readonly Dictionary<string, INodeIndex> _indexes
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, INodeIndex> _indexes
         = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>All currently indexed property names for this table.</summary>
-    public IReadOnlyCollection<string> IndexedProperties => _indexes.Keys;
+    public IReadOnlyCollection<string> IndexedProperties => (IReadOnlyCollection<string>)_indexes.Keys;
 
     /// <summary>True if any property is indexed.</summary>
     public bool HasAnyIndex => _indexes.Count > 0;
@@ -337,6 +337,21 @@ public sealed class NodePropertyIndex
         }
     }
 
+    internal void BuildAndPublish(string propertyName, string? path,
+        IEnumerable<KeyValuePair<long, Dictionary<string, object>>> rows,
+        IReadOnlyDictionary<long, HashSet<object>> historical)
+    {
+        INodeIndex replacement = path == null ? new InMemoryNodeIndex() : new DiskBackedNodeIndex(path);
+        replacement.Clear();
+        foreach (var (offset, props) in rows)
+            if (props.TryGetValue(propertyName, out var value) && value != null)
+                replacement.Put(value, offset);
+        foreach (var (offset, keys) in historical)
+            foreach (var key in keys)
+                replacement.Put(key, offset);
+        _indexes[propertyName] = replacement;
+    }
+
     internal void LoadEntries(
         string propertyName,
         IEnumerable<KeyValuePair<object, IReadOnlyList<long>>> entries)
@@ -348,7 +363,7 @@ public sealed class NodePropertyIndex
     public void Put(string propertyName, object key, long nodeOffset)
     {
         if (_indexes.TryGetValue(propertyName, out var idx))
-            idx.Put(key, nodeOffset);
+            lock (idx) idx.Put(key, nodeOffset);
     }
 
     /// <summary>
@@ -358,15 +373,15 @@ public sealed class NodePropertyIndex
     public bool TryLookup(string propertyName, object key, out long nodeOffset)
     {
         nodeOffset = -1;
-        return _indexes.TryGetValue(propertyName, out var idx)
-               && idx.TryLookup(key, out nodeOffset);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.TryLookup(key, out nodeOffset);
     }
 
     public bool TryLookupAll(string propertyName, object key, out IReadOnlyList<long> nodeOffsets)
     {
         nodeOffsets = Array.Empty<long>();
-        return _indexes.TryGetValue(propertyName, out var idx)
-               && idx.TryLookupAll(key, out nodeOffsets);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.TryLookupAll(key, out nodeOffsets);
     }
 
     /// <summary>
@@ -376,14 +391,15 @@ public sealed class NodePropertyIndex
     public bool TryLookupByPrefix(string propertyName, string prefix, out IReadOnlyList<long> nodeOffsets)
     {
         nodeOffsets = Array.Empty<long>();
-        return _indexes.TryGetValue(propertyName, out var idx)
-               && idx.TryLookupByPrefix(prefix, out nodeOffsets);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.TryLookupByPrefix(prefix, out nodeOffsets);
     }
 
     /// <summary>Remove a specific (key, offset) entry from the named property index.</summary>
     public bool Remove(string propertyName, object key, long nodeOffset)
     {
-        return _indexes.TryGetValue(propertyName, out var idx) && idx.Remove(key, nodeOffset);
+        if (!_indexes.TryGetValue(propertyName, out var idx)) return false;
+        lock (idx) return idx.Remove(key, nodeOffset);
     }
 
     /// <summary>True if this table has an index on <paramref name="propertyName"/>.</summary>
@@ -395,14 +411,14 @@ public sealed class NodePropertyIndex
         => _indexes.TryGetValue(propertyName, out index);
 
     public void DropIndex(string propertyName)
-        => _indexes.Remove(propertyName);
+        => _indexes.TryRemove(propertyName, out _);
 
     public void RenameIndex(string propertyName, string newPropertyName)
     {
         if (!_indexes.TryGetValue(propertyName, out var idx))
             return;
 
-        _indexes.Remove(propertyName);
+        _indexes.TryRemove(propertyName, out _);
         _indexes[newPropertyName] = idx;
     }
 
@@ -460,7 +476,7 @@ public sealed class NodePropertyIndex
         foreach (var idx in _indexes.Values)
         {
             if (idx is DiskBackedNodeIndex diskIdx)
-                diskIdx.Checkpoint();
+                lock (diskIdx) diskIdx.Checkpoint();
         }
     }
 }

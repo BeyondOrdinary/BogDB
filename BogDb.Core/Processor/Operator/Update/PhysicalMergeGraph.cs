@@ -99,12 +99,17 @@ public class PhysicalMergeGraph : PhysicalOperator
             {
                 if (!_database.RelTables.TryGetValue(name, out var table))
                     continue;
-                foreach (var (row, visible, targetId) in AdjacentEdges(rel, name, table, source.Id, context))
+                foreach (var (row, visible, targetId, reverse) in AdjacentEdges(rel, name, table, source.Id, context))
                 {
                     if ((boundEdge != null && !Equals(boundEdge, row)) || !used.Add(row))
                         continue;
                     foreach (var target in MatchNodes(rel.DstNode, targetId, context))
                     {
+                        var fromTable = reverse ? target.Properties.TableName : source.Properties.TableName;
+                        var toTable = reverse ? source.Properties.TableName : target.Properties.TableName;
+                        if (row.EdgeKey.FromTableId.HasValue &&
+                            (row.EdgeKey.FromTableId != _database.Catalog.GetTableEntry(fromTable)?.TableID ||
+                             row.EdgeKey.ToTableId != _database.Catalog.GetTableEntry(toTable)?.TableID)) continue;
                         if (!rel.IsConnectionAllowed(name, source.Properties.TableName, target.Properties.TableName))
                             continue;
                         BindNodeContext(rel.DstNode.VariableName, target.Id, target.Properties, context);
@@ -124,16 +129,16 @@ public class PhysicalMergeGraph : PhysicalOperator
         }
     }
 
-    private static IEnumerable<(Main.RelRowRef Row, Dictionary<string, object> Properties, object Target)> AdjacentEdges(
+    private static IEnumerable<(Main.RelRowRef Row, Dictionary<string, object> Properties, object Target, bool Reverse)> AdjacentEdges(
         QueryRel rel, string name, Main.RelTableData table, object source, ExecutionContext context)
     {
         if (rel.Direction != Parser.ArrowDirection.LEFT)
             foreach (var (row, props) in table.EnumerateOutgoingRowsWithRefs(name, source, context.Transaction))
-                yield return (row, props, row.EdgeKey.To);
+                yield return (row, props, row.EdgeKey.To, false);
         if (rel.Direction != Parser.ArrowDirection.RIGHT)
             foreach (var (row, props) in table.EnumerateIncomingRowsWithRefs(name, source, context.Transaction))
-                if (rel.Direction == Parser.ArrowDirection.LEFT || !Equals(row.EdgeKey.From, row.EdgeKey.To))
-                    yield return (row, props, row.EdgeKey.From);
+                if (rel.Direction == Parser.ArrowDirection.LEFT || !Equals(row.EdgeKey.StoredFrom, row.EdgeKey.StoredTo))
+                    yield return (row, props, row.EdgeKey.From, true);
     }
 
     private IEnumerable<(object Id, Main.NodeProperties Properties)> MatchNodes(
@@ -151,7 +156,7 @@ public class PhysicalMergeGraph : PhysicalOperator
                 continue;
             var entry = ResolveNodeCatalogEntry(name);
             var props = boundId == null
-                ? PropertyValueCoercion.CoerceProperties(entry, EvaluateNodeInlineProperties(node, context))
+                ? PropertyValueCoercion.CoerceProperties(entry, EvaluateNodeInlineProperties(node, context, entry))
                 : new Dictionary<string, object>();
             PrimaryKeyHelper.TryGetValue(entry, props, out var key);
             var id = boundId ?? requiredId ?? key;
@@ -175,7 +180,9 @@ public class PhysicalMergeGraph : PhysicalOperator
             var (from, source) = ResolveNode(rel.SrcNode, context);
             var (to, target) = ResolveNode(rel.DstNode, context);
             var (name, table) = ResolveRelTable(rel, source, target);
-            var key = rel.Direction == Parser.ArrowDirection.LEFT ? new Main.EdgeKey(to, from) : new Main.EdgeKey(from, to);
+            var key = rel.Direction == Parser.ArrowDirection.LEFT
+                ? _database.MakeEdgeKey(context.Transaction, name, target, to, source, from)
+                : _database.MakeEdgeKey(context.Transaction, name, source, from, target, to);
             if (context.CurrentVariableIds?.GetValueOrDefault(rel.VariableName) is Main.RelRowRef bound)
             {
                 if (bound.TableName != name || bound.EdgeKey != key)
@@ -185,7 +192,7 @@ public class PhysicalMergeGraph : PhysicalOperator
 
             var props = PropertyValueCoercion.CoerceProperties(ResolveRelCatalogEntry(name), EvaluateRelInlineProperties(rel, context));
             int row = table.Insert(context.Transaction, key, props);
-            _database.GraphLog.AppendRelInsert(name, key.From, key.To, props);
+            _database.GraphLog.AppendRelInsert(name, key.StoredFrom, key.StoredTo, props);
             BindRelContext(rel.VariableName, new Main.RelRowRef(name, row, key), props, context);
         }
         foreach (var node in _standaloneNodes)
@@ -243,7 +250,7 @@ public class PhysicalMergeGraph : PhysicalOperator
             throw new InvalidOperationException("MERGE endpoint node table must exist.");
 
         var nodeEntry = ResolveNodeCatalogEntry(tableName);
-        var properties = PropertyValueCoercion.CoerceProperties(nodeEntry, EvaluateNodeInlineProperties(node, context));
+        var properties = PropertyValueCoercion.CoerceProperties(nodeEntry, EvaluateNodeInlineProperties(node, context, nodeEntry));
         var foundId = TryFindExistingNodeId(table, nodeEntry, properties, context, out var existingNodeProps);
 
         object nodeId;
@@ -255,7 +262,7 @@ public class PhysicalMergeGraph : PhysicalOperator
         }
         else
         {
-            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties);
+            nodeId = PrimaryKeyHelper.Resolve(nodeEntry, tableName, properties, table, context.Transaction);
             table.Upsert(context.Transaction, nodeId, properties);
             _database.GraphLog.AppendNode(tableName, nodeId, properties);
             _database.UpdateNodeIndexes(tableName, context.Transaction, nodeId, properties, table);
@@ -266,7 +273,7 @@ public class PhysicalMergeGraph : PhysicalOperator
         return (nodeId, tableName);
     }
 
-    private static Dictionary<string, object> EvaluateNodeInlineProperties(QueryNode node, ExecutionContext context)
+    private static Dictionary<string, object> EvaluateNodeInlineProperties(QueryNode node, ExecutionContext context, Catalog.TableCatalogEntry? entry)
     {
         var properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
@@ -279,16 +286,14 @@ public class PhysicalMergeGraph : PhysicalOperator
             foreach (var (key, value) in dict)
             {
                 var normalized = TypeCoercionHelper.Normalize(value);
-                if (normalized is not null)
-                    properties[key] = normalized;
+                PrimaryKeyHelper.AddSuppliedProperty(properties, entry, key, normalized);
             }
         }
 
         foreach (var (key, expression) in node.InlineProperties)
         {
             var normalized = TypeCoercionHelper.Normalize(ExpressionExecutionHelper.Evaluate(expression, context));
-            if (normalized is not null)
-                properties[key] = normalized;
+            PrimaryKeyHelper.AddSuppliedProperty(properties, entry, key, normalized);
         }
 
         return properties;

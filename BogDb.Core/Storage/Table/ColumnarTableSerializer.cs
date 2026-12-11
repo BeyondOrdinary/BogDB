@@ -19,11 +19,11 @@ namespace BogDb.Core.Storage.Table;
 internal static class ColumnarTableSerializer
 {
     private const int Magic = 0x53435A4B; // 'KZCS'
-    private const int Version = 2;
+    private const int Version = 3;
 
     // Optional trailer on v2 snapshots. Old snapshots start replay at byte zero.
     private const int ReplayPositionMagic = 0x504C4742;
-    internal readonly record struct ReplayPosition(Guid Generation, long Offset)
+    internal readonly record struct ReplayPosition(Guid Generation, long Offset, long WalOffset = 0)
     {
         public long StartIn(string dbPath)
             => Offset > 0 && Transaction.WAL.ReadGeneration(dbPath) == Generation ? Offset : 0;
@@ -39,15 +39,17 @@ internal static class ColumnarTableSerializer
         using var writer = new BinaryWriter(stream);
 
         writer.Write(Magic);
-        writer.Write(Version);
+        var version = nodeTables.Values.Any(t => t.LastSerial >= 0) ? Version : 2;
+        writer.Write(version);
 
-        WriteNodeSection(writer, nodeTables);
+        WriteNodeSection(writer, nodeTables, version);
         WriteRelSection(writer, relTables);
-        if (replayPosition.Offset > 0)
+        if (replayPosition.Generation != Guid.Empty)
         {
             writer.Write(ReplayPositionMagic);
             writer.Write(replayPosition.Generation.ToByteArray());
             writer.Write(replayPosition.Offset);
+            writer.Write(replayPosition.WalOffset);
         }
         writer.Flush();
         stream.Flush(flushToDisk: true);
@@ -78,12 +80,13 @@ internal static class ColumnarTableSerializer
         return TryReadLegacySnapshot(inputPath, nodeTables, relTables);
     }
 
-    private static void WriteNodeSection(BinaryWriter writer, Dictionary<string, NodeTableData> nodeTables)
+    private static void WriteNodeSection(BinaryWriter writer, Dictionary<string, NodeTableData> nodeTables, int version)
     {
         writer.Write(nodeTables.Count);
         foreach (var (tableName, table) in nodeTables)
         {
             writer.Write(tableName);
+            if (version >= 3) writer.Write(table.LastSerial);
             var rows = new List<KeyValuePair<object, Dictionary<string, object>>>(table.EnumerateRows());
             writer.Write(rows.Count);
 
@@ -134,8 +137,8 @@ internal static class ColumnarTableSerializer
             // Endpoint columns
             foreach (var (edge, _) in rows)
             {
-                GraphDataSerializer.WriteValue(writer, edge.From);
-                GraphDataSerializer.WriteValue(writer, edge.To);
+                GraphDataSerializer.WriteValue(writer, edge.StoredFrom);
+                GraphDataSerializer.WriteValue(writer, edge.StoredTo);
             }
 
             // Property columns
@@ -174,13 +177,14 @@ internal static class ColumnarTableSerializer
 
             var magic = reader.ReadInt32();
             var version = reader.ReadInt32();
-            if (magic != Magic || (version != 1 && version != Version))
+            if (magic != Magic || (version < 1 || version > Version))
                 return false;
 
             var nodeTableCount = reader.ReadInt32();
             for (var i = 0; i < nodeTableCount; i++)
             {
                 var tableName = reader.ReadString();
+                long lastSerial = version >= 3 ? reader.ReadInt64() : -1;
                 var rowCount = reader.ReadInt32();
                 var numProps = reader.ReadInt32();
                 var propNames = new string[numProps];
@@ -202,7 +206,7 @@ internal static class ColumnarTableSerializer
                     }
                 }
 
-                var table = new NodeTableData();
+                var table = new NodeTableData { LastSerial = lastSerial };
                 for (var r = 0; r < rowCount; r++)
                 {
                     var props = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -264,7 +268,8 @@ internal static class ColumnarTableSerializer
             }
 
             if (stream.Position < stream.Length && reader.ReadInt32() == ReplayPositionMagic)
-                replayPosition = new ReplayPosition(new Guid(reader.ReadBytes(16)), reader.ReadInt64());
+                replayPosition = new ReplayPosition(new Guid(reader.ReadBytes(16)), reader.ReadInt64(),
+                    stream.Length - stream.Position >= sizeof(long) ? reader.ReadInt64() : 0);
             return true;
         }
         catch

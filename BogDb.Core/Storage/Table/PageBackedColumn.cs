@@ -45,6 +45,7 @@ public sealed class PageBackedColumn : IDisposable
     private const int HeaderOffset_DiskArrayFirstPipIdx = 28; // 4 bytes: uint
     private const int HeaderOffset_OverflowStartPage = 32;    // 4 bytes: uint
 
+    private readonly System.Threading.Lock _pageLock = new();
     private readonly FileHandle _fileHandle;
     private long _numValues;
     private readonly ColumnTypeTag _typeTag;
@@ -148,6 +149,7 @@ public sealed class PageBackedColumn : IDisposable
     /// </summary>
     public void Append(object? value)
     {
+        using var guard = _pageLock.EnterScope();
         long rowOffset = _numValues;
         
         WriteSlot(rowOffset, value, isAppend: true);
@@ -163,6 +165,7 @@ public sealed class PageBackedColumn : IDisposable
     /// </summary>
     public object? Lookup(long rowOffset)
     {
+        using var guard = _pageLock.EnterScope();
         if (rowOffset < 0 || rowOffset >= _numValues)
             throw new ArgumentOutOfRangeException(nameof(rowOffset));
 
@@ -174,6 +177,7 @@ public sealed class PageBackedColumn : IDisposable
     /// </summary>
     public void Update(long rowOffset, object? value)
     {
+        using var guard = _pageLock.EnterScope();
         if (rowOffset < 0 || rowOffset >= _numValues)
             throw new ArgumentOutOfRangeException(nameof(rowOffset));
 
@@ -196,6 +200,7 @@ public sealed class PageBackedColumn : IDisposable
     /// </summary>
     public void Truncate(long newCount)
     {
+        using var guard = _pageLock.EnterScope();
         if (newCount < 0 || newCount > _numValues)
             throw new ArgumentOutOfRangeException(nameof(newCount));
         _numValues = newCount;
@@ -207,6 +212,7 @@ public sealed class PageBackedColumn : IDisposable
     /// </summary>
     public void Flush()
     {
+        using var guard = _pageLock.EnterScope();
         // First checkpoint DiskArray PIPs and structures to disk
         _diskArray.Checkpoint();
         _diskArray.CheckpointInMemoryIfNecessary();
@@ -494,12 +500,15 @@ public sealed class PageBackedColumn : IDisposable
         }
         writer.Flush();
 
-        // Determine start page: right after any DiskArray-managed pages
-        _overflowStartPageIdx = _fileHandle.NumPages;
-
         // Write stream contents across 4KB pages
         var data = ms.ToArray();
         int totalPages = (data.Length + PageSize - 1) / PageSize;
+
+        // Keep the existing extent when it still fits or can grow at EOF. DiskArray
+        // can allocate slot pages after it, so only extend in place at the tail.
+        if (_overflowPageCount == 0 || (totalPages > _overflowPageCount &&
+            _overflowStartPageIdx + _overflowPageCount != _fileHandle.NumPages))
+            _overflowStartPageIdx = _fileHandle.NumPages;
 
         for (int p = 0; p < totalPages; p++)
         {

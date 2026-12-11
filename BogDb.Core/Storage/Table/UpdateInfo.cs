@@ -343,13 +343,20 @@ public sealed class UpdateInfo
         }
     }
 
-    public void Truncate(long newCount)
+    public void Truncate(long newCount) => Truncate(newCount, long.MaxValue);
+
+    internal void Truncate(long newCount, long previousCount)
     {
         if (newCount < 0)
             throw new ArgumentOutOfRangeException(nameof(newCount));
 
         lock (_lock)
         {
+            if (previousCount != long.MaxValue && previousCount - newCount <= _heads.Count)
+            {
+                for (long offset = newCount; offset < previousCount; offset++) _heads.Remove(offset);
+                return;
+            }
             var toRemove = new List<long>();
             foreach (var rowOffset in _heads.Keys)
             {

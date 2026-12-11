@@ -56,6 +56,13 @@ public sealed class Column : IColumnReader, IColumnWriter
         _numValues++;
     }
 
+    internal void AppendCommitted(object? value, ulong version)
+    {
+        var offset = Count;
+        Append(value);
+        _updateInfo.SetCommittedValue(offset, value, version);
+    }
+
     public object? Lookup(long rowOffset)
     {
         if (_pageBacking != null)
@@ -185,10 +192,11 @@ public sealed class Column : IColumnReader, IColumnWriter
 
     public void Truncate(long newCount)
     {
+        long previousCount = Count;
         if (_pageBacking != null)
         {
             _pageBacking.Truncate(newCount);
-            _updateInfo.Truncate(newCount);
+            _updateInfo.Truncate(newCount, previousCount);
             return;
         }
 
@@ -212,7 +220,7 @@ public sealed class Column : IColumnReader, IColumnWriter
         }
 
         _numValues = newCount;
-        _updateInfo.Truncate(newCount);
+        _updateInfo.Truncate(newCount, previousCount);
     }
 
     private ColumnChunk GetOrCreateWritableChunk()

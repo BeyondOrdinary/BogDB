@@ -183,10 +183,7 @@ public sealed class PhysicalCallSubquery : PhysicalOperator
         {
             var name = _outputColumnNames[i];
             (context.CurrentScalarBindings ??= new())[name] = row[i];
-            if (inner.CurrentVariableIds?.TryGetValue(name, out var id) == true)
-                (context.CurrentVariableIds ??= new())[name] = id;
-            if (inner.CurrentVariableProperties?.TryGetValue(name, out var props) == true)
-                (context.CurrentVariableProperties ??= new())[name] = props;
+            context.BindProjectedEntity(name, row[i]);
         }
     }
 

@@ -67,8 +67,6 @@ public sealed class NutriGraphService
 
     private void SetupSchema()
     {
-        _conn.BeginWriteTransaction();
-
         _conn.EnsureNodeTable("Recipe", new()
         {
             ["id"]             = LogicalTypeID.STRING,
@@ -107,8 +105,6 @@ public sealed class NutriGraphService
         _conn.EnsureRelTable("CONTAINS",  "Recipe", "Ingredient", new() { ["amount"] = LogicalTypeID.STRING });
         _conn.EnsureRelTable("TAGGED",    "Recipe", "DietLabel",  new());
         _conn.EnsureRelTable("FREE_FROM", "Recipe", "Allergen",   new());
-
-        _conn.Commit();
     }
 
     // ── Static node seeding ─────────────────────────────────────────────────

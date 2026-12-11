@@ -19,13 +19,11 @@ namespace BogDb.Tests.Parser
             var db = BogDatabase.Open(":memory:");
             var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 { "name", LogicalTypeID.STRING },
                 { "age",  LogicalTypeID.INT64  }
             });
-            conn.Commit();
 
             conn.BeginWriteTransaction();
             conn.UpsertNode("Person", 1L, new Dictionary<string, object>

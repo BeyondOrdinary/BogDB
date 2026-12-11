@@ -10,7 +10,22 @@ namespace BogDb.Core.Function.Table;
 /// </summary>
 public static class TableFunctions
 {
-    public const string BogDbNgVersion = "0.9.0-ng";
+    /// <summary>The package version this build was produced as, such as <c>2.0.0</c> or <c>2.0.0-rc.1</c>.</summary>
+    public static readonly string BogDbNgVersion = ReadPackageVersion();
+
+    private static string ReadPackageVersion()
+    {
+        var assembly = typeof(TableFunctions).Assembly;
+        var informational = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(assembly)?.InformationalVersion;
+        if (!string.IsNullOrEmpty(informational))
+        {
+            // The SDK appends "+<commit>" when source revision information is available.
+            var plus = informational.IndexOf('+');
+            return plus < 0 ? informational : informational[..plus];
+        }
+        return assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    }
 
     // Runtime settings store
     private static readonly Dictionary<string, string> _settings =
@@ -18,7 +33,6 @@ public static class TableFunctions
         {
             ["threads"] = "4",
             ["progress_bar"] = "false",
-            ["checkpoint_threshold"] = "67108864",
             ["spill_to_disk"] = "true",
         };
 
@@ -35,13 +49,24 @@ public static class TableFunctions
         funcs["current_setting"] = args =>
         {
             if (args.Length == 0 || args[0] == null) return null;
-            return _settings.TryGetValue(args[0]!.ToString()!, out var v) ? v : null;
+            var name = args[0]!.ToString()!;
+            if (name.Equals("checkpoint_threshold", StringComparison.OrdinalIgnoreCase))
+                return (_catalog?.Options.CheckpointThresholdBytes ?? Main.BogDatabaseOptions.DefaultCheckpointThresholdBytes)
+                    .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return _settings.TryGetValue(name, out var v) ? v : null;
         };
 
         funcs["set_setting"] = args =>
         {
             if (args.Length < 2 || args[0] == null) return null;
-            _settings[args[0]!.ToString()!] = args[1]?.ToString() ?? "";
+            var name = args[0]!.ToString()!;
+            if (name.Equals("checkpoint_threshold", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_catalog == null || !long.TryParse(args[1]?.ToString(), out var bytes) || bytes < 0)
+                    throw new ArgumentException("checkpoint_threshold requires an open database and a nonnegative byte count.");
+                _catalog.Options.WithCheckpointThresholdBytes(bytes);
+            }
+            else _settings[name] = args[1]?.ToString() ?? "";
             return "OK";
         };
 

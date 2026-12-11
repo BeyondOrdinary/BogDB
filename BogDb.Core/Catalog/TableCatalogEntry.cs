@@ -27,36 +27,74 @@ public abstract class TableCatalogEntry : CatalogEntry
         _propertyCollection = new PropertyDefinitionCollection();
     }
 
+    internal override void AttachGuards(Func<IDisposable>? enter, Func<IDisposable?>? read)
+    {
+        base.AttachGuards(enter, read);
+        foreach (var property in GetProperties()) property.AttachGuards(enter, read);
+    }
+
     public ulong TableID => OID;
 
     public abstract TableType GetTableType();
 
     public string GetComment() => _comment;
-    public void SetComment(string comment) => _comment = comment;
+    public void SetComment(string comment)
+    {
+        using var mutation = EnterMutation?.Invoke();
+        _comment = comment;
+    }
 
-    public int GetNumProperties() => _propertyCollection.Size;
-    public bool ContainsProperty(string propertyName) => _propertyCollection.Contains(propertyName);
-    public uint GetPropertyID(string propertyName) => _propertyCollection.GetPropertyID(propertyName);
+    public int GetNumProperties()
+    {
+        using var read = EnterRead?.Invoke();
+        return _propertyCollection.Size;
+    }
+    public bool ContainsProperty(string propertyName)
+    {
+        using var read = EnterRead?.Invoke();
+        return _propertyCollection.Contains(propertyName);
+    }
+    public uint GetPropertyID(string propertyName)
+    {
+        using var read = EnterRead?.Invoke();
+        return _propertyCollection.GetPropertyID(propertyName);
+    }
     
-    public PropertyDefinition GetProperty(string propertyName) => _propertyCollection.GetDefinition(propertyName);
+    public PropertyDefinition GetProperty(string propertyName)
+    {
+        using var read = EnterRead?.Invoke();
+        return _propertyCollection.GetDefinition(propertyName);
+    }
     
-    public uint GetColumnID(string propertyName) => _propertyCollection.GetColumnID(propertyName);
+    public uint GetColumnID(string propertyName)
+    {
+        using var read = EnterRead?.Invoke();
+        return _propertyCollection.GetColumnID(propertyName);
+    }
 
     public void AddProperty(PropertyDefinition propertyDefinition)
     {
+        using var mutation = EnterMutation?.Invoke();
+        if (EnterMutation != null) propertyDefinition.AttachGuards(EnterMutation, EnterRead);
         _propertyCollection.Add(propertyDefinition);
     }
 
     public IEnumerable<PropertyDefinition> GetProperties()
-        => _propertyCollection.GetAllDefinitions();
+    {
+        using var read = EnterRead?.Invoke();
+        var properties = _propertyCollection.GetAllDefinitions();
+        return read == null ? properties : properties.ToArray();
+    }
 
     public void DropProperty(string propertyName)
     {
+        using var mutation = EnterMutation?.Invoke();
         _propertyCollection.Drop(propertyName);
     }
 
     public virtual void RenameProperty(string propertyName, string newName)
     {
+        using var mutation = EnterMutation?.Invoke();
         _propertyCollection.Rename(propertyName, newName);
     }
 

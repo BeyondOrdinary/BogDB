@@ -21,13 +21,13 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     { "id", LogicalTypeID.INT64 },
                     { "name", LogicalTypeID.STRING },
                     { "age", LogicalTypeID.INT64 }
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", 42L, new Dictionary<string, object>
                 {
                     { "name", "Ada" },
@@ -70,12 +70,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     { "id", LogicalTypeID.INT64 }
                 });
                 conn.EnsureRelTable("KNOWS", "Person", "Person", new Dictionary<string, LogicalTypeID>());
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", 1L, new Dictionary<string, object>());
                 conn.UpsertNode("Person", 2L, new Dictionary<string, object>());
                 conn.UpsertRelationship("KNOWS", 1L, 2L, new Dictionary<string, object>());
@@ -310,7 +310,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -320,7 +319,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             SimulateCrashClose(db);
             db = null;
@@ -351,12 +349,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.INT64,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", 1L, new Dictionary<string, object> { ["id"] = 1L, ["name"] = "Alice" });
                 conn.UpsertNode("Person", 2L, new Dictionary<string, object> { ["id"] = 2L, ["name"] = "Bob" });
                 conn.Commit();
@@ -405,12 +403,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.INT64,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", 1L, new Dictionary<string, object> { ["id"] = 1L, ["name"] = "Alice" });
                 conn.Commit();
 
@@ -464,12 +462,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",
@@ -531,12 +529,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",
@@ -584,12 +582,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",
@@ -623,12 +621,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",
@@ -788,12 +786,12 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
+            conn.BeginWriteTransaction();
             conn.UpsertNode("Person", "alice", new Dictionary<string, object>
             {
                 ["id"] = "alice",
@@ -835,13 +833,13 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING,
                     ["score"] = LogicalTypeID.INT64
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",
@@ -908,7 +906,6 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
@@ -918,6 +915,7 @@ public class BogDatabasePersistenceTests
                 {
                     ["weight"] = LogicalTypeID.INT64
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object> { ["id"] = "alice", ["name"] = "Alice" });
                 conn.UpsertNode("Person", "bob", new Dictionary<string, object> { ["id"] = "bob", ["name"] = "Bob" });
                 conn.UpsertRelationship("KNOWS", "alice", "bob", new Dictionary<string, object> { ["weight"] = 1L });
@@ -964,12 +962,12 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",
@@ -1044,14 +1042,13 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.Commit();
 
+            var committedWalLength = db.StorageManager.GetWAL().GetFileSize();
             conn.BeginWriteTransaction();
             conn.UpsertNode("Person", "alice", new Dictionary<string, object>
             {
@@ -1066,8 +1063,7 @@ public class BogDatabasePersistenceTests
             Assert.True(File.Exists(logPath));
             Assert.True(File.Exists(walPath));
             Assert.Equal(0, new FileInfo(logPath).Length);
-            // Logical WAL: header (17 bytes) + BEGIN_TRANSACTION (1 byte) may persist
-            Assert.True(new FileInfo(walPath).Length <= 18);
+            Assert.Equal((long)committedWalLength, new FileInfo(walPath).Length);
 
             SimulateCrashClose(db);
             conn = null;
@@ -1103,13 +1099,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.Commit();
 
             conn.UpsertNodeById("Person", "alice", new Dictionary<string, object>
             {
@@ -1162,13 +1156,11 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
-                conn.Commit();
 
                 conn.UpsertNodeById("Person", "alice", new Dictionary<string, object>
                 {
@@ -1217,13 +1209,11 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
-                conn.Commit();
 
                 conn.UpsertNodeById("Person", "alice", new Dictionary<string, object>
                 {
@@ -1274,13 +1264,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var directTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -1342,13 +1330,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -1411,7 +1397,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -1421,7 +1406,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             foreach (var (id, name) in new[] { ("alice", "Alice"), ("bob", "Bob") })
             {
@@ -1495,14 +1479,12 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING,
                 ["age"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -1581,7 +1563,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -1592,7 +1573,6 @@ public class BogDatabasePersistenceTests
                 ["since"] = LogicalTypeID.INT64,
                 ["weight"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             foreach (var (id, name) in new[] { ("alice", "Alice"), ("bob", "Bob") })
             {
@@ -1678,13 +1658,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -1746,7 +1724,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -1756,7 +1733,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             foreach (var (id, name) in new[] { ("alice", "Alice"), ("bob", "Bob") })
             {
@@ -1832,13 +1808,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var directTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var props = new Dictionary<string, object>
@@ -1891,7 +1865,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -1901,7 +1874,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceProps = new Dictionary<string, object>
@@ -1974,13 +1946,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var props = new Dictionary<string, object>
@@ -2037,13 +2007,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var props = new Dictionary<string, object>
@@ -2098,7 +2066,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -2108,7 +2075,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceProps = new Dictionary<string, object>
@@ -2185,7 +2151,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -2195,7 +2160,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceProps = new Dictionary<string, object>
@@ -2268,13 +2232,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -2332,14 +2294,12 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING,
                 ["age"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -2413,7 +2373,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -2423,7 +2382,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceProps = new Dictionary<string, object>
@@ -2500,7 +2458,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -2511,7 +2468,6 @@ public class BogDatabasePersistenceTests
                 ["since"] = LogicalTypeID.INT64,
                 ["weight"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceProps = new Dictionary<string, object>
@@ -2598,14 +2554,12 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING,
                 ["notes"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var committedTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var committedProps = new Dictionary<string, object>
@@ -2671,7 +2625,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -2682,7 +2635,6 @@ public class BogDatabasePersistenceTests
                 ["since"] = LogicalTypeID.INT64,
                 ["notes"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             foreach (var (id, name) in new[] { ("alice", "Alice"), ("bob", "Bob"), ("cara", "Cara") })
             {
@@ -2758,14 +2710,12 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING,
                 ["notes"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var committedTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var committedProps = new Dictionary<string, object>
@@ -2837,7 +2787,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -2848,7 +2797,6 @@ public class BogDatabasePersistenceTests
                 ["since"] = LogicalTypeID.INT64,
                 ["notes"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             foreach (var (id, name) in new[] { ("alice", "Alice"), ("bob", "Bob"), ("cara", "Cara") })
             {
@@ -2930,13 +2878,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var directTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -2997,13 +2943,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var firstTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var firstProps = new Dictionary<string, object>
@@ -3076,13 +3020,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var aliceInsertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceV1 = new Dictionary<string, object>
@@ -3150,7 +3092,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -3160,7 +3101,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceInsertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceV1 = new Dictionary<string, object>
@@ -3247,13 +3187,11 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
                 ["name"] = LogicalTypeID.STRING
             });
-            conn.CommitSchemaOnly();
 
             var insertTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var initialProps = new Dictionary<string, object>
@@ -3330,7 +3268,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
             {
                 ["id"] = LogicalTypeID.STRING,
@@ -3340,7 +3277,6 @@ public class BogDatabasePersistenceTests
             {
                 ["since"] = LogicalTypeID.INT64
             });
-            conn.CommitSchemaOnly();
 
             var aliceTx = db.TransactionManager.BeginTransaction(conn.ClientContext, TransactionType.WRITE);
             var aliceProps = new Dictionary<string, object>
@@ -3675,7 +3611,6 @@ public class BogDatabasePersistenceTests
             db = BogDatabase.Open(dbPath);
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.INT64
@@ -3684,6 +3619,7 @@ public class BogDatabasePersistenceTests
                 {
                     ["id"] = LogicalTypeID.INT64
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", 0L, new Dictionary<string, object>());
                 conn.UpsertNode("Person", 3L, new Dictionary<string, object>());
                 conn.Commit();
@@ -3747,13 +3683,13 @@ public class BogDatabasePersistenceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING,
                     ["age"] = LogicalTypeID.INT64
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNode("Person", "alice", new Dictionary<string, object>
                 {
                     ["id"] = "alice",

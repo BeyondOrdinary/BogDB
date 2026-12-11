@@ -57,6 +57,7 @@ public sealed class BogConnection : IDisposable
 
     public void BeginWriteTransaction()
     {
+        _database.TransactionManager.ThrowIfFaulted();
         if (ClientContext.ActiveTransaction != null)
             throw new InvalidOperationException("Transaction already active.");
 
@@ -66,14 +67,14 @@ public sealed class BogConnection : IDisposable
 
     public void Commit()
     {
+        _database.TransactionManager.ThrowIfFaulted();
         if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
-        ClientContext.Commit();
-        _database.PersistState();
+        ClientContext.CommitAndCheckpoint();
         
         // In a full implementation, we flush WAL and update Catalog isolation version
-        _database.Catalog.IncrementVersion();
+        _database.Catalog.InvalidateQueryCache();
         _database.MetricsRegistry.RecordCommit();
     }
 
@@ -94,6 +95,7 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public void ExecuteWriteTransaction(Action action)
     {
+        _database.TransactionManager.ThrowIfFaulted();
         ArgumentNullException.ThrowIfNull(action);
 
         var startedLocalTransaction = false;
@@ -106,13 +108,13 @@ public sealed class BogConnection : IDisposable
                 startedLocalTransaction = true;
             }
 
-            action();
+            using (_database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction))
+                action();
 
             if (startedLocalTransaction)
             {
-                ClientContext.Commit();
-                _database.PersistState();
-                _database.Catalog.IncrementVersion();
+                ClientContext.CommitAndCheckpoint();
+                _database.Catalog.InvalidateQueryCache();
                 _database.MetricsRegistry.RecordCommit();
             }
         }
@@ -135,12 +137,12 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public void CommitSchemaOnly()
     {
+        _database.TransactionManager.ThrowIfFaulted();
         if (ClientContext.ActiveTransaction == null)
             throw new InvalidOperationException("No active transaction.");
 
-        ClientContext.Commit();
-        _database.PersistState();
-        _database.Catalog.IncrementVersion();
+        ClientContext.CommitAndCheckpoint();
+        _database.Catalog.InvalidateQueryCache();
         _database.MetricsRegistry.RecordCommit();
     }
 
@@ -198,6 +200,8 @@ public sealed class BogConnection : IDisposable
     {
         try
         {
+            _database.TransactionManager.ThrowIfFaulted();
+            using var schema = ReadSchema();
             var preparedMetadata = DescribePreparedStatement(query);
             return new BogDbPreparedStatement(
                 this,
@@ -269,6 +273,7 @@ public sealed class BogConnection : IDisposable
         IReadOnlyDictionary<string, object?>? parameters,
         BogDbQueryMetricsOptions? metricsOptions)
     {
+        if (_database.TransactionManager.MustReopen) return QueryResult.QueryResult.FromError(Transaction.TransactionManager.ReopenMessage);
         var startedAt = Stopwatch.StartNew();
         var queryMetrics = new QueryMetricsContext(metricsOptions);
         queryMetrics.Start();
@@ -278,7 +283,7 @@ public sealed class BogConnection : IDisposable
         // P1-053: wire DB catalog into scalar table-function stubs.
         Function.Table.TableFunctions.SetCatalogContext(_database);
         // Wire DB into GDS scalar functions (node_degree, has_path, graph_density, k_hop_count).
-        Function.Gds.GdsFunctions.SetDatabaseContext(_database);
+        using var graphContext = Function.Gds.GdsFunctions.EnterDatabaseContext(this);
 
         var trimmed = query.Trim();
 
@@ -298,23 +303,21 @@ public sealed class BogConnection : IDisposable
                     success: false);
         }
 
-        // ── Window function intercept ────────────────────────────────────────────
-        if (Processor.Operator.Window.WindowFunctionService.IsWindowQuery(trimmed))
-            return FinalizeQueryResult(
-                Processor.Operator.Window.WindowFunctionService.Execute(this, trimmed),
-                queryMetrics,
-                success: true);
-
-        // ── GDS CALL intercept ───────────────────────────────────────────────────
-        var gdsResult = TryExecuteGdsCall(trimmed);
-        if (gdsResult != null)
-            return FinalizeQueryResult(gdsResult, queryMetrics, success: gdsResult.IsSuccess);
-
         var startedLocalTransaction = false;
         bool executingWrite = false;
         try
         {
             ThrowIfInterruptedOrTimedOut(startedAt);
+
+            // ── Window function intercept ────────────────────────────────────────────
+            if (Processor.Operator.Window.WindowFunctionService.IsWindowQuery(trimmed))
+            {
+                using var schemaRead = ReadSchema();
+                return FinalizeQueryResult(
+                    Processor.Operator.Window.WindowFunctionService.Execute(this, trimmed),
+                    queryMetrics,
+                    success: true);
+            }
 
             query = NormalizePlannerLoadFromLiteralPath(query);
 
@@ -357,6 +360,7 @@ public sealed class BogConnection : IDisposable
                 return ExecuteTransactionStatement((TransactionStatement)statement);
             }
 
+            GuardCatalogStatement(statement);
             bool requiresWrite = RequiresWriteTransaction(statement);
             if (requiresWrite && ClientContext.ActiveTransaction?.IsReadOnly() == true)
                 throw new InvalidOperationException("Cannot execute a write in a read-only transaction.");
@@ -371,6 +375,15 @@ public sealed class BogConnection : IDisposable
                 startedLocalTransaction = true;
             }
 
+            using var statementOwner = _database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction);
+
+            // Sequence definitions stay private until their post-WAL publication under
+            // SequenceStore's lock. Their readers can keep using the previous definition.
+            bool changesSchema = statement is not (CreateSequenceStatement or DropSequenceStatement) &&
+                (IsCatalogStatement(statement) || statement.GetStatementType() == StatementType.CREATE_MACRO);
+            if (changesSchema) _database.TransactionManager.BeginSchemaChange(ClientContext.ActiveTransaction);
+            using var schemaReadScope = changesSchema ? null : ReadSchema();
+
             // 2. Bind
             var binder = new BogDb.Core.Binder.Binder(
                 _database.Catalog,
@@ -383,8 +396,7 @@ public sealed class BogConnection : IDisposable
             {
                 if (startedLocalTransaction)
                 {
-                    ClientContext.Commit();
-                    _database.PersistState();
+                    ClientContext.CommitAndCheckpoint();
                     startedLocalTransaction = false;
                 }
 
@@ -423,8 +435,7 @@ public sealed class BogConnection : IDisposable
 
                 if (startedLocalTransaction)
                 {
-                    ClientContext.Commit();
-                    _database.PersistState();
+                    ClientContext.CommitAndCheckpoint();
                     startedLocalTransaction = false;
                 }
 
@@ -460,8 +471,7 @@ public sealed class BogConnection : IDisposable
 
             if (startedLocalTransaction)
             {
-                ClientContext.Commit();
-                _database.PersistState();
+                ClientContext.CommitAndCheckpoint();
                 startedLocalTransaction = false;
             }
 
@@ -496,7 +506,8 @@ public sealed class BogConnection : IDisposable
         GraphShardExtractionOptions? options = null)
     {
         var stopwatch = Stopwatch.StartNew();
-        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seedTable, seedNodeId, options, GetCurrentTransactionOrNull());
+        using var schema = ReadSchema();
+        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seedTable, seedNodeId, options, GetReadSnapshot());
         _database.MetricsRegistry.RecordExtraction(stopwatch.Elapsed.TotalMilliseconds);
         return result;
     }
@@ -506,7 +517,8 @@ public sealed class BogConnection : IDisposable
         GraphShardExtractionOptions? options = null)
     {
         var stopwatch = Stopwatch.StartNew();
-        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seeds, options, GetCurrentTransactionOrNull());
+        using var schema = ReadSchema();
+        var result = new GraphShardExtractor(_database).ExtractNeighborhood(seeds, options, GetReadSnapshot());
         _database.MetricsRegistry.RecordExtraction(stopwatch.Elapsed.TotalMilliseconds);
         return result;
     }
@@ -516,7 +528,8 @@ public sealed class BogConnection : IDisposable
         GraphShardExtractionOptions? options = null)
     {
         var stopwatch = Stopwatch.StartNew();
-        var result = new GraphShardExtractor(_database).ExtractNodeSet(nodes, options, GetCurrentTransactionOrNull());
+        using var schema = ReadSchema();
+        var result = new GraphShardExtractor(_database).ExtractNodeSet(nodes, options, GetReadSnapshot());
         _database.MetricsRegistry.RecordExtraction(stopwatch.Elapsed.TotalMilliseconds);
         return result;
     }
@@ -560,8 +573,7 @@ public sealed class BogConnection : IDisposable
                         : BogDb.Core.Transaction.TransactionType.WRITE);
                     break;
                 case TransactionCommand.COMMIT:
-                    ClientContext.Commit();
-                    _database.PersistState();
+                    ClientContext.CommitAndCheckpoint();
                     _database.MetricsRegistry.RecordCommit();
                     break;
                 case TransactionCommand.ROLLBACK:
@@ -614,6 +626,39 @@ public sealed class BogConnection : IDisposable
         return Task.Run(() => Query(query, parameters, metricsOptions));
     }
 
+    private void GuardCatalogStatement(Statement statement)
+    {
+        if (ClientContext.ActiveTransaction is { IsAutoCommit: false } && IsCatalogStatement(statement))
+            throw new InvalidOperationException(Transaction.Transaction.CatalogTransactionError);
+    }
+
+    private static bool IsCatalogStatement(Statement statement)
+    {
+        if (statement.GetStatementType() is StatementType.CREATE_TABLE or StatementType.ALTER or
+            StatementType.DROP or StatementType.CREATE_SEQUENCE) return true;
+        if (statement is StandaloneCallFunction { FunctionExpression: ParsedFunctionExpression function })
+            return IsIndexProcedure(function.FunctionName);
+        if (statement is RegularQuery query)
+        {
+            for (int i = 0; i < query.GetNumSingleQueries(); i++)
+            {
+                var branch = query.GetSingleQuery(i);
+                for (int j = 0; j < branch.GetNumReadingClauses(); j++)
+                {
+                    var clause = branch.GetReadingClause(j);
+                    if (clause is Parser.Query.InQueryCallClause call && IsIndexProcedure(call.FunctionExpression.FunctionName) ||
+                        clause is ParsedCallSubquery nested && IsCatalogStatement(nested.InnerQuery))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool IsIndexProcedure(string name) => name.ToUpperInvariant() is
+        "CREATE_INDEX" or "DROP_INDEX" or "CREATE_FTS_INDEX" or "DROP_FTS_INDEX" or
+        "CREATE_VECTOR_INDEX" or "DROP_VECTOR_INDEX";
+
     private static bool RequiresWriteTransaction(Statement statement)
     {
         switch (statement.GetStatementType())
@@ -634,7 +679,7 @@ public sealed class BogConnection : IDisposable
                 return true;
         }
 
-        return statement is RegularQuery regularQuery && QueryWrites(regularQuery);
+        return IsCatalogStatement(statement) || statement is RegularQuery regularQuery && QueryWrites(regularQuery);
     }
 
     /// <summary>
@@ -674,7 +719,7 @@ public sealed class BogConnection : IDisposable
                 return true;
             case CreateNodeTable createNode when boundStatement is BoundCreateNodeTable boundCreateNode:
             {
-                EnsureNodeTableWithDefinitions(createNode.TableName, ToPropertyDefinitions(boundCreateNode.Info.Properties));
+                EnsureNodeTableWithDefinitions(createNode.TableName, ToPropertyDefinitions(boundCreateNode.Info.Properties), createNode.PrimaryKeyIndex);
                 result = CreateNoOpSuccessResult();
                 return true;
             }
@@ -684,7 +729,7 @@ public sealed class BogConnection : IDisposable
                     createRel.TableName,
                     createRel.SrcTableName,
                     createRel.DstTableName,
-                    ToPropertyDefinitions(boundCreateRel.Info.Properties));
+                    ToPropertyDefinitions(boundCreateRel.Info.Properties), createRel.AdditionalConnections);
                 result = CreateNoOpSuccessResult();
                 return true;
             }
@@ -842,6 +887,7 @@ public sealed class BogConnection : IDisposable
         var statement = statements[0];
         if (statement.GetStatementType() == StatementType.TRANSACTION)
             throw new InvalidOperationException("Transaction statements cannot be prepared.");
+        GuardCatalogStatement(statement);
 
         var binder = new BogDb.Core.Binder.Binder(
             _database.Catalog,
@@ -978,114 +1024,6 @@ public sealed class BogConnection : IDisposable
             new[] { "result" });
     }
 
-    // ── GDS CALL helper ──────────────────────────────────────────────────────────
-
-    private static readonly System.Text.RegularExpressions.Regex _gdsCallRegex =
-        new System.Text.RegularExpressions.Regex(
-            @"^CALL\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?<args>[^)]*)\)\s*RETURN\s+\*\s*;?$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
-            System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    /// <summary>
-    /// Intercepts <c>CALL algorithmName([args]) RETURN *</c>
-    /// for registered GDS algorithms, runs the algorithm, and returns results
-    /// as a <see cref="QueryResult.QueryResult"/>.
-    /// Falls through to the Cypher parser for non-GDS CALL statements.
-    /// </summary>
-    private QueryResult.QueryResult? TryExecuteGdsCall(string query)
-    {
-        var match = _gdsCallRegex.Match(query);
-        if (!match.Success) return null;
-
-        var algoName = match.Groups["name"].Value;
-        if (!GdsRegistry.IsGdsFunction(algoName)) return null;
-
-        // Parse simple positional/keyword args from the argument string
-        var argsRaw = match.Groups["args"].Value.Trim();
-        var opts    = ParseGdsCallOptions(argsRaw);
-
-        try
-        {
-            var op   = new PhysicalGdsCall(_database, algoName, opts, GetCurrentTransactionOrNull());
-            var cols = op.OutputColumns;
-            var rows = new List<Dictionary<string, object?>>();
-            while (op.Next(out var row)) rows.Add(row);
-            return QueryResult.QueryResult.FromTableFunctionRows(rows);
-        }
-        catch (Exception ex)
-        {
-            return QueryResult.QueryResult.FromError(ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// Parses a CALL argument list into <see cref="GdsCallOptions"/>.
-    /// Supports:
-    ///   CALL algo('sourceId', maxIter, dampingFactor)    — positional
-    ///   No args                                          — defaults
-    /// </summary>
-    private static GdsCallOptions ParseGdsCallOptions(string argsRaw)
-    {
-        if (string.IsNullOrWhiteSpace(argsRaw)) return GdsCallOptions.Defaults;
-
-        // Split on commas (simple; does not handle nested parens)
-        var parts = argsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries);
-        NodeId? sourceNode = null;
-        int maxIter = 20;
-        double damping = 0.85;
-        string? weightProp = null;
-        string direction = "OUT";
-
-        for (int i = 0; i < parts.Length; i++)
-        {
-            var part = parts[i].Trim().Trim('\'', '"');
-            switch (i)
-            {
-                case 0:
-                    // First arg: source node id (string "offset" or "table:offset")
-                    if (ulong.TryParse(part, out ulong off))
-                        sourceNode = new NodeId(off);
-                    else if (part.Contains(':'))
-                    {
-                        var seg = part.Split(':');
-                        if (uint.TryParse(seg[0], out var tid) &&
-                            ulong.TryParse(seg[1], out var o2))
-                            sourceNode = new NodeId(o2, tid);
-                    }
-                    break;
-                case 1:
-                    if (int.TryParse(part, out var mi)) maxIter = mi;
-                    break;
-                case 2:
-                    if (double.TryParse(part,
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out var d))
-                        damping = d;
-                    break;
-                case 3:
-                    weightProp = string.IsNullOrWhiteSpace(part) ? null : part;
-                    break;
-                case 4:
-                    direction = part.ToUpperInvariant() switch
-                    {
-                        "IN"   => "IN",
-                        "BOTH" => "BOTH",
-                        _      => "OUT",
-                    };
-                    break;
-            }
-        }
-
-        return new GdsCallOptions
-        {
-            SourceNode     = sourceNode,
-            MaxIterations  = maxIter,
-            DampingFactor  = damping,
-            WeightProperty = weightProp,
-            Direction      = direction,
-        };
-    }
-
     // ── LOAD FROM helper ─────────────────────────────────────────────────────────
     private static readonly System.Text.RegularExpressions.Regex _loadFromRegex =
         new System.Text.RegularExpressions.Regex(
@@ -1162,7 +1100,10 @@ public sealed class BogConnection : IDisposable
     /// Does not require an active transaction.
     /// </summary>
     public bool HasTable(string tableName)
-        => _database.Catalog.ContainsTable(null, tableName);
+    {
+        using var schema = ReadSchema();
+        return _database.Catalog.ContainsTable(null, tableName);
+    }
 
     /// <summary>
     /// Creates an index on <paramref name="propertyName"/> for <paramref name="tableName"/>
@@ -1172,7 +1113,7 @@ public sealed class BogConnection : IDisposable
     public void CreateIndex(string tableName, string propertyName)
     {
         EnsureDatabaseWritable();
-        _database.CreateIndex(tableName, propertyName);
+        RunStandaloneSchemaChange(() => _database.CreateIndex(tableName, propertyName));
         _database.MetricsRegistry.AddIndexLookups(1);
     }
 
@@ -1187,17 +1128,44 @@ public sealed class BogConnection : IDisposable
             propertyDefinitions.Add(new PropertyDefinition(new ColumnDefinition(prop.Key, prop.Value)));
         }
 
-        EnsureNodeTableWithDefinitions(tableName, propertyDefinitions);
+        RunStandaloneSchemaChange(() => EnsureNodeTableWithDefinitions(tableName, propertyDefinitions));
     }
 
-    private void EnsureNodeTableWithDefinitions(string tableName, IReadOnlyList<PropertyDefinition> properties)
+    internal void RunStandaloneSchemaChange(Action action)
+    {
+        _database.TransactionManager.ThrowIfFaulted();
+        ClientContext.ActiveTransaction?.GuardCatalogMutation();
+        if (ClientContext.ActiveTransaction != null)
+        {
+            _database.TransactionManager.BeginSchemaChange(ClientContext.ActiveTransaction);
+            using (_database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction))
+                action();
+            return;
+        }
+        BeginWriteTransaction();
+        ClientContext.ActiveTransaction.IsAutoCommit = true;
+        try
+        {
+            _database.TransactionManager.BeginSchemaChange(ClientContext.ActiveTransaction);
+            using (_database.TransactionManager.EnterStatement(ClientContext.ActiveTransaction))
+                action();
+            CommitSchemaOnly();
+        }
+        catch
+        {
+            if (ClientContext.ActiveTransaction != null) Rollback();
+            throw;
+        }
+    }
+
+    private void EnsureNodeTableWithDefinitions(string tableName, IReadOnlyList<PropertyDefinition> properties, uint primaryKeyIndex = 0)
     {
         var transaction = GetRequiredWriteTransaction();
 
         if (_database.Catalog.ContainsTable(transaction, tableName))
             return;
 
-        var entry = new NodeTableCatalogEntry(tableName, 0); 
+        var entry = new NodeTableCatalogEntry(tableName, primaryKeyIndex);
         foreach (var propDef in properties)
         {
             entry.AddProperty(propDef);
@@ -1205,10 +1173,10 @@ public sealed class BogConnection : IDisposable
         _database.Catalog.CreateTableEntry(transaction, entry);
         
         var table = new NodeTableData();
-        _database.BindTablePersistenceSurface(tableName, table);
-        _database.NodeTables[tableName] = table;
+        _database.RegisterTable(tableName, table);
         
         _database.StorageManager.GetWAL().LogCreateTableRecord(checked((uint)entry.TableID), entry);
+        transaction.LoggedSchemaChanges++;
     }
 
     public void EnsureRelTable(string tableName, string fromTable, string toTable)
@@ -1222,17 +1190,20 @@ public sealed class BogConnection : IDisposable
             propertyDefinitions.Add(new PropertyDefinition(new ColumnDefinition(prop.Key, prop.Value)));
         }
 
-        EnsureRelTableWithDefinitions(tableName, fromTable, toTable, propertyDefinitions);
+        RunStandaloneSchemaChange(() => EnsureRelTableWithDefinitions(tableName, fromTable, toTable, propertyDefinitions));
     }
 
-    private void EnsureRelTableWithDefinitions(string tableName, string fromTable, string toTable, IReadOnlyList<PropertyDefinition> properties)
+    private void EnsureRelTableWithDefinitions(string tableName, string fromTable, string toTable, IReadOnlyList<PropertyDefinition> properties,
+        IReadOnlyList<(string Source, string Target)>? additionalConnections = null)
     {
         var transaction = GetRequiredWriteTransaction();
 
         if (_database.Catalog.ContainsTable(transaction, tableName))
             return;
 
-        var entry = new RelGroupCatalogEntry(tableName, fromTable, toTable); 
+        var entry = new RelGroupCatalogEntry(tableName, fromTable, toTable);
+        if (additionalConnections != null)
+            foreach (var (source, target) in additionalConnections) entry.AddConnection(source, target);
         foreach (var propDef in properties)
         {
             entry.AddProperty(propDef);
@@ -1240,10 +1211,10 @@ public sealed class BogConnection : IDisposable
         _database.Catalog.CreateTableEntry(transaction, entry);
         
         var table = new RelTableData(fromTable, toTable);
-        _database.BindTablePersistenceSurface(tableName, table);
-        _database.RelTables[tableName] = table;
+        _database.RegisterTable(tableName, table);
         
         _database.StorageManager.GetWAL().LogCreateTableRecord(checked((uint)entry.TableID), entry);
+        transaction.LoggedSchemaChanges++;
     }
 
     public void UpsertNode(string tableName, object id, Dictionary<string, object> properties)
@@ -1253,8 +1224,7 @@ public sealed class BogConnection : IDisposable
         if (!_database.NodeTables.TryGetValue(tableName, out var table))
         {
             table = new NodeTableData();
-            _database.BindTablePersistenceSurface(tableName, table);
-            _database.NodeTables[tableName] = table;
+            _database.RegisterTable(tableName, table);
         }
 
         var normalized = NormalizeProperties(tableName, properties);
@@ -1278,8 +1248,7 @@ public sealed class BogConnection : IDisposable
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
             {
                 table = new NodeTableData();
-                _database.BindTablePersistenceSurface(tableName, table);
-                _database.NodeTables[tableName] = table;
+                _database.RegisterTable(tableName, table);
             }
             var normalized = NormalizeProperties(tableName, properties);
             ApplyCatalogDefaults(tableName, normalized);
@@ -1298,16 +1267,15 @@ public sealed class BogConnection : IDisposable
         if (!_database.RelTables.TryGetValue(relationshipTableName, out var table))
         {
             table = new RelTableData();
-            _database.BindTablePersistenceSurface(relationshipTableName, table);
-            _database.RelTables[relationshipTableName] = table;
+            _database.RegisterTable(relationshipTableName, table);
         }
 
-        var key = new EdgeKey(fromNodeId, toNodeId);
+        var key = _database.MakeEdgeKey(transaction, relationshipTableName, null, fromNodeId, null, toNodeId);
         var normalized = NormalizeProperties(relationshipTableName, properties);
         ApplyCatalogDefaults(relationshipTableName, normalized);
         normalized = CoercePropertiesForTable(relationshipTableName, normalized);
         if (table.Upsert(transaction, key, normalized))
-            _database.GraphLog.AppendRelInsert(relationshipTableName, fromNodeId, toNodeId, normalized);
+            _database.GraphLog.AppendRelInsert(relationshipTableName, key.StoredFrom, key.StoredTo, normalized);
         _database.MetricsRegistry.AddRelationshipsWritten(1);
     }
 
@@ -1417,13 +1385,11 @@ public sealed class BogConnection : IDisposable
     
     public Dictionary<string, object>? ReadNode(string tableName, object id)
     {
-        var tx = ClientContext.ActiveTransaction;
+        using var schema = ReadSchema();
+        var tx = GetReadSnapshot();
         if (_database.NodeTables.TryGetValue(tableName, out var table))
         {
-            Dictionary<string, object>? props;
-            var found = tx is null
-                ? table.TryGetProperties(id, out props)
-                : table.TryGetProperties(tx, id, out props);
+            var found = table.TryGetProperties(tx, id, out var props);
             if (found)
             {
                 _database.MetricsRegistry.AddNodeReads(1);
@@ -1437,7 +1403,10 @@ public sealed class BogConnection : IDisposable
     /// Returns the names of all node tables currently registered in the database.
     /// </summary>
     public IReadOnlyList<string> GetNodeTableNames()
-        => new List<string>(_database.NodeTables.Keys);
+    {
+        using var schema = ReadSchema();
+        return new List<string>(_database.NodeTables.Keys);
+    }
 
     /// <summary>
     /// Returns the properties of a node identified by <paramref name="id"/> by
@@ -1445,13 +1414,11 @@ public sealed class BogConnection : IDisposable
     /// </summary>
     public Dictionary<string, object>? GetNodeById(string id, out string? tableName)
     {
-        var tx = ClientContext.ActiveTransaction;
+        using var schema = ReadSchema();
+        var tx = GetReadSnapshot();
         foreach (var (name, table) in _database.NodeTables)
         {
-            Dictionary<string, object>? props;
-            var found = tx is null
-                ? table.TryGetProperties(id, out props)
-                : table.TryGetProperties(tx, id, out props);
+            var found = table.TryGetProperties(tx, id, out var props);
             if (found)
             {
                 _database.MetricsRegistry.AddNodeReads(1);
@@ -1484,32 +1451,23 @@ public sealed class BogConnection : IDisposable
     private IReadOnlyList<(string TableName, string FromId, string ToId, Dictionary<string, object> Properties)>
         GetEdges(string endpoint, string? label, bool outgoing)
     {
-        bool ownsTransaction = ClientContext.ActiveTransaction == null;
-        if (ownsTransaction)
-            ClientContext.StartTransaction();
-        try
+        using var schema = ReadSchema();
+        var snapshot = GetReadSnapshot();
+        var results = new List<(string, string, string, Dictionary<string, object>)>();
+        foreach (var (tableName, table) in _database.RelTables)
         {
-            var results = new List<(string, string, string, Dictionary<string, object>)>();
-            foreach (var (tableName, table) in _database.RelTables)
+            if (label != null && !string.Equals(label, tableName, StringComparison.Ordinal))
+                continue;
+            foreach (var (key, props) in table.EnumerateRows(snapshot))
             {
-                if (label != null && !string.Equals(label, tableName, StringComparison.Ordinal))
-                    continue;
-                foreach (var (key, props) in table.EnumerateRows(ClientContext.ActiveTransaction))
-                {
-                    var from = key.From.ToString() ?? string.Empty;
-                    var to = key.To.ToString() ?? string.Empty;
-                    if (string.Equals(outgoing ? from : to, endpoint, StringComparison.Ordinal))
-                        results.Add((tableName, from, to, NormalizeReadProperties(tableName, props)));
-                }
+                var from = key.From.ToString() ?? string.Empty;
+                var to = key.To.ToString() ?? string.Empty;
+                if (string.Equals(outgoing ? from : to, endpoint, StringComparison.Ordinal))
+                    results.Add((tableName, from, to, NormalizeReadProperties(tableName, props)));
             }
-            _database.MetricsRegistry.AddRelReads(results.Count);
-            return results;
         }
-        finally
-        {
-            if (ownsTransaction)
-                ClientContext.Commit();
-        }
+        _database.MetricsRegistry.AddRelReads(results.Count);
+        return results;
     }
 
     private Dictionary<string, object> NormalizeReadProperties(
@@ -1563,6 +1521,8 @@ public sealed class BogConnection : IDisposable
         return true;
     }
 
+    internal GdsResultCache GdsResults { get; } = new();
+
     public void Dispose()
     {
         // Roll back any transaction still open at dispose time. Without this, disposing a connection with
@@ -1576,11 +1536,20 @@ public sealed class BogConnection : IDisposable
             catch { /* releasing the slot is best-effort; Dispose cannot propagate an exception */ }
         }
 
+        GdsResults.Clear();
         ClientContext.Dispose();
     }
 
+    private IDisposable? ReadSchema() => _database.TransactionManager.ReadSchema(ClientContext.ActiveTransaction);
+
+    internal Transaction.Transaction GetReadSnapshot() =>
+        GetCurrentTransactionOrNull() ?? _database.TransactionManager.CaptureCommittedSnapshot();
+
     internal Transaction.Transaction? GetCurrentTransactionOrNull()
-        => ClientContext.ActiveTransaction;
+    {
+        _database.TransactionManager.ThrowIfFaulted();
+        return ClientContext.ActiveTransaction;
+    }
 
     private void ExecuteDirectWrite(Action action)
     {

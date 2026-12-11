@@ -80,56 +80,68 @@ public class FtsExtension : IExtension
         RebuildAll(database);
     }
 
-    /// <summary>Incrementally applies a committed node upsert to a live index (remove-then-add) and advances the fingerprint.</summary>
-    internal void ApplyIncrementalUpsert(BogDatabase database, FtsIndexDefinition definition, long docId, string text)
+    internal void ApplyCommittedChange(BogDatabase database, BogDb.Core.Transaction.Transaction writer,
+        FtsIndexDefinition definition, long docId, string? text)
     {
-        if (!Indexes.TryGetValue(definition.IndexName, out var index))
-            return;
-        index.RemoveDocument(docId);
-        index.AddDocument(docId, text);
-        Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
-    }
-
-    /// <summary>Incrementally applies a committed node delete to a live index and advances the fingerprint.</summary>
-    internal void ApplyIncrementalDelete(BogDatabase database, FtsIndexDefinition definition, long docId)
-    {
-        if (!Indexes.TryGetValue(definition.IndexName, out var index))
-            return;
-        index.RemoveDocument(docId);
-        Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
+        lock (Indexes)
+        {
+            if (!Indexes.TryGetValue(definition.IndexName, out var index)) return;
+            if (index.Remember(writer.CommitTS, docId) is { } retire)
+                database.TransactionManager.RetireIndexVersion(writer, () => { lock (Indexes) retire(); });
+            if (text == null) index.RemoveDocument(docId);
+            else index.AddDocument(docId, text);
+            Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
+        }
     }
 
     /// <summary>
     /// (Re)builds the inverted index for a definition from current table data, records the staleness
     /// fingerprint, and registers both the definition and the live index. Shared by CREATE, REBUILD,
-    /// rebuild-on-open, and the lazy rebuild in <see cref="EnsureFreshIndex"/>.
+    /// and rebuild-on-open.
     /// </summary>
     internal FtsIndex BuildAndRegister(BogDatabase database, FtsIndexDefinition definition)
     {
         var index = FtsIndexBuilder.Build(database, definition);
+        index.BuiltAt = database.GetReadSnapshot().StartTS;
         Definitions[definition.IndexName] = definition;
         Indexes[definition.IndexName] = index;
         Fingerprints[definition.IndexName] = database.GetNodeWriteFingerprint(definition.TableName);
         return index;
     }
 
-    /// <summary>
-    /// Returns a live, fresh inverted index, rebuilding it if it was only restored as a definition
-    /// (e.g. after reopen) or if writes have landed on its table since it was last built. FTS has no
-    /// cheap exact-scan fallback, so correctness after a write is preserved by rebuilding. Returns null
-    /// for an unknown index (no live instance and no definition).
-    /// </summary>
-    internal FtsIndex? EnsureFreshIndex(BogDatabase database, string indexName)
+    internal List<(long docId, double score)> Search(BogDatabase database, string name, string text, int topK, bool conjunctive)
     {
-        if (!Definitions.TryGetValue(indexName, out var definition))
-            return Indexes.TryGetValue(indexName, out var live) ? live : null;
+        BogDb.Core.Transaction.Transaction snapshot;
+        FtsIndexDefinition? definition;
+        lock (Indexes)
+        {
+            snapshot = database.GetReadSnapshot();
+            Definitions.TryGetValue(name, out definition);
+            if (Indexes.TryGetValue(name, out var index) && snapshot.IsReadOnly() && snapshot.StartTS >= index.BuiltAt)
+                return index.QueryAt(snapshot.StartTS, text, topK, conjunctive);
+        }
+        // A writer needs its uncommitted changes. A snapshot predating this index build
+        // or an index missing at open also has no maintained version to query.
+        if (definition == null) return [];
+        return RebuildForSnapshot(database, definition, snapshot).Query(text, topK, conjunctive);
+    }
 
-        var current = database.GetNodeWriteFingerprint(definition.TableName);
-        if (Indexes.TryGetValue(indexName, out var existing) &&
-            Fingerprints.TryGetValue(indexName, out var built) && built == current)
-            return existing;
-
-        return BuildAndRegister(database, definition);
+    internal FtsIndex RebuildForSnapshot(BogDatabase database, FtsIndexDefinition definition,
+        BogDb.Core.Transaction.Transaction snapshot)
+    {
+        var name = definition.IndexName;
+        var rebuilt = FtsIndexBuilder.Build(database, definition, snapshot);
+        if (database.CanReadLatestIndex(snapshot))
+            database.PublishIndexIfCurrent(snapshot, () =>
+            {
+                lock (Indexes)
+                {
+                    rebuilt.BuiltAt = snapshot.StartTS;
+                    Indexes[name] = rebuilt;
+                    Fingerprints[name] = database.GetNodeWriteFingerprint(definition.TableName);
+                }
+            });
+        return rebuilt;
     }
 
     /// <summary>Removes an index (definition + live instance + fingerprint) and persists the change.</summary>
@@ -156,7 +168,7 @@ public class FtsExtension : IExtension
         }
     }
 
-    private const int IndexFileVersion = 1;
+    private const int IndexFileVersion = 2;
 
     /// <summary>
     /// Persists every fresh (fingerprint-current) inverted index at checkpoint, each stamped with the table's
@@ -184,6 +196,7 @@ public class FtsExtension : IExtension
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         using var writer = new BinaryWriter(stream);
         writer.Write(IndexFileVersion);
+        writer.Write(database.GraphSnapshotVersion ?? string.Empty);
         writer.Write(fresh.Count);
         foreach (var (definition, index, stamp) in fresh)
         {
@@ -191,6 +204,13 @@ public class FtsExtension : IExtension
             writer.Write(definition.TableName);
             writer.Write(stamp);
             index.WriteTo(writer);
+        }
+        writer.Flush();
+        if (database.GetExtensionIndexDefinitions("fts") is { } json)
+        {
+            var metadata = GetMetadataPath(database)!;
+            File.WriteAllText(metadata + ".tmp", json);
+            File.Move(metadata + ".tmp", metadata, overwrite: true);
         }
     }
 
@@ -205,9 +225,15 @@ public class FtsExtension : IExtension
         if (path == null || !File.Exists(path))
             return;
 
+        var metadata = GetMetadataPath(database)!;
+        if (database.GetExtensionIndexDefinitions("fts") is { } json &&
+            (!File.Exists(metadata) || File.ReadAllText(metadata) != json))
+            return; // The catalog committed before this derived index was checkpointed.
+
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = new BinaryReader(stream);
-        if (stream.Length == 0 || reader.ReadInt32() != IndexFileVersion)
+        if (stream.Length == 0 || reader.ReadInt32() != IndexFileVersion ||
+            reader.ReadString() != database.GraphSnapshotVersion)
             return;
 
         var count = reader.ReadInt32();
@@ -248,21 +274,20 @@ public class FtsExtension : IExtension
         if (path == null)
             return;
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var ordered = Definitions.Values
             .OrderBy(definition => definition.TableName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(definition => definition.IndexName, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        File.WriteAllText(path, JsonSerializer.Serialize(ordered));
+        database.SetExtensionIndexDefinitions("fts", JsonSerializer.Serialize(ordered));
     }
 
     internal void LoadDefinitions(BogDatabase database)
     {
         var path = GetMetadataPath(database);
-        if (path == null || !File.Exists(path))
-            return;
-
-        var definitions = JsonSerializer.Deserialize<List<FtsIndexDefinition>>(File.ReadAllText(path));
+        var json = database.GetExtensionIndexDefinitions("fts") ??
+            (path != null && File.Exists(path) ? File.ReadAllText(path) : null);
+        if (json == null) return;
+        var definitions = JsonSerializer.Deserialize<List<FtsIndexDefinition>>(json);
         if (definitions == null)
             return;
 
@@ -306,7 +331,7 @@ internal sealed class FtsPersistenceParticipant : BogDb.Core.Extension.IDatabase
 /// </summary>
 internal static class FtsIndexBuilder
 {
-    public static FtsIndex Build(BogDatabase database, FtsIndexDefinition definition)
+    public static FtsIndex Build(BogDatabase database, FtsIndexDefinition definition, BogDb.Core.Transaction.Transaction? snapshot = null)
     {
         var index = new FtsIndex(
             definition.IndexName,
@@ -316,25 +341,19 @@ internal static class FtsIndexBuilder
             definition.K1,
             definition.B);
 
-        using var conn = new BogConnection(database);
-        var propExpressions = string.Join(", ", definition.Properties.Select(p => $"n.{p}"));
-        var result = conn.Query($"MATCH (n:{definition.TableName}) RETURN id(n) AS _id, {propExpressions}");
-        if (!result.IsSuccess)
-            throw new InvalidOperationException(result.ErrorMessage);
+        // Index construction already owns the schema change. A second connection
+        // would wait for that same change to commit before it could bind a scan.
+        var table = database.Catalog.GetTableEntry(definition.TableName);
+        if (table is not BogDb.Core.Catalog.NodeTableCatalogEntry)
+            throw new InvalidOperationException($"Node table '{definition.TableName}' does not exist in the catalog.");
+        foreach (var property in definition.Properties)
+            if (!table.ContainsProperty(property))
+                throw new InvalidOperationException($"Property '{property}' not found on node 'n' (tables: {definition.TableName}).");
 
-        while (result.HasNext())
+        foreach (var row in database.EnumerateVisibleNodeRows(definition.TableName, snapshot))
         {
-            var row = result.GetNext();
-            long docId = Convert.ToInt64(row.GetValue(0));
-
-            var textParts = new List<string>();
-            for (int i = 1; i <= definition.Properties.Count; i++)
-            {
-                var val = row.GetValue(i);
-                if (val != null) textParts.Add(val.ToString()!);
-            }
-
-            index.AddDocument(docId, string.Join(" ", textParts));
+            var docId = Convert.ToInt64(row.Key);
+            index.AddDocument(docId, FtsMutationListener.BuildText(definition, row.Value));
         }
 
         return index;
@@ -378,25 +397,15 @@ internal sealed class FtsMutationListener : INodeMutationListener
             if (!_ext.Indexes.ContainsKey(definition.IndexName))
                 continue;
 
-            if (kind == NodeMutationKind.Delete)
-            {
-                transaction.TrackVersionedAction(
-                    BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
-                    () => _ext.ApplyIncrementalDelete(_db, definition, docId),
-                    () => { });
-                continue;
-            }
-
-            // Upsert: capture the concatenated indexed text now so a rollback simply never applies it.
-            var text = BuildText(definition, properties);
+            var text = kind == NodeMutationKind.Delete ? null : BuildText(definition, properties);
             transaction.TrackVersionedAction(
                 BogDb.Core.Storage.UndoRecordType.UPDATE_INFO,
-                () => _ext.ApplyIncrementalUpsert(_db, definition, docId, text),
+                () => _ext.ApplyCommittedChange(_db, transaction, definition, docId, text),
                 () => { });
         }
     }
 
-    private static string BuildText(FtsIndexDefinition definition, IReadOnlyDictionary<string, object>? properties)
+    internal static string BuildText(FtsIndexDefinition definition, IReadOnlyDictionary<string, object>? properties)
     {
         if (properties == null)
             return string.Empty;
@@ -425,6 +434,9 @@ internal sealed class CreateFtsIndexTableFunction : ITableFunction
     public string Name => "CREATE_FTS_INDEX";
 
     public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+        => _db.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+    private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
     {
         // Expected: CREATE_FTS_INDEX('table_name', 'index_name', ['prop1', 'prop2', ...] [, k1 := 1.5] [, b := 0.75])
         // Separate positional arguments from optional named BM25 parameters (k1, b).
@@ -492,23 +504,11 @@ internal sealed class CreateFtsIndexTableFunction : ITableFunction
 
         var definition = new FtsIndexDefinition(tableName, indexName, props, k1, b);
 
-        // Build the inverted index from current table data. Scan failures (e.g. an invalid table or
-        // property) are surfaced as a result-row error, matching the rest of this function.
-        FtsIndex? index = null;
-        string? buildError = null;
-        try { index = _ext.BuildAndRegister(_db, definition); }
-        catch (Exception ex) { buildError = ex.Message; }
-
-        if (buildError != null)
-        {
-            yield return Error(buildError);
-            yield break;
-        }
-
+        var index = _ext.BuildAndRegister(_db, definition);
         _ext.SaveDefinitions(_db);
         yield return new Dictionary<string, object?>
         {
-            ["result"] = $"FTS index '{indexName}' created on {tableName}({string.Join(", ", props)}) with {index!.DocumentCount} documents, {index.TermCount} unique terms"
+            ["result"] = $"FTS index '{indexName}' created on {tableName}({string.Join(", ", props)}) with {index.DocumentCount} documents, {index.TermCount} unique terms"
         };
     }
 
@@ -553,6 +553,9 @@ internal sealed class DropFtsIndexTableFunction : ITableFunction
     public string Name => "DROP_FTS_INDEX";
 
     public IEnumerable<Dictionary<string, object?>> Invoke(IReadOnlyList<object?> args)
+        => _db.ExecuteCatalogChange(() => InvokeCore(args).ToArray());
+
+    private IEnumerable<Dictionary<string, object?>> InvokeCore(IReadOnlyList<object?> args)
     {
         if (args.Count < 1 || args[0] is null)
         {
@@ -598,12 +601,6 @@ internal sealed class QueryFtsIndexTableFunction : ITableFunction
         var indexName = args[0]!.ToString()!;
         var queryText = args[1]!.ToString()!;
 
-        // Rebuild lazily if the index was only restored as a definition (e.g. after reopen) or if the
-        // table has been written to since the index was last built, so results reflect current data.
-        var index = _ext.EnsureFreshIndex(_db, indexName);
-        if (index == null)
-            yield break;
-
         // Parse optional args (top_k from 3rd positional arg)
         int topK = 10;
         bool conjunctive = false;
@@ -617,7 +614,7 @@ internal sealed class QueryFtsIndexTableFunction : ITableFunction
             conjunctive = mode == "conjunctive" || mode == "true";
         }
 
-        var results = index.Query(queryText, topK, conjunctive);
+        var results = _ext.Search(_db, indexName, queryText, topK, conjunctive);
         foreach (var (docId, score) in results)
         {
             yield return new Dictionary<string, object?>
@@ -665,7 +662,7 @@ internal sealed class RebuildFtsIndexTableFunction : ITableFunction
 
         foreach (var indexName in targets)
         {
-            var index = _ext.BuildAndRegister(_db, _ext.Definitions[indexName]);
+            var index = _ext.RebuildForSnapshot(_db, _ext.Definitions[indexName], _db.GetReadSnapshot());
             yield return new Dictionary<string, object?>
             {
                 ["index"] = indexName,

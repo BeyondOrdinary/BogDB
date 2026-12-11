@@ -85,7 +85,7 @@ public sealed class PageRankAlgorithm : GdsAlgorithm
 /// Weakly Connected Components via BFS label propagation.
 /// C++ parity: <c>src/extension/algo/weakly_connected_components.cpp</c>
 ///
-/// Each connected component is assigned the minimum NodeId offset of any node
+/// Each connected component is assigned the minimum projection ordinal of any node
 /// it contains.  Nodes in the same component share the same component label.
 /// </summary>
 public sealed class WccAlgorithm : GdsAlgorithm
@@ -102,6 +102,7 @@ public sealed class WccAlgorithm : GdsAlgorithm
         if (nodes.Count == 0) return;
 
         // Union-Find (path-compressed)
+        var ordinal = nodes.Select((node, index) => (node, index)).ToDictionary(p => p.node, p => p.index);
         var parent = new Dictionary<NodeId, NodeId>();
         foreach (var n in nodes) parent[n] = n;
 
@@ -121,8 +122,8 @@ public sealed class WccAlgorithm : GdsAlgorithm
             var ra = Find(a);
             var rb = Find(b);
             if (ra.Equals(rb)) return;
-            // Merge smaller component offset into larger to keep label minimal
-            if (ra.Offset < rb.Offset)
+            // Use the minimum projection ordinal, as in the parallel implementation.
+            if (ordinal[ra] < ordinal[rb])
                 parent[rb] = ra;
             else
                 parent[ra] = rb;
@@ -135,14 +136,14 @@ public sealed class WccAlgorithm : GdsAlgorithm
             foreach (var e in Graph.GetInEdges(n))  Union(e.Source, e.Target);
         }
 
-        // Materialise: component label = root's offset
+        // Projection ordinals distinguish equal offsets in different tables.
         foreach (var n in nodes)
         {
             var root = Find(n);
             Results[n] = new Dictionary<string, object?>
             {
                 ["node"]         = n.ToString(),
-                ["component_id"] = (long)root.Offset,
+                ["component_id"] = (long)ordinal[root],
             };
         }
     }
@@ -168,7 +169,8 @@ public sealed class SsspAlgorithm : GdsAlgorithm
         var nodes = Graph.AllNodes().ToList();
         if (nodes.Count == 0) return;
 
-        var source = options.SourceNode ?? nodes[0];
+        var source = ResolveSource(options.SourceNode) ?? nodes[0];
+        if (!nodes.Contains(source)) return;
         bool weighted = Graph.WeightProperty != null;
 
         var dist = new Dictionary<NodeId, double>();
@@ -217,22 +219,24 @@ public sealed class SsspAlgorithm : GdsAlgorithm
     private void RunDijkstra(NodeId source, Dictionary<NodeId, double> dist, GdsCallOptions opts)
     {
         // Simple priority queue via SortedSet
-        var pq = new SortedSet<(double d, ulong off, uint tid)>(
-            Comparer<(double, ulong, uint)>.Create((a, b) =>
+        var pq = new SortedSet<(double d, NodeId node)>(
+            Comparer<(double, NodeId)>.Create((a, b) =>
             {
                 int c = a.Item1.CompareTo(b.Item1);
                 if (c != 0) return c;
-                c = a.Item2.CompareTo(b.Item2);
-                return c != 0 ? c : a.Item3.CompareTo(b.Item3);
+                c = a.Item2.Offset.CompareTo(b.Item2.Offset);
+                if (c != 0) return c;
+                c = a.Item2.TableId.CompareTo(b.Item2.TableId);
+                return c != 0 ? c : a.Item2.Layout.CompareTo(b.Item2.Layout);
             }));
-        pq.Add((0.0, source.Offset, source.TableId));
+        pq.Add((0.0, source));
         int maxHops = opts.MaxHops == int.MaxValue ? int.MaxValue : opts.MaxHops;
 
         while (pq.Count > 0)
         {
-            var (curD, off, tid) = pq.Min;
+            var (curD, cur) = pq.Min;
             pq.Remove(pq.Min);
-            var cur = new NodeId(off, tid);
+
 
             if (curD > dist[cur]) continue;
             if ((int)curD >= maxHops) continue;
@@ -244,7 +248,7 @@ public sealed class SsspAlgorithm : GdsAlgorithm
                 if (newDist < dist[nbr])
                 {
                     dist[nbr] = newDist;
-                    pq.Add((newDist, nbr.Offset, nbr.TableId));
+                    pq.Add((newDist, nbr));
                 }
             }
         }
@@ -279,8 +283,8 @@ public sealed class KHopAlgorithm : GdsAlgorithm
     public override void Execute(GdsCallOptions options)
     {
         int maxHops = options.MaxHops == int.MaxValue ? 3 : options.MaxHops;
-        var seeds   = options.SourceNode.HasValue
-            ? (IEnumerable<NodeId>)new[] { options.SourceNode.Value }
+        var seeds   = ResolveSource(options.SourceNode) is { } seed
+            ? (IEnumerable<NodeId>)new[] { seed }
             : Graph.AllNodes();
 
         uint resultOffset = 0;
@@ -353,8 +357,8 @@ public sealed class VariableLengthPathAlgorithm : GdsAlgorithm
     public override void Execute(GdsCallOptions options)
     {
         int maxHops = options.MaxHops == int.MaxValue ? 3 : options.MaxHops;
-        var seeds   = options.SourceNode.HasValue
-            ? new[] { options.SourceNode.Value }
+        var seeds   = ResolveSource(options.SourceNode) is { } seed
+            ? new[] { seed }
             : Graph.AllNodes().ToArray();
 
         uint resultOffset = 0;

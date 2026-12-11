@@ -18,12 +18,12 @@ public class TopKOptimizerTests
     {
         var db   = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
         if (nodes.Length > 0)
         {
             var schema = nodes[0].props.ToDictionary(kv => kv.Key, kv => InferType(kv.Value));
             conn.EnsureNodeTable(tableName, schema);
         }
+        conn.BeginWriteTransaction();
         foreach (var (id, props) in nodes)
             conn.UpsertNodeById(tableName, id, props);
         conn.Commit();

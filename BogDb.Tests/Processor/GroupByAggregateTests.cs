@@ -32,7 +32,6 @@ public class GroupByAggregateTests
     {
         var db   = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
 
         // Register table in catalog so the binder can resolve it in MATCH clauses
         if (nodes.Length > 0)
@@ -42,6 +41,7 @@ public class GroupByAggregateTests
             conn.EnsureNodeTable(tableName, schema);
         }
 
+        conn.BeginWriteTransaction();
         foreach (var (id, props) in nodes)
             conn.UpsertNodeById(tableName, id, props);
 

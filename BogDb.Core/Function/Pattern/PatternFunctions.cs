@@ -30,6 +30,8 @@ internal static class PatternFunctions
         r["label"] = r["labels"] = a =>
         {
             if (a.Length < 1 || a[0] == null) return null;
+            // A bound node keeps its table outside the property map.
+            if (a[0] is Main.NodeProperties node) return node.TableName;
             var lbl = DictGet(a[0], "_label", "_table", "label", InternalKey.Label);
             if (lbl != null) return lbl;
             // Derive from id string "TableName:offset"

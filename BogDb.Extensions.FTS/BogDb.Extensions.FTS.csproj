@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="BogDb.Tests" />
     <ProjectReference Include="..\BogDb.Core\BogDb.Core.csproj" />
   </ItemGroup>
 

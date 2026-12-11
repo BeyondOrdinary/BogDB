@@ -195,6 +195,7 @@ public sealed class ParallelRelationshipTests
     {
         WithFileGraph((path, db, conn) =>
         {
+            db.Checkpoint();
             Run(conn, "BEGIN TRANSACTION");
             Add(conn, 3);
             Assert.False(conn.Query("UNWIND [7,7] AS x CREATE (:Item {id:x})").IsSuccess);

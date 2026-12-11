@@ -14,6 +14,15 @@ namespace BogDb.Core.Processor.Operator.Update;
 /// </summary>
 internal static class PrimaryKeyHelper
 {
+    internal static void AddSuppliedProperty(Dictionary<string, object> properties, TableCatalogEntry? entry,
+        string name, object? value)
+    {
+        if (value != null) properties[name] = value;
+        else if (entry is NodeTableCatalogEntry { HasSerialKey: true } node &&
+            string.Equals(name, node.GetPrimaryKeyName(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"SERIAL primary key '{name}' cannot be null.");
+    }
+
     /// <summary>The declared primary-key property name, or null when the catalog has none.</summary>
     internal static string? GetName(TableCatalogEntry? tableEntry)
         => (tableEntry as NodeTableCatalogEntry)?.GetPrimaryKeyName();
@@ -40,7 +49,7 @@ internal static class PrimaryKeyHelper
     /// The key for a node about to be created. Throws when the primary key has no value. Only a
     /// table with no catalog primary key (not expected for node tables) keeps the old GUID fallback.
     /// </summary>
-    internal static object Resolve(TableCatalogEntry? tableEntry, string tableName, IReadOnlyDictionary<string, object> properties)
+    internal static object Resolve(TableCatalogEntry? tableEntry, string tableName, Dictionary<string, object> properties, Main.NodeTableData table, Transaction.Transaction tx)
     {
         if (TryGetValue(tableEntry, properties, out var key))
             return key!;
@@ -48,6 +57,15 @@ internal static class PrimaryKeyHelper
         var name = GetName(tableEntry);
         if (name == null)
             return Guid.NewGuid().ToString();
+
+        if (tableEntry is NodeTableCatalogEntry { HasSerialKey: true })
+        {
+            long generated = table.AllocateSerial(tx);
+            if (table.TryGetProperties(tx, generated, out _))
+                throw new InvalidOperationException(DuplicateKeyMessage(generated));
+            properties[name] = generated;
+            return generated;
+        }
 
         throw new InvalidOperationException(
             $"Cannot create node in table '{tableName}': primary key '{name}' must be given a value.");

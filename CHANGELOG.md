@@ -7,9 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-10
+
+BogDB 2.0 tightens query semantics, makes schema changes and commits durable across crashes, and gives readers consistent snapshots while other connections write. Read **Breaking changes** and **Upgrade notes** before upgrading from 1.x.
+
+### Breaking changes
+
+- Graph algorithm IDs use catalog table IDs and detect stale row layouts. File-backed IDs include a layout token. Resolve the table and primary key again after reopening.
+- DDL inside an explicit transaction now raises an error. Run table, sequence and index DDL as its own statement outside the transaction. Other work in the open transaction can still commit or roll back.
+- Duplicate Cypher node and relationship table creation now fails unless `IF NOT EXISTS` is specified. Creating an FTS index on a missing property reports a query error.
 - Missing fields in map and struct expressions now raise an error. A present field with a null value still returns null.
-- Procedure calls accept `YIELD *` in a query pipeline and `WHERE` after a yield list, including aliased columns.
+- In a `UNION` branch or correlated `CALL { ... }`, functions with undeclared columns require an explicit yield list such as `YIELD id, name`. Functions that declare their columns still support `YIELD *` there.
+- `node_degree` and `k_hop_count` return null for an ID that names no visible node, instead of 0. This includes a `k_hop_count` cached before the node was deleted.
+- A failed schema commit takes the open database handle out of service. Close it and reopen the database before continuing. Extension index definitions now commit atomically with the catalog. Existing FTS and vector definition files are read until the first change to that extension's indexes.
+- A commit succeeds once its WAL record is flushed. If the checkpoint that follows fails, the commit still reports success and the checkpoint stays pending; later commits, `Checkpoint()` and close retry it. An explicit `Checkpoint()` still throws the storage error. Read `CheckpointStatus` to detect a checkpoint that keeps failing.
+- Database-level catalog calls such as `BogDatabase.CreateIndex` no longer fail while another connection has a read transaction open. While another connection has a write in progress, including a short auto-commit write, they fail immediately with an error naming that cause. Retry once the write finishes.
+
+### Added
+
+- Look up graph algorithm node IDs by table and primary key with `GetGdsNodeId` and `GetGdsNodeKey`. Start an algorithm by key with the table/key overload of `RunGds` or paired Cypher arguments `source_table` and `source_key`.
+- `BogDatabase.CheckpointStatus` reports whether a checkpoint is pending, the message from the last failed checkpoint and the time of the last successful one on this handle. A database reopened with committed WAL still to checkpoint starts as pending.
 - `CREATE SEQUENCE` supports ascending and descending increments, bounds, cycling and `IF NOT EXISTS`. Declared sequences retain their definitions and current values on reopen and can be removed with `DROP SEQUENCE`.
+- Procedure calls accept `YIELD *` in a query pipeline and `WHERE` after a yield list, including aliased columns.
+
+### Changed
+
+- HNSW keeps up to 2M diverse links per node on the bottom layer and prunes a list once it grows 25% past that. This restores recall on data without cluster structure, which fell when the bottom layer kept M links, and keeps the clustered-data improvement.
+- HNSW selects diverse neighbors on the bottom layer to improve routing between vector clusters. Previously saved vector graphs rebuild from table rows on reopen.
+- HNSW construction and search reuse their beam and visited-node storage. L2 and dot-product indexes use SIMD distance calculations during graph traversal. Updated indexes compact tombstoned vectors in the background while continuing to serve reads and writes.
+- Vector queries in a read transaction search an immutable spatial index plus the embedding changes visible to that snapshot.
+- Full-text search uses versioned postings and BM25 corpus statistics during ingest. Older readers can query the maintained index while newer writes commit.
+- Queries and catalog reads wait for concurrent schema changes to commit. An already running query finishes against its bound schema.
+- Concurrent scans, direct reads, graph algorithms, and full-text and vector searches use the reader’s transaction snapshot while another connection changes data.
+- File-backed writes sync the graph log once per transaction before publishing its WAL commit marker. This reduces the cost of bulk inserts.
+- Equality filters and inline patterns can seek a declared primary key. EXPLAIN identifies primary-key lookups for reads and writes.
+- Opening a database appends checkpointed column values directly. Replaying a deletion trims the removed row’s version entries without scanning every row in the column.
+- File-backed reads skip checkpointing. Writes checkpoint when the combined WAL and graph log reach 16 MiB, on explicit checkpoint, or on close. Configure the threshold with `WithCheckpointThresholdBytes`. Unlogged catalog changes still publish their required snapshot immediately. Repeated checkpoints reuse column overflow pages.
+- Node deletion visits incident relationship rows through the adjacency indexes and resolves relationship table directions once per statement.
+- Single-row writes avoid clearing populated columns before replacing them and avoid materializing every embedding in a chunk to refresh its statistics.
+
+### Fixed
+
+- Relationship patterns resolve each endpoint to a node table the relationship's schema connects. When two node tables held the same primary key, an endpoint without a label could resolve to the wrong table: `MATCH ()-[r:AB]->() RETURN count(r)` missed edges, and variable-length paths followed edges that belong to the other node. An undirected pattern such as `(b:B)-[:AB]-(x)` now finds neighbors on the source side of the schema. `label()` and `labels()` return a node's table name instead of null.
+- Rolling back inserts invalidates graph algorithm node IDs only for the rows it released. IDs for other rows in the table keep resolving, and cached results such as `pagerank_score` stay readable through them.
+- HNSW construction and search retain the closest beam candidates. Existing vector index files rebuild from table rows on open. Spatial index maintenance builds replacement trees outside transaction commits.
+- Deleting a node removes its incident relationship rows. Relationships created in multi-connection tables retain both endpoint table identities across checkpoint and recovery.
+- Graph algorithm calls bind positional options by algorithm. Weakly connected component IDs distinguish tables and agree in sequential and parallel runs. Omitted SERIAL primary keys are generated during CREATE, MERGE and COPY, and the counter survives reopen and recovery.
+- Graph algorithms resolve relationship endpoints against visible node keys and preserve node offsets across deletions in the query snapshot.
+- Graph algorithm scalar accessors and `clear_gds_cache()` now use the calling connection’s last run of each algorithm. Disposing the connection releases its results.
+- Sequence definition conflicts are checked before committing the WAL. A conflict leaves the database open for a retry.
+- `ALTER TABLE` changes are written to the WAL and recovered after a crash: table rename, property add, drop and rename, and relationship endpoint add and drop. Recovery keeps the declared type, such as `FLOAT[][]`, and the `DEFAULT` value, which is backfilled into existing rows. Previously an ALTER whose checkpoint failed was lost on restart.
+- If the WAL flush fails at commit, the caller gets the error and the transaction's rows stay invisible to other connections. Previously other connections could see changes that would not survive a restart.
+- A read transaction that started before an indexed row was deleted or changed now finds that row through the index, as it does by scan. This also holds when the index is created after the change.
+- An index created while older readers are active now releases postings for deleted rows and superseded property values when those readers finish.
+- `version()`, `db_version()` and `gds_version()` return the package version, such as `2.0.0`, instead of `0.9.0-ng`. `TableFunctions.BogDbNgVersion` is now a `static readonly` field instead of a constant.
+
+### Upgrade notes
+
+- This version can write a new WAL record type for `ALTER TABLE`, and its catalog and graph snapshots carry extra WAL positions. Versions up to 1.5.x ignore the snapshot additions but cannot replay the new WAL record. Before opening a database with an older version, call `Checkpoint()` with no transaction open, confirm it succeeds, and close the database. A successful checkpoint empties the WAL.
+- Vector index files saved by 1.x are rebuilt from table rows the first time 2.0 opens the database. Large indexes add a one-time delay to that open.
 
 ## [1.5.0] - 2026-12-06
 
@@ -279,11 +335,7 @@ Behavior-affecting corrections — review before upgrading:
 
 ### Notes
 
-- **`ROLLBACK` of a `DROP TABLE` does not restore the table — by design.** BogDB's catalog DDL
-  (CREATE / ALTER / DROP TABLE, index creation) is non-transactional: it mutates the catalog
-  immediately and registers no undo, so a DDL statement cannot be rolled back. Do not wrap DDL in a
-  transaction you might roll back. Tracked as F18 (a skipped test with the rationale in its doc
-  comment); implementing transactional DDL is a separate effort and is not planned.
+- Catalog DDL was historically allowed in explicit transactions and survived rollback. Starting with 2.0.0, run DDL outside an explicit transaction.
 
 ## [1.3.3] - 2026-07-24
 
@@ -312,7 +364,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.5.0...v2.0.0
 [1.5.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/BeyondOrdinary/BogDB/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/BeyondOrdinary/BogDB/compare/v1.3.3...v1.4.0

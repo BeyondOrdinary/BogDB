@@ -237,32 +237,50 @@ public sealed class ExpandRel : PhysicalOperator
         if (hasSrc && !Equals(boundSrcId, fromId))
             return false;
 
-        if (!TryResolveNode(fromId, _queryRel.SrcNode.TableNames, context,
-                out var actualSrcTableName, out var resolvedSrcProps))
+        bool reverse = _queryRel.Direction == ArrowDirection.LEFT || _doingReverseForCurrentTable;
+        var sourceTable = reverse ? edge.ToTableId : edge.FromTableId;
+        var targetTable = reverse ? edge.FromTableId : edge.ToTableId;
+        // A bound source is the node in the table it was bound from, whatever other table holds its key.
+        var sourceOwner = hasSrc ? Main.NodeProperties.Owner(context, _queryRel.SrcNode.VariableName) : null;
+
+        // Several node tables may hold the same key. Pair the candidate tables of both endpoints
+        // and keep the first pair this relationship table connects.
+        var targets = ResolveNodes(toId, _queryRel.DstNode.TableNames, context, targetTable, null).ToList();
+        foreach (var (actualSrcTableName, resolvedSrcProps) in
+                 ResolveNodes(fromId, _queryRel.SrcNode.TableNames, context, sourceTable, sourceOwner))
         {
-            return false;
+            foreach (var (actualDstTableName, resolvedDstProps) in targets)
+            {
+                if (!_queryRel.IsConnectionAllowed(_currentRelTableName, actualSrcTableName, actualDstTableName) ||
+                    !RunsThisWay(actualSrcTableName, actualDstTableName))
+                    continue;
+                srcProps = resolvedSrcProps;
+                dstProps = resolvedDstProps;
+                return true;
+            }
         }
-
-        if (!TryResolveNode(toId, _queryRel.DstNode.TableNames, context,
-                out var actualDstTableName, out var resolvedDstProps))
-        {
-            return false;
-        }
-
-        if (!_queryRel.IsConnectionAllowed(_currentRelTableName, actualSrcTableName, actualDstTableName))
-            return false;
-
-        srcProps = resolvedSrcProps;
-        dstProps = resolvedDstProps;
-        return true;
+        return false;
     }
 
-    private bool TryResolveNode(
+    // An undirected pattern admits both orientations of a connection. The pass says which way this
+    // edge was read, so the schema must connect its tables in that direction.
+    private bool RunsThisWay(string srcTableName, string dstTableName)
+    {
+        if (_queryRel.Direction != ArrowDirection.BOTH ||
+            _database.Catalog.GetTableEntry(_currentRelTableName) is not Catalog.RelGroupCatalogEntry relEntry)
+            return true;
+        var (from, to) = _doingReverseForCurrentTable ? (dstTableName, srcTableName) : (srcTableName, dstTableName);
+        foreach (var connection in relEntry.GetConnections())
+            if (string.Equals(connection.SrcTableName, from, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(connection.DstTableName, to, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    private IEnumerable<(string TableName, Dictionary<string, object> Properties)> ResolveNodes(
         object nodeId,
         IReadOnlyList<string> candidateTableNames,
-        ExecutionContext context,
-        out string actualTableName,
-        out Dictionary<string, object> properties)
+        ExecutionContext context, ulong? requiredId, string? boundOwner)
     {
         var tableNames = candidateTableNames.Count > 0
             ? candidateTableNames
@@ -271,29 +289,23 @@ public sealed class ExpandRel : PhysicalOperator
 
         foreach (var tableName in tableNames)
         {
+            if (boundOwner != null && !string.Equals(boundOwner, tableName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (requiredId.HasValue && _database.Catalog.GetTableEntry(tableName)?.TableID != requiredId) continue;
             if (!_database.NodeTables.TryGetValue(tableName, out var table))
                 continue;
             sawConfiguredCandidate = true;
             if (!table.TryGetProperties(context.Transaction, nodeId, out var props) || props is null)
                 continue;
 
-            properties = _database.NormalizeNodePropertiesForRead(tableName, props);
+            var properties = _database.NormalizeNodePropertiesForRead(tableName, props);
             if (!properties.ContainsKey("id"))
                 properties["id"] = nodeId;
-            actualTableName = tableName;
-            return true;
+            yield return (tableName, properties);
         }
 
-        if (candidateTableNames.Count > 0 && !sawConfiguredCandidate)
-        {
-            actualTableName = candidateTableNames[0];
-            properties = new Dictionary<string, object> { ["id"] = nodeId };
-            return true;
-        }
-
-        actualTableName = string.Empty;
-        properties = null!;
-        return false;
+        // Nodes known only to the graph log have no table rows: take the bound or declared table.
+        if (!requiredId.HasValue && candidateTableNames.Count > 0 && !sawConfiguredCandidate)
+            yield return (boundOwner ?? candidateTableNames[0], new Dictionary<string, object> { ["id"] = nodeId });
     }
 
     private static Dictionary<string, object?> BuildSingleHopPath(object srcId, object dstId, Main.RelRowRef relRef)

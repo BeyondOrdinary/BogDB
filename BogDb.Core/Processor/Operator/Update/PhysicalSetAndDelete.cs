@@ -51,6 +51,8 @@ public sealed class PhysicalSetNodeProperty : PhysicalOperator
 
             var varName = propExpr.NodeVariableName;
             var propName = propExpr.PropertyName;
+            if (context.CurrentVariableIds?.TryGetValue(varName, out var boundId) == true && boundId == null)
+                continue;
             var rawValue = ExpressionExecutionHelper.Evaluate(comp.Right, context);
             object? assignedValue = null;
             var owner = Main.NodeProperties.Owner(context, varName) ?? propExpr.TableName;
@@ -281,6 +283,7 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
 {
     private readonly Main.BogDatabase _database;
     private readonly List<Expression> _deleteNodes;
+    private readonly Dictionary<string, List<Main.BogDatabase.IncidentTable>> _incidentTables = new(StringComparer.OrdinalIgnoreCase);
 
     public PhysicalDeleteNode(
         Main.BogDatabase database,
@@ -311,14 +314,24 @@ public sealed class PhysicalDeleteNode : PhysicalOperator
             object? nodeId = null;
             context.CurrentVariableIds?.TryGetValue(varName, out nodeId);
             if (nodeId == null)
+            {
+                if (context.CurrentScalarBindings?.GetValueOrDefault(varName) != null)
+                    throw new InvalidOperationException($"DELETE requires a graph entity for '{varName}'.");
                 continue;
+            }
 
+            var owner = Main.NodeProperties.Owner(context, varName);
             foreach (var (tableName, table) in _database.NodeTables)
             {
+                if (owner != null && !string.Equals(tableName, owner, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!table.TryGetProperties(context.Transaction, nodeId, out _))
                     continue;
 
                 // Remove index entries BEFORE deleting the row, while properties are still readable
+                if (!_incidentTables.TryGetValue(tableName, out var incident))
+                    _incidentTables[tableName] = incident = _database.GetIncidentTables(context.Transaction, tableName);
+                foreach (var target in incident)
+                    target.Table.RemoveIncident(context.Transaction, nodeId, target.NodeTableId, target.Outgoing, target.Incoming);
                 _database.RemoveNodeFromIndexes(tableName, context.Transaction, nodeId, table);
                 table.Remove(context.Transaction, nodeId);
                 break;
@@ -372,7 +385,11 @@ public sealed class PhysicalDeleteRel : PhysicalOperator
             }
 
             if (edgeKey is not Main.EdgeKey key)
+            {
+                if (context.CurrentScalarBindings?.GetValueOrDefault(varName) != null)
+                    throw new InvalidOperationException($"DELETE requires a graph entity for '{varName}'.");
                 continue;
+            }
 
             foreach (var table in _database.RelTables.Values)
             {

@@ -19,6 +19,7 @@ public sealed class PhysicalIndexScanNode : PhysicalOperator
     private readonly object? _lookupKey;
     private readonly string _variableName;
     private readonly bool _isPrefixScan;
+    internal bool UsesPrimaryKey { get; }
 
     // Iterator state — lazily initialized on first GetNextTuple()
     private IReadOnlyList<long>? _matchedOffsets;
@@ -48,6 +49,8 @@ public sealed class PhysicalIndexScanNode : PhysicalOperator
         _lookupKey = lookupKey;
         _variableName = variableName;
         _isPrefixScan = isPrefixScan;
+        UsesPrimaryKey = !isPrefixScan && database.NodeTables.TryGetValue(tableName, out var table) &&
+            table.IsStoragePrimaryKey(propertyName);
     }
 
     public override bool GetNextTuple(ExecutionContext context)
@@ -123,6 +126,9 @@ public sealed class PhysicalIndexScanNode : PhysicalOperator
     {
         var lookupKey = ResolveLookupKey(context);
         if (lookupKey is null) return null;
+
+        if (UsesPrimaryKey && _database.NodeTables.TryGetValue(_tableName, out var table))
+            return table.LookupPrimaryKey(_propertyName, lookupKey, context.Transaction);
 
         if (!_database.NodeIndexes.TryGetValue(_tableName, out var nodeIndex))
             return null;

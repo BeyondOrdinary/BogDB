@@ -148,10 +148,8 @@ namespace BogDb.Tests.Processor
             var db = BogDatabase.Open(":memory:");
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 { { "age", BogDb.Core.Common.LogicalTypeID.INT64 } });
-            conn.Commit();
 
             // Inject a JsonNode value directly into the property bag
             db.NodeTables["Person"].Data[1L] = new Dictionary<string, object>
@@ -169,10 +167,8 @@ namespace BogDb.Tests.Processor
             var db = BogDatabase.Open(":memory:");
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Person", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 { { "age", BogDb.Core.Common.LogicalTypeID.INT64 } });
-            conn.Commit();
 
             // Inject int (narrow type) directly — simulating pre-coercion storage
             db.NodeTables["Person"].Data[1L] = new Dictionary<string, object>
@@ -190,10 +186,8 @@ namespace BogDb.Tests.Processor
             var db = BogDatabase.Open(":memory:");
             using var conn = new BogConnection(db);
 
-            conn.BeginWriteTransaction();
             conn.EnsureNodeTable("Event", new Dictionary<string, BogDb.Core.Common.LogicalTypeID>
                 { { "u32", BogDb.Core.Common.LogicalTypeID.UINT32 } });
-            conn.Commit();
 
             db.NodeTables["Event"].Data[1L] = new Dictionary<string, object>
                 { ["u32"] = (uint)30 };

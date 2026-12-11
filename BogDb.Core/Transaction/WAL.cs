@@ -82,6 +82,8 @@ public sealed class WAL : IDisposable
         LogRecord(new BeginTransactionWALRecord());
     }
 
+    internal Action<FileStream> FlushCommit { get; set; } = stream => stream.Flush(flushToDisk: true);
+
     public void LogAndFlushCommit(Transaction transaction, long graphLogOffset = 0)
     {
         lock (_lock)
@@ -95,7 +97,7 @@ public sealed class WAL : IDisposable
                 GraphLogCommittedOffset = graphLogOffset,
             };
             record.SerializeWithHeader(_writer!);
-            _walStream!.Flush(flushToDisk: true);
+            FlushCommit(_walStream!);
         }
     }
 
@@ -139,6 +141,8 @@ public sealed class WAL : IDisposable
             EntryType = 0, // generic — replayed by entryId
         });
     }
+
+    internal void LogAlterTableEntry(AlterTableEntryWALRecord record) => LogRecord(record);
 
     public void LogAlterTableEntry(uint tableId, byte alterType, string propertyName,
         string newName = "", byte propertyTypeId = 0, byte[]? defaultPayload = null)

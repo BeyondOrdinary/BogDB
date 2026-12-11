@@ -53,8 +53,7 @@ public sealed class CopyRel : PhysicalOperator
         if (!_database.RelTables.TryGetValue(_tableName, out var table))
         {
             table = new Main.RelTableData();
-            _database.BindTablePersistenceSurface(_tableName, table);
-            _database.RelTables[_tableName] = table;
+            _database.RegisterTable(_tableName, table);
         }
 
         if (_database.Catalog.GetTableEntry(_tableName) is not BogDb.Core.Catalog.RelGroupCatalogEntry relEntry)
@@ -65,9 +64,8 @@ public sealed class CopyRel : PhysicalOperator
         if (fromColumnIndex < 0 || toColumnIndex < 0)
             throw new InvalidOperationException($"COPY source for '{_tableName}' must contain from_id and to_id columns.");
 
-        var (fromTableName, toTableName) = ResolveEndpointTables(relEntry);
-        var fromIdType = ResolvePrimaryKeyType(fromTableName);
-        var toIdType = ResolvePrimaryKeyType(toTableName);
+        var pairs = relEntry.GetConnections().Select(p => (p.SrcTableName, p.DstTableName,
+            FromType: ResolvePrimaryKeyType(p.SrcTableName), ToType: ResolvePrimaryKeyType(p.DstTableName))).ToArray();
         var propertyTypes = ResolvePropertyTypes(relEntry);
 
         IEnumerable<string[]> rows;
@@ -94,10 +92,15 @@ public sealed class CopyRel : PhysicalOperator
                 if (string.IsNullOrWhiteSpace(fromRaw) || string.IsNullOrWhiteSpace(toRaw))
                     continue;
 
-                var fromId = CopyNode.ParseCell(fromRaw!, fromIdType);
-                var toId = CopyNode.ParseCell(toRaw!, toIdType);
-                EnsureNodeExists(context, fromTableName, fromId);
-                EnsureNodeExists(context, toTableName, toId);
+                var candidates = pairs.Select(p => (p.SrcTableName, p.DstTableName,
+                    From: CopyNode.ParseCell(fromRaw, p.FromType), To: CopyNode.ParseCell(toRaw, p.ToType)))
+                    .Where(p => _database.NodeTables[p.SrcTableName].TryGetProperties(context.Transaction, p.From, out _) &&
+                        _database.NodeTables[p.DstTableName].TryGetProperties(context.Transaction, p.To, out _)).Take(2).ToArray();
+                if (candidates.Length == 0)
+                    throw new InvalidOperationException($"COPY relationship row references missing node for '{fromRaw}' to '{toRaw}'.");
+                if (candidates.Length > 1)
+                    throw new InvalidOperationException($"COPY cannot distinguish the endpoint tables for '{fromRaw}' to '{toRaw}'.");
+                var (fromTableName, toTableName, fromId, toId) = candidates[0];
 
                 var props = new Dictionary<string, object>();
                 for (int i = 0; i < _columnOrder.Count; i++)
@@ -116,12 +119,12 @@ public sealed class CopyRel : PhysicalOperator
                     props[columnName] = cell != null ? CopyNode.ParseCell(cell, type) : string.Empty;
                 }
 
-                var edgeKey = new Main.EdgeKey(fromId, toId);
+                var edgeKey = _database.MakeEdgeKey(context.Transaction, _tableName, fromTableName, fromId, toTableName, toId);
                 if (context.Transaction.IsWriteTransaction())
                     table.Insert(context.Transaction, edgeKey, props);
                 else
                     table.Insert(edgeKey, props);
-                _database.GraphLog.AppendRelInsert(_tableName, fromId, toId, props);
+                _database.GraphLog.AppendRelInsert(_tableName, edgeKey.StoredFrom, edgeKey.StoredTo, props);
             }
         }
         finally
@@ -139,18 +142,6 @@ public sealed class CopyRel : PhysicalOperator
         }
 
         return -1;
-    }
-
-    private static (string FromTableName, string ToTableName) ResolveEndpointTables(
-        BogDb.Core.Catalog.RelGroupCatalogEntry relEntry)
-    {
-        if (relEntry.GetConnections().Count > 0)
-        {
-            var connection = relEntry.GetConnections()[0];
-            return (connection.SrcTableName, connection.DstTableName);
-        }
-
-        return (relEntry.SrcTableName, relEntry.DstTableName);
     }
 
     private LogicalTypeID ResolvePrimaryKeyType(string tableName)
@@ -174,18 +165,5 @@ public sealed class CopyRel : PhysicalOperator
         foreach (var property in relEntry.GetProperties())
             propertyTypes[property.ColumnDef.Name] = property.ColumnDef.Type;
         return propertyTypes;
-    }
-
-    private void EnsureNodeExists(ExecutionContext context, string tableName, object nodeId)
-    {
-        if (!_database.NodeTables.TryGetValue(tableName, out var nodeTable))
-            throw new InvalidOperationException($"Endpoint table '{tableName}' does not exist.");
-
-        var exists = context.Transaction.IsWriteTransaction()
-            ? nodeTable.TryGetProperties(context.Transaction, nodeId, out _)
-            : nodeTable.TryGetProperties(nodeId, out _);
-
-        if (!exists)
-            throw new InvalidOperationException($"COPY relationship row references missing node '{nodeId}' in table '{tableName}'.");
     }
 }

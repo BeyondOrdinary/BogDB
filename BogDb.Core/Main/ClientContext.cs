@@ -19,6 +19,7 @@ namespace BogDb.Core.Main;
 public sealed class ClientContext : IDisposable
 {
     private readonly BogConnection _connection;
+    private ulong _catalogVersionAtStart;
     public Transaction.Transaction ActiveTransaction { get; private set; }
     internal QueryMetricsContext? CurrentQueryMetrics { get; set; }
     
@@ -35,6 +36,7 @@ public sealed class ClientContext : IDisposable
         if (ActiveTransaction != null)
             throw new InvalidOperationException("Transaction already active.");
         ActiveTransaction = _connection.Database.TransactionManager.BeginTransaction(this, type);
+        _catalogVersionAtStart = _connection.Database.Catalog.SchemaVersion;
     }
 
     public void Commit()
@@ -46,11 +48,33 @@ public sealed class ClientContext : IDisposable
         }
     }
 
+    internal object SequenceDefinitionLock => _connection.Database.Sequences.DefinitionLock;
+
+    internal bool HasSchemaChanges(Transaction.Transaction tx) => !tx.IsReadOnly() &&
+        (_connection.Database.Catalog.SchemaVersion != _catalogVersionAtStart || tx.PrepareSequenceDefinition != null);
+
+    internal void CommitAndCheckpoint()
+    {
+        var db = _connection.Database;
+        // Some non-transactional catalog changes (such as a standalone index definition) have no WAL redo.
+        // Their existing checkpoint error is meaningful: a marker alone cannot recover them.
+        if (ActiveTransaction is not { } tx) return;
+        bool requiresCatalogSnapshot = !tx.IsReadOnly() &&
+            db.Catalog.SchemaVersion - _catalogVersionAtStart != tx.LoggedSchemaChanges;
+        tx.HasSchemaChanges = HasSchemaChanges(tx);
+        db.TransactionManager.Commit(this, tx, () =>
+        {
+            ActiveTransaction = null;
+            if (!tx.IsReadOnly()) db.CheckpointAfterCommit(requiresCatalogSnapshot);
+        });
+    }
+
     public void Rollback()
     {
         if (ActiveTransaction != null)
         {
-            _connection.Database.TransactionManager.Rollback(this, ActiveTransaction);
+            if (ActiveTransaction.CommitTS == 0 || !_connection.Database.TransactionManager.MustReopen)
+                _connection.Database.TransactionManager.Rollback(this, ActiveTransaction);
             ActiveTransaction = null;
         }
     }

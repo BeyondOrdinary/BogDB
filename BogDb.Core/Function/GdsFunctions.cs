@@ -14,7 +14,7 @@ namespace BogDb.Core.Function.Gds;
 ///
 /// After running:
 ///   CALL pagerank() YIELD *
-/// the results are cached in <see cref="PhysicalGdsCall"/>'s static result store,
+/// the results are cached on the executing connection,
 /// and these scalar functions can retrieve per-node values from that cache:
 ///   RETURN pagerank_score('0:0')
 ///
@@ -45,6 +45,28 @@ public static class GdsFunctions
     /// </summary>
     public static void SetDatabaseContext(BogDatabase db) => _db = db;
 
+    [ThreadStatic] private static GdsResultCache? _results;
+    internal static GdsResultCache? CurrentResults => _results;
+    internal static BogDatabase? CurrentDatabase => _db;
+
+    internal static IDisposable EnterDatabaseContext(BogConnection connection)
+    {
+        var previous = _db;
+        var previousResults = _results;
+        _db = connection.Database;
+        _results = connection.GdsResults;
+        return new DatabaseContext(previous, previousResults);
+    }
+
+    private sealed class DatabaseContext(BogDatabase? previous, GdsResultCache? previousResults) : IDisposable
+    {
+        public void Dispose()
+        {
+            _db = previous;
+            _results = previousResults;
+        }
+    }
+
     public static void Register(Dictionary<string, Func<object?[], object?>> funcs)
     {
         // gds_version() — module version string
@@ -61,6 +83,7 @@ public static class GdsFunctions
             if (_db == null) return 0L;
 
             var graph = BuildGraph();
+            if (graph.GetNodeProperties(nid.Value) == null) return null;
             return dir switch
             {
                 "in"   => graph.InDegree(nid.Value),
@@ -143,15 +166,13 @@ public static class GdsFunctions
         };
 
         // ── k_hop_count(nodeId, k?) ────────────────────────────────────────────
-        // k_hop stores scalar = reachable node count for given source.
-        // After CALL k_hop() the cache contains per-(source,target) rows;
-        // GetLastScalar returns the count column for the source node id directly
-        // if the algorithm stored it, otherwise we do a live BFS count.
+        // Each cached source stores the count of reachable nodes from that run.
         funcs["k_hop_count"] = args =>
         {
             if (args.Length < 1 || args[0] == null) return 0L;
             var srcId = ParseNodeId(args[0]);
-            if (srcId == null) return 0L;
+            if (srcId == null) return IsNodeIdText(args[0]) ? null : 0L;
+            if (_db != null && !GdsNodeKeys.IsVisible(_db, _db.GetReadSnapshot(), srcId.Value)) return null;
 
             // Try scalar cache (populated if CALL k_hop() was run beforehand)
             var cached = PhysicalGdsCall.GetLastScalar("k_hop", srcId.Value);
@@ -173,7 +194,7 @@ public static class GdsFunctions
     // ── Graph context helpers ──────────────────────────────────────────────────
 
     private static IGraph BuildGraph()
-        => new GraphAdapter(_db!.NodeTables, _db.RelTables, tx: null, weightProperty: null);
+        => new GraphAdapter(_db!.NodeTables, _db.RelTables, _db.GetReadSnapshot(), weightProperty: null, catalog: _db.Catalog);
 
     private static bool LiveBfsReachable(IGraph graph, NodeId src, NodeId dst, int maxHops)
     {
@@ -213,22 +234,15 @@ public static class GdsFunctions
 
     // ── Node ID parsing ───────────────────────────────────────────────────────
 
-    private static NodeId? ParseNodeId(object? value)
+    // An ID that parses but names no visible node (deleted, or stale after a reopen or rollback)
+    // makes the counting functions return null rather than a count of 0.
+    private static bool IsNodeIdText(object? value) => value is NodeId || NodeId.TryParse(value?.ToString(), out _);
+
+    internal static NodeId? ParseNodeId(object? value)
     {
-        if (value == null) return null;
-        if (value is long l)  return new NodeId((ulong)l, 0);
-        if (value is int i)   return new NodeId((ulong)i, 0);
-        if (value is NodeId n) return n;
-        if (value is string s)
-        {
-            var colon = s.IndexOf(':');
-            if (colon > 0 &&
-                uint.TryParse(s[..colon], out var tid) &&
-                ulong.TryParse(s[(colon+1)..], out var off))
-                return new NodeId(off, tid);
-            if (ulong.TryParse(s, out var off2))
-                return new NodeId(off2, 0);
-        }
-        return null;
+        NodeId id;
+        if (value is NodeId typed) id = typed;
+        else if (!NodeId.TryParse(value?.ToString(), out id)) return null;
+        return _db == null ? id : GdsNodeKeys.ResolveInput(_db, _db.GetReadSnapshot(), id);
     }
 }

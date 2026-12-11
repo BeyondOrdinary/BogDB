@@ -98,7 +98,7 @@ The `-[:KNOWS*]-` (no arrow) traverses edges in both directions — impossible t
 | `UpsertNodeById` | Seed — 200 people, 10 teams, 3 depts |
 | `UpsertRelationshipById` | Seed — 600+ KNOWS, 80+ REPORTS_TO, 200 MEMBER_OF |
 | `conn.Query(cypher)` | All queries via `Execute()` helper |
-| `BeginWriteTransaction()` / `Commit()` | Schema + seed in separate transactions |
+| `BeginWriteTransaction()` / `Commit()` | Seed data in one transaction after schema setup |
 | `MATCH … -[:KNOWS*]-` | Undirected variable-length path |
 | `shortestPath((a)-[:KNOWS*]-(b))` | Six Degrees Explorer + Q1, Q9 |
 | `nodes(path)` / `length(path)` | Path chain extraction |
@@ -113,7 +113,7 @@ The `-[:KNOWS*]-` (no arrow) traverses edges in both directions — impossible t
 
 1. **KNOWS is bidirectional.** Each `KNOWS` edge is seeded in both directions (A→B and B→A) so undirected path patterns (`-[:KNOWS]-`) work correctly.
 2. **PageRank fallback.** If `CALL pagerank()` isn't yet available in the runtime, `GetInfluenceLeaderboard()` automatically falls back to degree-based ranking.
-3. **Separate schema and seed transactions.** `SetupSchema()` commits before `SeedData()` begins — ensures table definitions are visible before upserts.
+3. **Create the schema before seeding.** `SetupSchema()` runs each definition on its own. `SeedData()` then groups the upserts in a write transaction.
 4. **Cached PageRank.** The result is expensive — stored in `_cachedPageRank` after first compute, matching singleton lifetime.
 5. **Force graph in JS.** The canvas simulation runs entirely in `graph.js` — Blazor passes node/edge data via `IJSRuntime.InvokeVoidAsync("drawForceGraph", …)` and never touches the canvas again.
 

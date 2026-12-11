@@ -17,12 +17,12 @@ public sealed class McpQueryServiceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
                     ["name"] = LogicalTypeID.STRING
                 });
+                conn.BeginWriteTransaction();
                 conn.UpsertNodeById("Person", "p1", new Dictionary<string, object>
                 {
                     ["id"] = "p1",
@@ -78,7 +78,6 @@ public sealed class McpQueryServiceTests
             using (var db = BogDatabase.Open(dbPath))
             using (var conn = new BogConnection(db))
             {
-                conn.BeginWriteTransaction();
                 conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
                 {
                     ["id"] = LogicalTypeID.STRING,
@@ -92,7 +91,6 @@ public sealed class McpQueryServiceTests
                 {
                     ["since"] = LogicalTypeID.STRING
                 });
-                conn.Commit();
             }
 
             var service = new BogDbSchemaToolService();

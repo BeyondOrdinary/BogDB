@@ -26,8 +26,6 @@ public sealed class TxVisibilityExtractionTests
     {
         var db   = BogDatabase.CreateInMemory();
         var conn = new BogConnection(db);
-        conn.BeginWriteTransaction();
-
         conn.EnsureNodeTable("Person", new Dictionary<string, LogicalTypeID>
         {
             ["name"]  = LogicalTypeID.STRING,
@@ -37,6 +35,7 @@ public sealed class TxVisibilityExtractionTests
         {
             ["weight"] = LogicalTypeID.INT64,
         });
+        conn.BeginWriteTransaction();
 
         conn.UpsertNode("Person", "alice", new Dictionary<string, object> { ["name"] = "Alice", ["score"] = 10L });
         conn.UpsertNode("Person", "bob",   new Dictionary<string, object> { ["name"] = "Bob",   ["score"] = 20L });

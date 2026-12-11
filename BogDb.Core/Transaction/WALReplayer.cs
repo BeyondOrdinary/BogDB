@@ -77,7 +77,9 @@ public sealed class WALReplayer
     /// This is used by read-only opens that want visibility into committed recovery state
     /// without taking writer ownership or truncating the WAL.
     /// </summary>
-    public List<WALRecordBase> ReadCommittedRecordsWithoutTruncation()
+    public List<WALRecordBase> ReadCommittedRecordsWithoutTruncation() => ReadCommittedRecordsWithoutTruncation(null);
+
+    internal List<WALRecordBase> ReadCommittedRecordsWithoutTruncation(Action<PageUpdateWALRecord>? visitPage)
     {
         if (!File.Exists(_walPath))
             return new List<WALRecordBase>();
@@ -90,7 +92,7 @@ public sealed class WALReplayer
         if (info.LastValidOffset == 0 || info.IsLastRecordCheckpoint)
             return new List<WALRecordBase>();
 
-        return ReplayRecords(info.LastValidOffset, applyPhysicalPageUpdates: false);
+        return ReplayRecords(info.LastValidOffset, applyPhysicalPageUpdates: false, visitPage);
     }
 
     /// <summary>
@@ -156,7 +158,7 @@ public sealed class WALReplayer
     /// Reads and returns all records from the WAL up to the given offset.
     /// These records can be applied by the caller through the table APIs.
     /// </summary>
-    private List<WALRecordBase> ReplayRecords(long upToOffset, bool applyPhysicalPageUpdates)
+    private List<WALRecordBase> ReplayRecords(long upToOffset, bool applyPhysicalPageUpdates, Action<PageUpdateWALRecord>? visitPage = null)
     {
         var records = new List<WALRecordBase>();
 
@@ -178,8 +180,10 @@ public sealed class WALReplayer
             while (fs.Position < upToOffset && fs.Position < fs.Length)
             {
                 var record = WALRecordBase.Deserialize(reader);
+                record.EndOffset = fs.Position;
                 if (record is PageUpdateWALRecord pageUpdate)
                 {
+                    visitPage?.Invoke(pageUpdate);
                     if (applyPhysicalPageUpdates)
                     {
                         ApplyPhysicalPageUpdate(pageUpdate);
@@ -439,9 +443,7 @@ public sealed class WALReplayer
         // Deserialize the catalog entry and create the table
         if (record.SerializedEntry.Length > 0)
         {
-            using var ms = new MemoryStream(record.SerializedEntry);
-            using var br = new BinaryReader(ms);
-            var entry = Catalog.CatalogEntry.Deserialize(br);
+            var entry = record.ReadEntry();
             if (entry != null)
             {
                 database.ReplayCreateTable(entry);
@@ -466,44 +468,7 @@ public sealed class WALReplayer
         Main.BogDatabase database,
         Main.BogConnection connection)
     {
-        var tableName = database.GetTableNameById(record.TableId);
-        if (tableName == null) return;
-
-        var tx = Transaction.DUMMY_TRANSACTION;
-
-        // AlterType convention:
-        //   0 = RENAME_TABLE
-        //   1 = ADD_PROPERTY
-        //   2 = DROP_PROPERTY
-        //   3 = RENAME_PROPERTY
-        switch (record.AlterType)
-        {
-            case 0: // RENAME_TABLE
-                if (!string.IsNullOrEmpty(record.NewName))
-                    database.AlterTableRename(tx, tableName, record.NewName);
-                break;
-
-            case 1: // ADD_PROPERTY
-                var propType = (Common.LogicalTypeID)record.PropertyTypeId;
-                object? defaultValue = null;
-                if (record.DefaultValuePayload.Length > 0)
-                {
-                    using var ms = new MemoryStream(record.DefaultValuePayload);
-                    using var br = new BinaryReader(ms);
-                    defaultValue = WALValueSerializer.ReadValue(br);
-                }
-                database.AlterTableAddProperty(tx, tableName, record.PropertyName, propType);
-                break;
-
-            case 2: // DROP_PROPERTY
-                database.AlterTableDropProperty(tx, tableName, record.PropertyName);
-                break;
-
-            case 3: // RENAME_PROPERTY
-                if (!string.IsNullOrEmpty(record.NewName))
-                    database.AlterTableRenameProperty(tx, tableName, record.PropertyName, record.NewName);
-                break;
-        }
+        database.ReplayAlter(record);
     }
 
     // ── File management ──────────────────────────────────────────────────────

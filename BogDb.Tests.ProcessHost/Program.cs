@@ -55,6 +55,48 @@ try
             Environment.Exit(0);
             return 0;
         }
+        case "exit-during-checkpoint":
+        case "write-and-exit":
+        case "alter-and-exit":
+        {
+            var db = BogDatabase.Open(args[1], args[0] == "alter-and-exit"
+                ? new BogDatabaseOptions().WithCheckpointThresholdBytes(0) : null);
+            var conn = new BogConnection(db);
+            if (args[0] == "alter-and-exit" && args[2] == "after-graph")
+                db.RegisterExtensionService("checkpoint-failure", new FailAfterGraphSnapshot());
+            else if (args[0] == "alter-and-exit")
+                Directory.CreateDirectory(Path.Combine(args[1], args[2]));
+            foreach (var statement in args.Skip(args[0] == "alter-and-exit" ? 3 : 2))
+            {
+                var result = conn.Query(statement);
+                if (!result.IsSuccess) throw new InvalidOperationException(statement + " " + result.ErrorMessage);
+            }
+            if (args[0] == "exit-during-checkpoint")
+            {
+                db.RegisterExtensionService("exit-after-graph", new ExitAfterGraphSnapshot());
+                db.Checkpoint();
+                throw new InvalidOperationException("Checkpoint did not reach the persistence participant");
+            }
+            Environment.Exit(0);
+            return 0;
+        }
+        case "reject-ddl-and-exit":
+        {
+            using var db = BogDatabase.Open(args[1]);
+            using var conn = new BogConnection(db);
+            foreach (var query in new[] { "BEGIN TRANSACTION", "CREATE (:P {id:2})" })
+            {
+                var result = conn.Query(query);
+                if (!result.IsSuccess) throw new InvalidOperationException(result.ErrorMessage);
+            }
+            var rejected = conn.Query(args[2]);
+            if (rejected.IsSuccess || !rejected.ErrorMessage.Contains("outside the transaction"))
+                throw new InvalidOperationException($"Expected DDL rejection, got '{rejected.ErrorMessage}'");
+            var rollback = conn.Query("ROLLBACK");
+            if (!rollback.IsSuccess) throw new InvalidOperationException(rollback.ErrorMessage);
+            Environment.Exit(0);
+            return 0;
+        }
         case "writer-hold":
             return await RunWriterHoldAsync(args);
         case "readonly-query":
@@ -130,4 +172,13 @@ static async Task<int> RunReadOnlyQueryAsync(string[] args)
     }));
 
     return 0;
+}
+internal sealed class FailAfterGraphSnapshot : BogDb.Core.Extension.IDatabasePersistenceParticipant
+{
+    public void Persist(BogDatabase db) => throw new IOException("Injected failure after graph publication");
+}
+
+internal sealed class ExitAfterGraphSnapshot : BogDb.Core.Extension.IDatabasePersistenceParticipant
+{
+    public void Persist(BogDatabase db) => Environment.Exit(0);
 }

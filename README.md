@@ -207,6 +207,16 @@ conn.Query("CALL sssp('0') YIELD *");  // columns: node, distance
 | Weakly Connected Components | `wcc` | — | `node`, `component_id` |
 | Single-Source Shortest Paths | `sssp` | source node offset | `node`, `distance` |
 
+Use a declared primary key to select a GDS source. The named arguments accept Cypher parameters and can appear in either order.
+
+```cypher
+CALL sssp(source_table := 'D', source_key := $key) YIELD *
+```
+
+In C#, `conn.RunGds("sssp", "D", 42L)` resolves the source in the algorithm's read snapshot. Use `conn.GetGdsNodeId("D", 42L)` and `conn.GetGdsNodeKey(nodeId)` to translate IDs in either direction. Both return null for an absent node. Use an explicit read transaction when a lookup and an algorithm call must share a snapshot. Use the table and primary key for durable references. Node IDs carry the catalog table ID and row offset. Dropping other tables, renaming the table, changing its properties, or checkpointing an open database preserves its live offsets. Deleting a row hides it from later snapshots. Reopening can compact deleted rows, and recovery can move rows. BogDB invalidates the affected table’s IDs whenever its layout may have changed. Rolling back inserts releases their offsets for reuse. Any ID that can name a released row is invalidated, including a plain `table:offset` written for it. IDs for other rows stay valid however many rollbacks follow, and results cached by an earlier algorithm call stay readable through them. `GetGdsNodeKey` returns null for an invalidated ID.
+
+Pass emitted strings through unchanged or parse them with `NodeId.TryParse`. File-backed IDs and tables with ambiguous historical ordinals include a layout token (`table:offset@token`). Plain `table:offset` and bare offsets for the first table are accepted while their original mapping is known. After reopening, look up the primary key again.
+
 ### Sequences
 
 ```csharp
@@ -288,7 +298,7 @@ conn.Query("CALL query_vector_index('Document', 'doc_vec', [1.0, 0.0], 5) RETURN
 
 **Distance semantics.** `query_vector_index` reports the same `distance` whether it serves a result from the HNSW fast path or the exact fallback: `cosine` → `1 − cosine_similarity`, `l2` → Euclidean distance, `dotproduct` → negated inner product. Lower is nearer.
 
-**Index lifecycle (incrementally maintained + persisted).** The HNSW graph is built by `create_vector_index`, maintained **incrementally at commit** (inserts/updates/deletes — an update tombstones the old vector and inserts the new; rollbacks are discarded), and **persisted to disk at checkpoint** so a reopen *restores* the graph rather than rebuilding it. On open the persisted graph is loaded only if its row-count stamp still matches the table, otherwise it is rebuilt from current rows. A staleness fingerprint makes `query_vector_index` fall back to an exact scan if a write ever bypasses maintenance, and `rebuild_vector_index` rebuilds from current rows (compacting tombstones) — so results stay correct either way.
+**Index lifecycle (incrementally maintained + persisted).** The HNSW graph is built by `create_vector_index`, maintained **incrementally at commit** (inserts/updates/deletes — an update tombstones the old vector and inserts the new; rollbacks are discarded), and **persisted to disk at checkpoint** so a reopen *restores* the graph rather than rebuilding it. On open the persisted graph is loaded only if its row count and stored vectors still match the table, otherwise it is rebuilt from current rows. A staleness fingerprint makes `query_vector_index` fall back to an exact scan if a write ever bypasses maintenance, and `rebuild_vector_index` rebuilds from current rows (compacting tombstones) — so results stay correct either way.
 
 ### Full-text search (FTS)
 
@@ -435,4 +445,4 @@ End-to-end sample apps live alongside the engine and double as integration cover
 1. **Live SDK wiring for some external connectors:** Postgres, DuckDB, and SQLite extensions are present; some live SDK integrations are still being hardened against production workloads.
 2. **C API:** native-style `c_api` parity is intentionally out of scope; the supported public surface is the C# API and the MCP servers.
 3. **Feature parity matrix:** the [ACOP specification](https://github.com/bojake/ACOP) is the canonical contract reference; a unified feature-matrix document is not yet published at the repo root.
-4. **Index durability & compaction:** vector (HNSW) and FTS index structures are maintained incrementally, persisted at checkpoint, and restored on open (validated by a row-count stamp; rebuilt on mismatch). Residual limitations: the stamp catches inserts/deletes but not an in-place property update made after the last checkpoint but before a crash (a `rebuild_*` fixes it — the stamp is a fast validity check, not a full content hash); bulk `COPY` applies one incremental update per row; and HNSW deletes are tombstones that only a rebuild compacts.
+4. **Index maintenance cost:** vector (HNSW) and FTS indexes are maintained at commit, persisted at checkpoint, and restored on open. A restored index is checked against the table first: the row count for both, plus each stored vector for HNSW. A mismatch rebuilds it. Bulk `COPY` still updates these indexes one row at a time. Deleted and replaced HNSW vectors stay in the graph as tombstones until they reach half the live count (at least 256). The index is then compacted in the background. Call `rebuild_vector_index` to compact sooner.
