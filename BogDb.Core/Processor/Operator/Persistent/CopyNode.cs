@@ -121,7 +121,7 @@ public sealed class CopyNode : PhysicalOperator
                 {
                     var cell = c < cells.Length ? cells[c] : null;
                     var type = c < _propertyTypes.Count ? _propertyTypes[c] : LogicalTypeID.STRING;
-                    props[_propertyNames[c]] = cell != null ? ParseCell(cell, type) : string.Empty;
+                    props[_propertyNames[c]] = cell != null ? ParseCopyCell(cell, type) : string.Empty;
                 }
                 CoerceListColumns(entry, props);
 
@@ -153,6 +153,13 @@ public sealed class CopyNode : PhysicalOperator
 
     // ── Type-safe cell parsing ────────────────────────────────────────────────
 
+    /// <summary>
+    /// Parses a cell from the CSV splitter. It has already trimmed unquoted cells, so a STRING cell is
+    /// kept as is: whitespace inside quotes is part of the value.
+    /// </summary>
+    internal static object ParseCopyCell(string cell, LogicalTypeID type)
+        => type == LogicalTypeID.STRING ? cell : ParseCell(cell, type);
+
     public static object ParseCell(string raw, LogicalTypeID type)
     {
         var trimmed = raw.Trim();
@@ -168,8 +175,7 @@ public sealed class CopyNode : PhysicalOperator
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var f) => f,
             LogicalTypeID.BOOL when bool.TryParse(trimmed, out var b) => b,
-            // The splitter already trimmed unquoted cells; whitespace inside quotes is part of the value.
-            LogicalTypeID.STRING => raw,
+            LogicalTypeID.STRING => trimmed,
             LogicalTypeID.LIST when trimmed.Length > 0 => ParseListLiteral(trimmed),
             // Fallback: return string for any unrecognised type or failed parse
             _ => trimmed
