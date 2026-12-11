@@ -82,7 +82,8 @@ public sealed class CopyRel : PhysicalOperator
             {
                 var csvReader = CsvFileAccess.OpenReader(_database, _filePath);
                 readerDisposable = csvReader;
-                rows = csvReader.ReadAllRows(_columnOrder.Count);
+                rows = csvReader.ReadAllRows(_columnOrder.Count,
+                    c => propertyTypes.TryGetValue(_columnOrder[c], out var listType) && listType == LogicalTypeID.LIST);
             }
 
             foreach (var cells in rows)
@@ -118,6 +119,7 @@ public sealed class CopyRel : PhysicalOperator
                         : LogicalTypeID.STRING;
                     props[columnName] = cell != null ? CopyNode.ParseCell(cell, type) : string.Empty;
                 }
+                CopyNode.CoerceListColumns(relEntry, props);
 
                 var edgeKey = _database.MakeEdgeKey(context.Transaction, _tableName, fromTableName, fromId, toTableName, toId);
                 if (context.Transaction.IsWriteTransaction())

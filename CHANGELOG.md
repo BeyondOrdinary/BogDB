@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Fixed-size array types such as `FLOAT[3]` and `INT64[3][2]`, as in Kùzu. The last suffix is the outer level, so `INT64[3][2]` holds two lists of three values. `CREATE`, `SET`, `MERGE`, `COPY` and the C# write API reject a value of the wrong length. Arrays are stored and queried as lists, so list functions, vector functions and vector indexes accept them.
+- `CAST` converts to list and array types, such as `CAST([1, 2] AS DOUBLE[])` or `CAST('[1,2,3]' AS FLOAT[3])`. A value of the wrong length gives null.
+- `ALTER TABLE ... ADD` accepts a list literal as `DEFAULT`, such as `DEFAULT [0.5, 0.5]`.
+
+### Fixed
+
+- `COPY` from CSV honours quoted fields: commas, line breaks and doubled quotes inside quotes belong to the value. Previously every comma split a cell.
+- `COPY` loads list columns from cells such as `[1.5,2.5]`, quoted or not, and checks their element types. Previously the raw text was stored, and reading the column failed.
+
 ## [2.0.0] - 2026-12-10
 
 BogDB 2.0 tightens query semantics, makes schema changes and commits durable across crashes, and gives readers consistent snapshots while other connections write. Read **Breaking changes** and **Upgrade notes** before upgrading from 1.x.

@@ -46,29 +46,42 @@ internal static class PropertyValueCoercion
         if (!descriptor.IsNestedList)
             return TypeCoercionHelper.Normalize(value);
 
-        return CoerceNestedList(property.Name, descriptor.DeclaredType, value, descriptor.LeafType, descriptor.ListDepth);
+        return CoerceNestedList(property.Name, descriptor, value, level: 0);
     }
+
+    /// <summary>
+    /// Converts a list value to a list or fixed-size array type, such as <c>FLOAT[3]</c>. Throws when the
+    /// value is not a list of that shape.
+    /// </summary>
+    public static object? CoerceToDeclaredType(string name, DeclaredTypeDescriptor descriptor, object? value)
+        => descriptor.IsNestedList
+            ? CoerceNestedList(name, descriptor, value, level: 0)
+            : TypeCoercionHelper.Normalize(value);
 
     private static object? CoerceNestedList(
         string propertyName,
-        string declaredType,
+        DeclaredTypeDescriptor descriptor,
         object? value,
-        LogicalTypeID leafType,
-        int remainingDepth)
+        int level)
     {
         if (value is null)
             return null;
 
-        if (remainingDepth == 0)
-            return CoerceLeafValue(leafType, value);
+        if (level == descriptor.ListDepth)
+            return CoerceLeafValue(descriptor.LeafType, value);
 
         if (value is string || value is not IEnumerable enumerable)
             throw new InvalidOperationException(
-                $"Property '{propertyName}' expects value of declared type {declaredType}.");
+                $"Property '{propertyName}' expects value of declared type {descriptor.DeclaredType}.");
 
         var list = new List<object?>();
         foreach (var item in enumerable)
-            list.Add(CoerceNestedList(propertyName, declaredType, item, leafType, remainingDepth - 1));
+            list.Add(CoerceNestedList(propertyName, descriptor, item, level + 1));
+
+        if (level < descriptor.Dimensions.Count && descriptor.Dimensions[level] is int length && list.Count != length)
+            throw new InvalidOperationException(
+                $"Property '{propertyName}' of type {descriptor.DeclaredType} expects {length} elements " +
+                $"but got {list.Count}.");
         return list;
     }
 

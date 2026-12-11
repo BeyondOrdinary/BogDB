@@ -83,7 +83,8 @@ public sealed class CSVReader : IDisposable
     ///
     /// The caller parcels each cell into the correct CLR type via the column schema.
     /// </summary>
-    public IEnumerable<string?[]> ReadAllRows(int columnCount)
+    /// <param name="isListColumn">Columns whose bracketed values may contain unquoted commas.</param>
+    public IEnumerable<string?[]> ReadAllRows(int columnCount, Func<int, bool>? isListColumn = null)
     {
         // Skip header row
         _streamReader.ReadLine();
@@ -93,11 +94,11 @@ public sealed class CSVReader : IDisposable
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
 
-            var rawParts = line.Split(',');
+            var rawParts = CsvRecordSplitter.Split(line, _streamReader.ReadLine, isListColumn);
             var cells = new string?[columnCount];
             for (int c = 0; c < columnCount; c++)
             {
-                cells[c] = c < rawParts.Length ? rawParts[c].Trim() : null;
+                cells[c] = c < rawParts.Count ? rawParts[c] : null;
             }
             yield return cells;
         }

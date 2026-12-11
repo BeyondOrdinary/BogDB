@@ -273,7 +273,7 @@ conn.Query("CALL scan_mydb('source.bin') RETURN *");
 
 ### Vector / HNSW indexes
 
-`BogDb.Extensions.Vector` provides approximate nearest-neighbor (ANN) search over `FLOAT[]` embedding properties, backed by an HNSW graph, alongside the vector distance scalar functions (`vector_cosine_similarity`, `array_distance`, …).
+`BogDb.Extensions.Vector` provides approximate nearest-neighbor (ANN) search over `FLOAT[]` or fixed-size `FLOAT[N]` embedding properties, backed by an HNSW graph, alongside the vector distance scalar functions (`vector_cosine_similarity`, `array_distance`, …).
 
 ```csharp
 new VectorExtension().Load(db);

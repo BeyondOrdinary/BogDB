@@ -742,6 +742,9 @@ public sealed class BogConnection : IDisposable
             case AlterTableAddProperty alterAddProperty:
             {
                 var defaultValue = GetLiteralDefaultValue(alterAddProperty.DefaultExpression, out var defaultExpressionName);
+                var declared = DeclaredTypeDescriptor.Parse(alterAddProperty.TypeName);
+                if (declared.IsNestedList)
+                    defaultValue = PropertyValueCoercion.CoerceToDeclaredType(alterAddProperty.PropertyName, declared, defaultValue);
 
                 _database.AlterTableAddProperty(
                     GetRequiredWriteTransaction(),
@@ -981,12 +984,18 @@ public sealed class BogConnection : IDisposable
         defaultExpressionName = string.Empty;
         if (defaultExpression == null)
             return null;
-        if (defaultExpression is not ParsedLiteralExpression literal)
-            throw new InvalidOperationException("ALTER TABLE ... ADD ... DEFAULT currently supports literal defaults only.");
-
-        defaultExpressionName = literal.GetRawName();
-        return literal.Value;
+        defaultExpressionName = defaultExpression.GetRawName();
+        return LiteralValue(defaultExpression);
     }
+
+    // A literal, or a list literal such as [0.5, 0.5] or [[1, 2], [3, 4]] built from literals.
+    private static object? LiteralValue(ParsedExpression expression) => expression switch
+    {
+        ParsedLiteralExpression literal => literal.Value,
+        ParsedFunctionExpression { FunctionName: "LIST_LITERAL" } list =>
+            Enumerable.Range(0, list.GetNumChildren()).Select(i => LiteralValue(list.GetChild(i))).ToList(),
+        _ => throw new InvalidOperationException("ALTER TABLE ... ADD ... DEFAULT currently supports literal defaults only.")
+    };
 
     private QueryResult.QueryResult CreateNoOpSuccessResult()
     {
