@@ -157,7 +157,7 @@ public sealed class OptionalJoin : PhysicalOperator
                 return false;
             if (!rightState.CurrentVariableIds.TryGetValue(variable, out var rightValue))
                 return false;
-            if (!StructuralEquals(leftValue, rightValue))
+            if (!StructuralEquals(leftValue, rightValue) || !SameNodeTable(leftState, rightState, variable))
                 return false;
         }
 
@@ -193,6 +193,15 @@ public sealed class OptionalJoin : PhysicalOperator
 
         return value.GetHashCode();
     }
+
+    /// <summary>
+    /// Two node tables may hold the same key, so equal ids name the same node only when both sides
+    /// read it from the same table. A side that does not know the table does not decide.
+    /// </summary>
+    internal static bool SameNodeTable(ExecutionState left, ExecutionState right, string variable)
+        => left.CurrentVariableProperties?.GetValueOrDefault(variable) is not Main.NodeProperties leftNode ||
+           right.CurrentVariableProperties?.GetValueOrDefault(variable) is not Main.NodeProperties rightNode ||
+           string.Equals(leftNode.TableName, rightNode.TableName, StringComparison.OrdinalIgnoreCase);
 
     internal static bool StructuralEquals(object? left, object? right)
     {

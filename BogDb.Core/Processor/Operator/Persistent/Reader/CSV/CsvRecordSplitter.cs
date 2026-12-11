@@ -10,7 +10,8 @@ namespace BogDb.Core.Processor.Operator.Persistent.Reader.CSV;
 /// <item>A field that starts with a double quote runs to the matching quote. Inside it, <c>""</c> is a
 /// literal quote, and commas and line breaks belong to the value.</item>
 /// <item>In a list column, commas inside <c>[...]</c> or <c>{...}</c> belong to the value, so
-/// <c>1,[1.5,2.5]</c> has two cells, as in Kùzu.</item>
+/// <c>1,[1.5,2.5]</c> has two cells, as in Kùzu. Brackets and commas inside a quoted element,
+/// such as <c>[']','x']</c>, do not count.</item>
 /// <item>Unquoted cells are trimmed. Quoted cells keep their inner whitespace.</item>
 /// </list>
 /// </summary>
@@ -26,6 +27,7 @@ internal static class CsvRecordSplitter
         var quoted = false;     // this cell started with a quote
         var inQuotes = false;
         var depth = 0;
+        var elementQuote = '\0'; // the quote of a string element inside a list, such as ']' in [']','x']
 
         void EndCell()
         {
@@ -33,6 +35,7 @@ internal static class CsvRecordSplitter
             cell.Clear();
             quoted = false;
             depth = 0;
+            elementQuote = '\0';
         }
 
         var text = line;
@@ -74,10 +77,22 @@ internal static class CsvRecordSplitter
                 continue;
             }
 
+            if (elementQuote != '\0')
+            {
+                if (c == elementQuote) elementQuote = '\0';
+                cell.Append(c);
+                continue;
+            }
             if (isListColumn?.Invoke(cells.Count) == true)
             {
                 if (c is '[' or '{') depth++;
                 else if (c is ']' or '}' && depth > 0) depth--;
+                else if (c is '\'' or '"' && depth > 0)
+                {
+                    elementQuote = c;
+                    cell.Append(c);
+                    continue;
+                }
             }
 
             if (c == ',' && depth == 0)

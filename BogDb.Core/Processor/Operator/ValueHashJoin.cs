@@ -150,7 +150,8 @@ public sealed class ValueHashJoin : PhysicalOperator
                 return false;
             if (!build.CurrentVariableIds.TryGetValue(variable, out var buildValue))
                 return false;
-            if (!OptionalJoin.StructuralEquals(probeValue, buildValue))
+            if (!OptionalJoin.StructuralEquals(probeValue, buildValue) ||
+                !OptionalJoin.SameNodeTable(probe, build, variable))
                 return false;
         }
 

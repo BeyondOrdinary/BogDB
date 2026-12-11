@@ -116,6 +116,7 @@ public sealed class PhysicalInsert : PhysicalOperator
             }
 
             properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
+            CatalogDefaults.Apply(tableEntry, properties);
 
             // The in-memory NodeTables dict is the live read model in BOTH modes: for a file-backed DB
             // it is the working copy the snapshot is written from and the graph log replays into on
@@ -198,6 +199,7 @@ public sealed class PhysicalInsert : PhysicalOperator
 
             var tableEntry = _database.Catalog.GetTableCatalogEntry(context.Transaction, tableName, useInternal: false);
             properties = PropertyValueCoercion.CoerceProperties(tableEntry, properties);
+            CatalogDefaults.Apply(tableEntry, properties);
 
             // Same invariant as nodes: RelTables is the live read model in both modes.
             if (!_database.RelTables.TryGetValue(tableName, out var table))
