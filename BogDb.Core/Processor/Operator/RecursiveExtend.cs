@@ -6,7 +6,7 @@ using BogDb.Core.Parser;
 
 namespace BogDb.Core.Processor.Operator;
 
-public sealed class RecursiveExtend : PhysicalOperator
+public sealed partial class RecursiveExtend : PhysicalOperator
 {
     private readonly Main.BogDatabase _database;
     private readonly QueryRel _queryRel;
@@ -18,11 +18,11 @@ public sealed class RecursiveExtend : PhysicalOperator
 
     // One hop of a path: the relationship crossed and the node it reached.
     private readonly record struct PathStep(
-        Main.EdgeKey Edge, string RelTableName, Dictionary<string, object> RelProperties, object NodeId, string NodeTableName);
+        Main.RelRowRef Row, Dictionary<string, object> RelProperties, object NodeId, string NodeTableName);
 
-    private sealed record FoundPath(object DstId, string DstTableName, List<PathStep> Steps, double? Cost)
+    private sealed record FoundPath(object DstId, string DstTableName, List<PathStep> Steps, object? Cost)
     {
-        public List<Main.EdgeKey> Edges { get; } = Steps.Select(step => step.Edge).ToList();
+        public List<Main.EdgeKey> Edges { get; } = Steps.Select(step => step.Row.EdgeKey).ToList();
     }
     private long _emittedCount;
 
@@ -193,18 +193,18 @@ public sealed class RecursiveExtend : PhysicalOperator
             if (!_database.RelTables.TryGetValue(relTableName, out var relTable))
                 continue;
             foreach (var step in EnumerateNextSteps(relTableName, relTable, currentId, currentTableName, context))
-                yield return new PathStep(step.Edge, relTableName, step.Properties, step.NextId, step.NextTableName);
+                yield return new PathStep(step.Row, step.Properties, step.NextId, step.NextTableName);
         }
     }
 
     // Every path within the bounds. ACYCLIC (the default here) repeats no node; TRAIL repeats no
-    // relationship. A relationship row is identified by its property map, so parallel edges differ.
+    // relationship. Its row reference is stable in both traversal directions.
     private IEnumerable<FoundPath> DepthFirstPaths(object startId, string startTableName, ExecutionContext context, bool repeatNodes)
     {
-        var stack = new Stack<(object Id, string TableName, List<PathStep> Path, HashSet<(string, object)> Nodes, HashSet<object> Rels)>();
+        var stack = new Stack<(object Id, string TableName, List<PathStep> Path, HashSet<(string, object)> Nodes, HashSet<Main.RelRowRef> Rels)>();
         stack.Push((startId, startTableName, new List<PathStep>(),
             new HashSet<(string, object)> { (startTableName, startId) },
-            new HashSet<object>(ReferenceEqualityComparer.Instance)));
+            new HashSet<Main.RelRowRef>()));
 
         while (stack.Count > 0)
         {
@@ -219,11 +219,11 @@ public sealed class RecursiveExtend : PhysicalOperator
             foreach (var step in NextSteps(currId, currentTableName, context))
             {
                 var nodeKey = (step.NodeTableName, step.NodeId);
-                if (repeatNodes ? rels.Contains(step.RelProperties) : nodes.Contains(nodeKey))
+                if (repeatNodes ? rels.Contains(step.Row) : nodes.Contains(nodeKey))
                     continue;
                 stack.Push((step.NodeId, step.NodeTableName, new List<PathStep>(path) { step },
                     new HashSet<(string, object)>(nodes) { nodeKey },
-                    new HashSet<object>(rels, ReferenceEqualityComparer.Instance) { step.RelProperties }));
+                    new HashSet<Main.RelRowRef>(rels) { step.Row }));
             }
         }
     }
@@ -261,71 +261,7 @@ public sealed class RecursiveExtend : PhysicalOperator
                 yield return new FoundPath(node.Id, node.TableName, path, null);
     }
 
-    // WSHORTEST(prop) / ALL WSHORTEST(prop): Dijkstra over the relationship property, which must be a
-    // non-negative number. Paths longer than the upper bound are not followed.
-    private IEnumerable<FoundPath> WeightedShortestPaths(object startId, string startTableName, ExecutionContext context, bool all)
-    {
-        var property = _queryRel.WeightProperty!;
-        var start = (startTableName, startId);
-        var cost = new Dictionary<(string, object), double> { [start] = 0 };
-        var paths = new Dictionary<(string, object), List<List<PathStep>>> { [start] = [new List<PathStep>()] };
-        var settled = new HashSet<(string, object)>();
-        var order = new List<(string TableName, object Id)>();
-        var queue = new PriorityQueue<(string TableName, object Id), double>();
-        queue.Enqueue(start, 0);
-
-        while (queue.TryDequeue(out var node, out var nodeCost))
-        {
-            if (!settled.Add(node) || nodeCost > cost[node])
-                continue;
-            if (!node.Equals(start))
-                order.Add(node);
-
-            foreach (var path in paths[node].ToList())
-            {
-                if (path.Count >= _upperBound)
-                    continue;
-                foreach (var step in NextSteps(node.Id, node.TableName, context))
-                {
-                    var key = (step.NodeTableName, step.NodeId);
-                    if (key.Equals(start) || settled.Contains(key))
-                        continue;
-                    var weight = Weight(step, property);
-                    var candidate = nodeCost + weight;
-                    var extended = new List<PathStep>(path) { step };
-                    if (!cost.TryGetValue(key, out var known) || candidate < known)
-                    {
-                        cost[key] = candidate;
-                        paths[key] = [extended];
-                        queue.Enqueue(key, candidate);
-                    }
-                    else if (all && candidate == known)
-                        paths[key].Add(extended);
-                }
-                if (!all)
-                    break;
-            }
-        }
-
-        foreach (var node in order)
-            foreach (var path in all ? paths[node] : paths[node].Take(1))
-                if (path.Count >= _lowerBound)
-                    yield return new FoundPath(node.Id, node.TableName, path, cost[node]);
-    }
-
-    private double Weight(PathStep step, string property)
-    {
-        var properties = _database.NormalizeRelPropertiesForRead(step.RelTableName, step.RelProperties);
-        if (!properties.TryGetValue(property, out var raw) || TypeCoercionHelper.Normalize(raw) is not { } value)
-            throw new InvalidOperationException(
-                $"WSHORTEST needs a value of {property} on every {step.RelTableName} relationship it crosses.");
-        var weight = TypeCoercionHelper.ToDouble(value);
-        if (weight < 0)
-            throw new InvalidOperationException($"WSHORTEST needs non-negative weights, but {property} is {weight}.");
-        return weight;
-    }
-
-    private IEnumerable<(object NextId, string NextTableName, Main.EdgeKey Edge, Dictionary<string, object> Properties)> EnumerateNextSteps(
+    private IEnumerable<(object NextId, string NextTableName, Main.RelRowRef Row, Dictionary<string, object> Properties)> EnumerateNextSteps(
         string relTableName,
         Main.RelTableData relTable,
         object currentId,
@@ -335,16 +271,16 @@ public sealed class RecursiveExtend : PhysicalOperator
         var tx = context.Transaction;
         // Each listing says which way the edge is crossed: outgoing rows forward, incoming rows backward.
         // With a key shared across tables, one edge can appear in both listings of a node.
-        IEnumerable<(KeyValuePair<Main.EdgeKey, Dictionary<string, object>> Row, bool Forward)> edges = _queryRel.Direction switch
+        IEnumerable<(KeyValuePair<Main.RelRowRef, Dictionary<string, object>> Row, bool Forward)> edges = _queryRel.Direction switch
         {
-            ArrowDirection.LEFT => relTable.EnumerateIncomingRows(currentId, tx).Select(row => (row, false)),
-            ArrowDirection.BOTH => EnumerateBothDirections(relTable, currentId, tx),
-            _ => relTable.EnumerateOutgoingRows(currentId, tx).Select(row => (row, true))
+            ArrowDirection.LEFT => relTable.EnumerateIncomingRowsWithRefs(relTableName, currentId, tx).Select(row => (row, false)),
+            ArrowDirection.BOTH => EnumerateBothDirections(relTableName, relTable, currentId, tx),
+            _ => relTable.EnumerateOutgoingRowsWithRefs(relTableName, currentId, tx).Select(row => (row, true))
         };
 
         foreach (var (kvp, crossesForward) in edges)
         {
-            var edge = kvp.Key;
+            var edge = kvp.Key.EdgeKey;
             if (!Equals(crossesForward ? edge.From : edge.To, currentId))
                 continue;
             var nextId = crossesForward ? edge.To : edge.From;
@@ -366,7 +302,7 @@ public sealed class RecursiveExtend : PhysicalOperator
                 }
                 if (_queryRel.PerHopPredicate != null &&
                     !PassesPerHopPredicate(context, relTableName, kvp.Value, nextId, nextTableName, tx)) continue;
-                yield return (nextId, nextTableName, edge, kvp.Value);
+                yield return (nextId, nextTableName, kvp.Key, kvp.Value);
             }
         }
     }
@@ -426,15 +362,16 @@ public sealed class RecursiveExtend : PhysicalOperator
         }
     }
 
-    private static IEnumerable<(KeyValuePair<Main.EdgeKey, Dictionary<string, object>> Row, bool Forward)> EnumerateBothDirections(
+    private static IEnumerable<(KeyValuePair<Main.RelRowRef, Dictionary<string, object>> Row, bool Forward)> EnumerateBothDirections(
+        string relTableName,
         Main.RelTableData relTable,
         object nodeId,
         BogDb.Core.Transaction.Transaction tx)
     {
-        foreach (var edge in relTable.EnumerateOutgoingRows(nodeId, tx))
+        foreach (var edge in relTable.EnumerateOutgoingRowsWithRefs(relTableName, nodeId, tx))
             yield return (edge, true);
-        foreach (var edge in relTable.EnumerateIncomingRows(nodeId, tx))
-            if (!IsQualifiedSelfLoop(edge.Key))
+        foreach (var edge in relTable.EnumerateIncomingRowsWithRefs(relTableName, nodeId, tx))
+            if (!IsQualifiedSelfLoop(edge.Key.EdgeKey))
                 yield return (edge, false);
     }
 
@@ -463,7 +400,7 @@ public sealed class RecursiveExtend : PhysicalOperator
             if (!table.TryGetProperties(tx, nodeId, out var props) || props is null)
                 continue;
 
-            properties = _database.NormalizeNodePropertiesForRead(tableName, props);
+            properties = _database.NormalizeNodePropertiesForRead(tableName, props, nodeId);
             if (!properties.ContainsKey("id"))
                 properties["id"] = nodeId;
             actualTableName = tableName;
@@ -473,7 +410,7 @@ public sealed class RecursiveExtend : PhysicalOperator
         if (candidateTableNames.Count > 0 && !sawConfiguredCandidate)
         {
             actualTableName = candidateTableNames[0];
-            properties = new Dictionary<string, object> { ["id"] = nodeId };
+            properties = new Main.NodeProperties(actualTableName, 1) { NodeId = nodeId, ["id"] = nodeId };
             return true;
         }
 
@@ -542,7 +479,7 @@ public sealed class RecursiveExtend : PhysicalOperator
     private Dictionary<string, object?> BuildPathValue(ExecutionContext context, Dictionary<string, object> srcProps, FoundPath found)
     {
         var nodeIds = new List<object?>(found.Steps.Count + 1);
-        nodeIds.Add(context.CurrentVariableIds!.TryGetValue(_queryRel.SrcNode.VariableName, out var sId) ? sId : context.CurrentNodeId);
+        nodeIds.Add(context.CurrentVariableIds![_queryRel.SrcNode.VariableName]);
         var nodes = new List<object?>(found.Steps.Count + 1) { srcProps };
         var rels = new List<object?>(found.Steps.Count);
         foreach (var step in found.Steps)
@@ -550,7 +487,7 @@ public sealed class RecursiveExtend : PhysicalOperator
             nodeIds.Add(step.NodeId);
             nodes.Add(TryResolveNode(step.NodeId, new[] { step.NodeTableName }, context.Transaction, out _, out var props)
                 ? props : null);
-            rels.Add(PathRelationship(_database, step.RelTableName, step.RelProperties));
+            rels.Add(PathRelationship(step.Row, _database.NormalizeRelPropertiesForRead(step.Row.TableName, step.RelProperties)));
         }
 
         var value = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -567,10 +504,10 @@ public sealed class RecursiveExtend : PhysicalOperator
     }
 
     /// <summary>A relationship as path functions return it: its properties and its table.</summary>
-    internal static Dictionary<string, object> PathRelationship(Main.BogDatabase database, string tableName, Dictionary<string, object> properties)
-        => new(database.NormalizeRelPropertiesForRead(tableName, properties), StringComparer.OrdinalIgnoreCase)
+    internal static Main.RelationshipValue PathRelationship(Main.RelRowRef row, Dictionary<string, object> properties)
+        => new(row, properties)
         {
-            ["_label"] = tableName,
-            ["_type"] = tableName
+            ["_label"] = row.TableName,
+            ["_type"] = row.TableName
         };
 }

@@ -176,4 +176,140 @@ public class QueryCorrectnessTests
         Assert.Equal(-3L, Single(c, "RETURN -7 / 2"));
         Assert.Equal(9223372036854775807L, Single(c, "RETURN 9223372036854775806 + 1"));
     }
+
+    private static BogConnection WeightedGraph(BogDatabase db, params (int From, int To, long Weight)[] edges)
+    {
+        var c = new BogConnection(db);
+        c.Query("CREATE NODE TABLE N(id INT64 PRIMARY KEY)").ThrowIfFailed();
+        c.Query("CREATE REL TABLE R(FROM N TO N, w INT64)").ThrowIfFailed();
+        foreach (var id in edges.SelectMany(edge => new[] { edge.From, edge.To }).Distinct())
+            c.Query($"CREATE (:N {{id:{id}}})").ThrowIfFailed();
+        foreach (var (from, to, weight) in edges)
+            c.Query($"MATCH (a:N {{id:{from}}}), (b:N {{id:{to}}}) CREATE (a)-[:R {{w:{weight}}}]->(b)").ThrowIfFailed();
+        return c;
+    }
+
+    [Fact]
+    public void UndirectedTrailCannotReuseOneRelationshipInReverse()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 5));
+        Assert.Equal(0L, Single(c, "MATCH p=(a:N {id:1})-[:R* TRAIL 2..2]-(b:N {id:1}) RETURN count(*)"));
+    }
+
+    [Theory]
+    [InlineData("WSHORTEST")]
+    [InlineData("ALL WSHORTEST")]
+    public void WeightedShortestRetainsThePrefixWithEnoughRemainingHops(string kind)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 1), (2, 3, 1), (1, 3, 5), (3, 4, 1));
+        Assert.Equal(6L, Single(c, $"MATCH p=(a:N {{id:1}})-[:R* {kind}(w) 1..2]->(b:N {{id:4}}) RETURN cost(p)"));
+    }
+
+    [Theory]
+    [InlineData("SHORTEST", 1)]
+    [InlineData("ALL SHORTEST", 2)]
+    [InlineData("WSHORTEST(w)", 1)]
+    [InlineData("ALL WSHORTEST(w)", 1)]
+    public void OneHopPatternsHonorTheirPathType(string kind, int expected)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 5), (1, 2, 2));
+        var rows = Rows(c, $"MATCH p=(a:N {{id:1}})-[:R* {kind} 1..1]->(b:N) RETURN cost(p)");
+        Assert.Equal(expected, rows.Count);
+        if (kind.Contains("WSHORTEST"))
+            Assert.Equal(2L, rows.Single()[0]);
+    }
+
+    [Fact]
+    public void CaseEvaluatesOnlyTheSelectedBranch()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        c.Query("CREATE SEQUENCE s START 1").ThrowIfFailed();
+        Assert.Equal(7L, Single(c, "UNWIND [0] AS x RETURN CASE x WHEN 1 THEN nextval('s') ELSE 7 END"));
+        Assert.Equal(1L, Single(c, "RETURN nextval('s')"));
+        Assert.Equal(7L, Single(c, "UNWIND [0] AS x RETURN CASE WHEN x=1 THEN 1/x ELSE 7 END"));
+        Assert.Equal(7L, Single(c, "RETURN CASE WHEN true THEN 7 ELSE 1/0 END"));
+        Assert.Contains("Divide by zero", Error(c, "RETURN CASE WHEN true THEN 1/0 ELSE 7 END"));
+    }
+
+    [Fact]
+    public void AllWeightedShortestReturnsZeroWeightTiesWithoutCycling()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 1), (1, 3, 1), (3, 2, 0), (2, 3, 0));
+        Assert.Equal(new object?[] { 1L, 2L }, Rows(c,
+            "MATCH p=(a:N {id:1})-[:R* ALL WSHORTEST(w)]->(b:N {id:2}) RETURN length(p) AS n ORDER BY n")
+            .Select(row => row[0]));
+    }
+
+    [Fact]
+    public void WeightedShortestChecksEdgesToAlreadyReachedNodes()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 1), (1, 3, 2), (3, 2, -5));
+        Assert.Contains("non-negative", Error(c,
+            "MATCH p=(a:N {id:1})-[:R* WSHORTEST(w) 1..3]->(b:N {id:2}) RETURN cost(p)"));
+    }
+
+    [Theory]
+    [InlineData("WSHORTEST")]
+    [InlineData("ALL WSHORTEST")]
+    public void LargeIntegralWeightsRemainDistinct(string kind)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 9007199254740993), (1, 2, 9007199254740992), (2, 3, 1));
+        var row = Rows(c, $"MATCH p=(a:N {{id:1}})-[:R* {kind}(w) 1..3]->(b:N {{id:3}}) " +
+            "RETURN cost(p), properties(rels(p),'w')").Single();
+        Assert.Equal(9007199254740993L, row[0]);
+        Assert.Equal(new object?[] { 9007199254740992L, 1L }, Items(row[1]));
+    }
+
+    [Fact]
+    public void PathPredicatesUseQualifiedNodesAndRelationshipRows()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 1), (1, 2, 1));
+        c.Query("CREATE NODE TABLE B(id INT64 PRIMARY KEY)").ThrowIfFailed();
+        c.Query("CREATE REL TABLE S(FROM N TO B)").ThrowIfFailed();
+        c.Query("CREATE (:B {id:1})").ThrowIfFailed();
+        c.Query("MATCH (a:N {id:1}),(b:B {id:1}) CREATE (a)-[:S]->(b)").ThrowIfFailed();
+        foreach (var pattern in new[] { ":S", ":S* ACYCLIC 1..2" })
+            Assert.Equal(true, Single(c, $"MATCH p=(a:N)-[{pattern}]->(b:B) RETURN is_acyclic(p)"));
+        var rows = Rows(c, "MATCH p=(a:N {id:1})-[:R* TRAIL 2..2]-(b:N {id:1}) RETURN is_trail(p), is_acyclic(p)");
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal(new object?[] { true, false }, row));
+    }
+
+    [Theory]
+    [InlineData(":R")]
+    [InlineData(":R*1..2")]
+    public void PathRelationshipsPreserveParallelEdgeIdentity(string pattern)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db, (1, 2, 5), (1, 2, 5));
+        Assert.Equal(2L, Single(c, $"MATCH p=(a:N {{id:1}})-[{pattern}]->(b:N) UNWIND rels(p) AS r RETURN count(DISTINCT r)"));
+    }
+
+    [Theory]
+    [InlineData("SHORTEST 0..3")]
+    [InlineData("ALL SHORTEST 2..3")]
+    public void UnweightedShortestRejectsUnsupportedLowerBoundsAtBindTime(string pattern)
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = WeightedGraph(db);
+        Assert.Contains("must be 1", Error(c, $"MATCH p=(a:N)-[:R* {pattern}]->(b:N) RETURN p"));
+    }
+
+    [Fact]
+    public void VarianceOfAdjacentLargeIntegersIsTranslationInvariant()
+    {
+        using var db = BogDatabase.CreateInMemory();
+        using var c = new BogConnection(db);
+        var row = Rows(c, "UNWIND [9007199254740992,9007199254740993] AS x " +
+            "RETURN var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x)").Single();
+        Assert.Equal(new object?[] { 0.25, 0.5, 0.5, Math.Sqrt(0.5) }, row);
+    }
 }

@@ -320,11 +320,21 @@ public sealed class PhysicalAggregate : PhysicalOperator
                             if (!TryToNumeric(norm, out var dval))
                                 throw new InvalidOperationException(
                                     $"{nLower}() requires numeric values but received '{norm}' of type {norm.GetType().Name}.");
-                            state.Sums[i] += dval;
-                            // Welford's update: a running mean and sum of squared deviations.
-                            var delta = dval - state.Means[i];
-                            state.Means[i] += delta / (state.Rows[i] + 1);
-                            state.SquaredDeviations[i] += delta * (dval - state.Means[i]);
+                            if (nLower is "sum" or "avg")
+                                state.Sums[i] += dval;
+                            else
+                            {
+                                // Variance is invariant under translation. Subtract the first integer
+                                // before converting to DOUBLE so adjacent large keys remain distinct.
+                                if (state.Rows[i] == 0 && norm is long or ulong)
+                                    state.IntegerOrigins[i] = Convert.ToDecimal(norm);
+                                if (state.IntegerOrigins[i] is decimal origin)
+                                    dval = norm is long or ulong ? (double)(Convert.ToDecimal(norm) - origin) : dval - (double)origin;
+
+                                var delta = dval - state.Means[i];
+                                state.Means[i] += delta / (state.Rows[i] + 1);
+                                state.SquaredDeviations[i] += delta * (dval - state.Means[i]);
+                            }
                         }
                         state.Rows[i]++;
                         state.LastVals[i] = norm;
@@ -432,6 +442,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
     {
         public long[]    Counts;
         public double[]  Sums;
+        public decimal?[] IntegerOrigins;
         public double[]  Means;
         public double[]  SquaredDeviations;
         // MIN/MAX hold the winning VALUE (any orderable type), not a running double, so they work for
@@ -451,6 +462,7 @@ public sealed class PhysicalAggregate : PhysicalOperator
         {
             Counts   = new long[n];
             Sums     = new double[n];
+            IntegerOrigins = new decimal?[n];
             Means    = new double[n];
             SquaredDeviations = new double[n];
             MinVals  = new object?[n];
