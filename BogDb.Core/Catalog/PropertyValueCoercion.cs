@@ -45,7 +45,14 @@ internal static class PropertyValueCoercion
             };
         var descriptor = property.TypeDescriptor;
         if (!descriptor.IsNestedList)
-            return TypeCoercionHelper.Normalize(value);
+        {
+            var scalar = TypeCoercionHelper.Normalize(value);
+            // An integer written to a DOUBLE or FLOAT column is stored as a double, as in Kùzu.
+            // Mixing long and double values in one column broke its ordering and statistics.
+            return scalar is long integer && descriptor.LeafType is LogicalTypeID.DOUBLE or LogicalTypeID.FLOAT
+                ? (double)integer
+                : scalar;
+        }
 
         return CoerceNestedList(property.Name, descriptor, value, level: 0);
     }

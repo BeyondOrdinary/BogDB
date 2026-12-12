@@ -66,8 +66,9 @@ public sealed class PhysicalUnwind : PhysicalOperator
 
             // Expose the current element as a scalar binding for the alias variable
             context.CurrentScalarBindings ??= new Dictionary<string, object?>(StringComparer.Ordinal);
-            context.CurrentScalarBindings[_alias] = TypeCoercionHelper.Normalize(_list[_index]);
-            _index++;
+            var value = TypeCoercionHelper.Normalize(_list[_index++]);
+            context.CurrentScalarBindings[_alias] = value;
+            context.BindProjectedEntity(_alias, value);
             return true;
         }
     }

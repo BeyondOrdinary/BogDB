@@ -27,7 +27,7 @@ public sealed partial class RecursiveExtend
 
     // Visit paths in hop order. A cheaper prefix with more hops cannot displace a
     // shorter prefix until the shorter one has had its chance to expand.
-    private IEnumerable<FoundPath> WeightedShortestPaths(object startId, string startTableName,
+    private IEnumerable<FoundPath> WeightedPathsByPrefix(object startId, string startTableName,
         ExecutionContext context, bool all)
     {
         var start = new WeightedPath((startTableName, startId), default);
@@ -66,7 +66,7 @@ public sealed partial class RecursiveExtend
 
                 foreach (var step in NextSteps(path.Node.Id, path.Node.Table, context))
                 {
-                    var cost = AddWeight(path.Cost, step);
+                    var cost = path.Cost.Add(ReadWeight(step));
                     var node = (step.NodeTableName, step.NodeId);
                     if (!path.Visits(node))
                         next.Add(new WeightedPath(node, cost, path, step));
@@ -79,7 +79,7 @@ public sealed partial class RecursiveExtend
                 yield return path.Materialize();
     }
 
-    private PathCost AddWeight(PathCost cost, PathStep step)
+    private PathCost ReadWeight(PathStep step)
     {
         var property = _queryRel.WeightProperty!;
         var properties = _database.NormalizeRelPropertiesForRead(step.Row.TableName, step.RelProperties);
@@ -88,13 +88,13 @@ public sealed partial class RecursiveExtend
                 $"WSHORTEST needs a value of {property} on every {step.Row.TableName} relationship it crosses.");
 
         if (value is long l && l >= 0)
-            return cost.Add((ulong)l);
+            return new PathCost((ulong)l, null);
         if (value is ulong u)
-            return cost.Add(u);
+            return new PathCost(u, null);
         var weight = TypeCoercionHelper.ToDouble(value);
         if (!(weight >= 0))
             throw new InvalidOperationException($"WSHORTEST needs non-negative weights, but {property} is {weight}.");
-        return new PathCost(0, cost.AsDouble + weight);
+        return new PathCost(0, weight);
     }
 
     // An integral path has at most Int32.MaxValue hops of at most UInt64.MaxValue.
@@ -105,9 +105,9 @@ public sealed partial class RecursiveExtend
         public object Value => Floating.HasValue ? (object)Floating.Value :
             Integer <= long.MaxValue ? (object)(long)Integer : Integer;
 
-        public PathCost Add(ulong weight) => Floating.HasValue
-            ? new PathCost(0, Floating.Value + weight)
-            : new PathCost(Integer + weight, null);
+        public PathCost Add(PathCost weight) => Floating.HasValue || weight.Floating.HasValue
+            ? new PathCost(0, AsDouble + weight.AsDouble)
+            : new PathCost(Integer + weight.Integer, null);
 
         public int CompareTo(PathCost other)
         {
