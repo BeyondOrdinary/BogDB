@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-30
+
+A read-only ACOP tool for replies to blackboard requests. The database engine is unchanged from 2.3.2.
+
 ### Added
 
 - `BogDB.Acop.Mcp.Server`: `acop_read_blackboard_entry` reads one blackboard entry and the entry that superseded it, so an agent can read the answer to a request it posted. The coordination middleware must provide `GET /blackboard/entry`.
@@ -457,7 +461,8 @@ Behavior-affecting corrections — review before upgrading:
 - Per-hop predicate filtering in variable-length traversal —
   `MATCH (a)-[r:REL*lo..hi (rr, nn | WHERE …)]->(b)` — pruning edges during the traversal.
 
-[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.2...HEAD
+[Unreleased]: https://github.com/BeyondOrdinary/BogDB/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.2...v2.4.0
 [2.3.2]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/BeyondOrdinary/BogDB/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/BeyondOrdinary/BogDB/compare/v2.2.0...v2.3.0
