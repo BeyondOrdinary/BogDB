@@ -6,7 +6,7 @@ using BogDb.Acop.Mcp.Server.Adapters;
 namespace BogDb.Acop.Mcp.Server;
 
 /// <summary>
-/// stdio JSON-RPC host for the ACOP write-side MCP server. Tool calls are
+/// stdio JSON-RPC host for the ACOP coordination MCP server. Tool calls are
 /// dispatched to an <see cref="IAcopBackend"/> implementation; the host
 /// itself contains no coordination state and no policy.
 /// </summary>
@@ -110,6 +110,7 @@ public sealed class McpServerHost
             "acop_create_work_item" => await _backend.CreateWorkItemAsync(arguments, cancellationToken),
             "acop_accept_handoff" => await _backend.AcceptHandoffAsync(arguments, cancellationToken),
             "acop_post_blackboard" => await _backend.PostBlackboardAsync(arguments, cancellationToken),
+            "acop_read_blackboard_entry" => await _backend.ReadBlackboardEntryAsync(arguments, cancellationToken),
             _ => throw new InvalidOperationException($"Unknown tool '{name}'.")
         };
 
@@ -274,6 +275,28 @@ public sealed class McpServerHost
                     },
                     required = new[] { "work_item_id", "coordination_scope_id", "entry_kind", "summary" }
                 }
+            },
+            new
+            {
+                name = "acop_read_blackboard_entry",
+                description = "Read one blackboard entry and the entry that superseded it. Use it to check whether a review_request you posted has been answered. "
+                    + "An Active entry has no answer yet. If supersededBy is itself Superseded, read the entry it names before relying on it. "
+                    + "No answer, or an error, is not approval. Changes nothing.",
+                inputSchema = new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        coordination_scope_id = new { type = "string" },
+                        blackboard_entry_id = new
+                        {
+                            type = "string",
+                            description = "The blackboardEntryId returned by acop_post_blackboard, or one named by another entry."
+                        }
+                    },
+                    required = new[] { "coordination_scope_id", "blackboard_entry_id" }
+                },
+                annotations = new { readOnlyHint = true }
             }
         }
     };

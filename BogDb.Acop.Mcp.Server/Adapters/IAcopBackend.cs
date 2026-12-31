@@ -44,4 +44,10 @@ public interface IAcopBackend
     /// they do not edit.
     /// </summary>
     Task<JsonElement> PostBlackboardAsync(JsonElement arguments, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Read one blackboard entry and the entry that superseded it, if any.
+    /// Implementations must not change coordination state.
+    /// </summary>
+    Task<JsonElement> ReadBlackboardEntryAsync(JsonElement arguments, CancellationToken cancellationToken);
 }
