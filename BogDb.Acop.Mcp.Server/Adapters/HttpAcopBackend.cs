@@ -142,6 +142,16 @@ public sealed class HttpAcopBackend : IAcopBackend, IDisposable
         return PostAsync("blackboard", payload, cancellationToken);
     }
 
+    public async Task<JsonElement> ReadBlackboardEntryAsync(JsonElement arguments, CancellationToken cancellationToken)
+    {
+        var input = ToObject(arguments);
+        var entryId = RequireString(input, "blackboard_entry_id");
+        var path = $"blackboard/entry?scopeId={Uri.EscapeDataString(RequireScopeId(input))}&entryId={Uri.EscapeDataString(entryId)}";
+        await ApplyAuthorizationAsync(cancellationToken);
+        using var response = await _httpClient.GetAsync(path, cancellationToken);
+        return await ReadResponseAsync(response, cancellationToken);
+    }
+
     private async Task<JsonElement> PostAsync(string path, JsonObject body, CancellationToken cancellationToken)
     {
         await ApplyAuthorizationAsync(cancellationToken);

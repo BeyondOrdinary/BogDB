@@ -18,7 +18,9 @@ The companion `BogDb.Mcp.Server` exposes a **read** surface
 (`orchestration_pending_gates`, `orchestration_blocked_work`, etc.). Per the
 ACOP MCP design principle, that read surface MUST NOT create or mutate
 claims — read tools and write tools are intentionally split. This server
-hosts the write tools.
+hosts the write tools, plus one read of the blackboard that agents need to
+see replies to their own entries. That read goes to the coordination
+middleware because it, not the BogDb graph, is authoritative for the board.
 
 ## Tools
 
@@ -29,6 +31,12 @@ hosts the write tools.
 | `acop_create_work_item`    | Seed a work item with a stable `work_item_id` (idempotent at the backend).       |
 | `acop_accept_handoff`      | Accept a handoff; triggers downstream release-policy evaluation.                 |
 | `acop_post_blackboard`     | Append a blackboard entry against a work item.                                   |
+| `acop_read_blackboard_entry` | Read one entry and the entry that superseded it. Read-only.                    |
+
+`acop_read_blackboard_entry` lets an agent read the answer to a request it posted. Pass the
+`blackboardEntryId` returned by `acop_post_blackboard`. An entry with status `Active` has no answer
+yet. The HTTP adapter calls `GET blackboard/entry?scopeId=…&entryId=…`, so the coordination
+middleware must provide that route. An older middleware returns 404, which the tool reports as an error.
 
 See [acop.md](https://github.com/bojake/ACOP/blob/main/acop.md) for full
 semantics and

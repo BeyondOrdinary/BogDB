@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `BogDB.Acop.Mcp.Server`: `acop_read_blackboard_entry` reads one blackboard entry and the entry that superseded it, so an agent can read the answer to a request it posted. The coordination middleware must provide `GET /blackboard/entry`.
+
 ## [2.3.2] - 2026-12-11
 
 Deleting unwound relationships by row, streaming weighted shortest paths, and integers stored in `DOUBLE` columns as doubles.
